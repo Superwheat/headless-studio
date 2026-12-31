@@ -1802,6 +1802,7 @@ fn discarded(kind: Kind, request: u64, job: Job) {
     if matches!(job, Job::Lua { name: "run", .. }) && crate::headless::no_shell() {
         let what = match kind {
             Kind::Edit => "the place closed",
+            _ if crate::worker::leaves() => "the player went to another place",
             _ => "the test started or ended",
         };
         fail(request, &format!("{what} before the code ran"));
@@ -1861,6 +1862,10 @@ static COMMANDS: Mutex<(usize, Vec<(u64, Job)>)> = Mutex::new((0, Vec::new()));
 /// Queue a command of the command bar for the DataModel that is in front once the start, stop or
 /// switch of a test asked for before it is done.
 pub fn submit_command(request: u64, job: Job) {
+    // It could run after its caller was told that it did not.
+    if crate::headless::no_shell() && crate::worker::leaves() {
+        return discarded(Kind::Play, request, job);
+    }
     COMMANDS.lock().unwrap().1.push((request, job));
     submit_commands();
 }
@@ -2311,7 +2316,8 @@ unsafe fn bootstrap(l: L, global: usize) {
             // the old client. Its server has not started yet either.
             let waiting = play.0 == PlayState::Starting
                 && PLAY_VMS[0].load(Relaxed) == 0
-                && !crate::worker::start_triggered();
+                && !crate::worker::start_triggered()
+                && !crate::worker::arrives();
             if !matches!(play.1, PlayMode::Solo | PlayMode::Here)
                 || (waiting || play.0 == PlayState::Stopped) && !crate::closing::dropped()
             {
@@ -2441,6 +2447,7 @@ unsafe fn bootstrap(l: L, global: usize) {
                 s.service(name);
                 s.pop(2);
             }
+            let wine = crate::window::wine().is_some();
             if edit {
                 s.service(c"GroupService");
                 s.service(c"HeightmapImporterService");
@@ -2448,9 +2455,13 @@ unsafe fn bootstrap(l: L, global: usize) {
                 s.service(c"UIDragDetectorService");
                 s.service(c"VisualizationModeService");
                 compiled(s, include_str!("quality.luau"));
-                unsafe { (api().call)(t, 0, 2) };
+                s.str(if wine { "wine" } else { "windows" });
+                unsafe { (api().call)(t, 1, 2) };
                 s.set(REGISTRY, c"renium.waitForSlider");
                 s.set(REGISTRY, c"renium.restoreQuality");
+            } else if wine && client && !child {
+                compiled(s, include_str!("play_quality.luau"));
+                unsafe { (api().call)(t, 0, 0) };
             }
             compiled(s, include_str!("camera_fov.luau"));
             unsafe { (api().call)(t, 0, 0) };
@@ -2497,7 +2508,7 @@ unsafe fn bootstrap(l: L, global: usize) {
         // Pictures show no pointer before the test's first mouse event.
         if crate::headless::on() {
             crate::headless::pointer(false);
-            crate::headless::focus();
+            crate::headless::test_comes();
         }
         watch_touches(l);
         if let Err(e) = run(l, |t| {
@@ -4647,12 +4658,26 @@ pub fn set_play_paused(paused: bool) {
 
 /// False for what another thread overtook: the state stays as that one left it.
 pub fn set_play(request: u64, state: renium_ipc::PlayState) -> bool {
+    enter_play(request, state, false)
+}
+
+/// The test's player goes to another place of the experience: Studio ends both copies of this one and
+/// starts that one's. False when a Stop came first.
+pub fn change_place() -> bool {
+    enter_play(0, renium_ipc::PlayState::Starting, true)
+}
+
+fn enter_play(request: u64, state: renium_ipc::PlayState, moves: bool) -> bool {
     use renium_ipc::{PlayMode::Solo, PlayState::Starting};
     let (prev, n) = {
         let mut p = PLAY.lock().unwrap();
         let prev = p.0;
-        if !follows(prev, state) {
+        if !follows(prev, state) || moves && !matches!(prev, renium_ipc::PlayState::Running(_)) {
             return false;
+        }
+        // The window shows the edited place in between, as Studio does.
+        if moves && !crate::headless::no_shell() {
+            to_tell(0, renium_ipc::PlayState::Stopped, true);
         }
         if let renium_ipc::PlayState::Running(mode) = state {
             p.1 = mode;
@@ -4670,21 +4695,14 @@ pub fn set_play(request: u64, state: renium_ipc::PlayState) -> bool {
         (prev, to_tell(request, state, true))
     };
     use renium_ipc::PlayState::{Stopped, Stopping};
-    if matches!(state, Stopping | Stopped) {
+    if moves || matches!(state, Stopping | Stopped) {
         due_threads::stops();
         stands::ends();
     }
     if state != Starting {
         crate::closing::driven(false);
     }
-    if state == Starting {
-        crate::frame::on_play_starting();
-        // Making room can take longer than it takes the main thread to accept Stop.
-        if request == 0 && play_state() != state {
-            return false;
-        }
-    }
-    if state == renium_ipc::PlayState::Stopped {
+    if moves || state == Stopped {
         crate::window::clear_mouse_lock();
         if matches!(
             prev,
@@ -4722,10 +4740,17 @@ pub fn set_play(request: u64, state: renium_ipc::PlayState) -> bool {
         clear_queue(Kind::PlayClient);
         clear_queue(Kind::PlayServer);
         // Studio can announce EditModeActive after the next Edit command.
-        if crate::headless::no_shell() && prev != state {
+        if crate::headless::no_shell() && prev != state && !moves {
             submit(0, Job::RestoreQuality);
         }
         log::ended();
+    }
+    if state == Starting {
+        crate::frame::on_play_starting();
+        // Making room can take longer than it takes the main thread to accept Stop.
+        if request == 0 && play_state() != state {
+            return false;
+        }
     }
     if !matches!(state, renium_ipc::PlayState::Running(_)) {
         PLAY_PAUSED.store(false, Release);
@@ -4835,6 +4860,7 @@ fn play_running() {
         plugin_started();
     }
     crate::frame::on_test_running();
+    crate::worker::arrived();
     if matches!(
         state,
         renium_ipc::PlayState::Starting | renium_ipc::PlayState::Stopped

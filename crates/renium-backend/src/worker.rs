@@ -18,7 +18,7 @@ use std::io::{Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
 use std::time::Instant;
 
 pub mod code {
@@ -2066,6 +2066,30 @@ pub(crate) fn start_triggered() -> bool {
     STARTED.lock().unwrap().is_some()
 }
 
+/// The player of a test goes from one place to another, and Studio is `BETWEEN` the two until it enables
+/// Stop for the second, whose first side is seen a moment later.
+static CHANGES_PLACE: AtomicU8 = AtomicU8::new(0);
+const BETWEEN: u8 = 1;
+const COMES: u8 = 2;
+
+fn changes_place() -> bool {
+    CHANGES_PLACE.load(Acquire) == BETWEEN
+}
+
+/// The next side of a test to be seen is one of the second place, and not of a test that is over.
+pub(crate) fn arrives() -> bool {
+    CHANGES_PLACE.load(Acquire) != 0
+}
+
+/// The player of the test is on its way to another place.
+pub(crate) fn leaves() -> bool {
+    arrives() || crate::closing::MOVES.load(Acquire)
+}
+
+pub(crate) fn arrived() {
+    CHANGES_PLACE.store(0, Release);
+}
+
 /// Once the client's debugger lets go, read the next test's scripts while the server closes.
 pub(crate) fn on_client_closed() {
     if let Some((_, action)) = *PLAY_WAIT.lock().unwrap() {
@@ -2125,6 +2149,9 @@ pub(crate) fn starts() -> bool {
 
 /// Studio enabled Stop. Main thread.
 fn session_started() {
+    let _ = CHANGES_PLACE.compare_exchange(BETWEEN, COMES, AcqRel, Relaxed);
+    // Studio refuses to go on to a third place before it is in the second.
+    crate::closing::moves();
     crate::frame::on_test_starting();
     on_play_accepted();
     let _ = qt::when(STOP, false, session_left);
@@ -2246,10 +2273,50 @@ fn session_ended() {
     crate::patch::read(0);
     crate::closing::stop_done();
     crate::play_place::forget();
+    if crate::closing::moves() && change_place() {
+        return;
+    }
+    arrived();
     if luau::play_state() != PlayState::Stopped {
         PLAY_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         luau::set_play(0, PlayState::Stopped);
     }
+}
+
+/// Studio starts the test anew in the place that its player goes to, and says nothing where it can't
+/// open that. Main thread.
+fn change_place() -> bool {
+    CHANGES_PLACE.store(BETWEEN, Release);
+    let before = PLAY_GEN.load(Acquire);
+    if !luau::change_place() {
+        // A Stop came too late for the first place, and goes on until the second one is over as well.
+        let stops = luau::play_state() == PlayState::Stopping;
+        if stops {
+            test_starts(PLAY);
+        }
+        return stops;
+    }
+    // A Stop that comes meanwhile has the next number, and waits for that place.
+    let epoch = before + 1;
+    let _ = PLAY_GEN.compare_exchange(before, epoch, AcqRel, Acquire);
+    test_starts(PLAY);
+    follow_session();
+    std::thread::spawn(move || {
+        let waits = move || PLAY_GEN.load(Acquire) == epoch && changes_place();
+        let mut patience = Patience::new(LAST_RESORT, patience::own());
+        while waits() && !patience.over(patience::own) {
+            std::thread::sleep(RETRY / 8);
+        }
+        if waits() {
+            let _ = qt::on_main(move || {
+                if waits() {
+                    luau::fail(0, "Studio did not open the place that the player went to.");
+                    session_ended();
+                }
+            });
+        }
+    });
+    true
 }
 
 /// A test that a script asked for is seen here once it runs. A stop before that is for it as well.
@@ -2438,7 +2505,7 @@ fn end_session(epoch: u64, mut patience: Patience) {
         let started = (STARTED.lock().unwrap().as_mut())
             .map(|(action, patience)| (*action, patience.over(patience::own)));
         let late = patience.over(patience::own);
-        let none = started.is_none() || crate::closing::edit_runs();
+        let none = started.is_none() && !changes_place() || crate::closing::edit_runs();
         if late || none && qt::enabled(PLAY) {
             if !none {
                 luau::fail(0, "Studio did not end the test.");

@@ -397,17 +397,10 @@ mod tests {
     #[test]
     fn a_running_program_is_in_use() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("engine.exe");
-        fs::copy(env::var_os("ComSpec").unwrap(), &exe).unwrap();
-        assert!(!in_use(&exe) && !in_use(&dir.path().join("none.exe")));
-        let mut running = std::process::Command::new(&exe)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let seen = in_use(&exe);
-        running.kill().unwrap();
-        running.wait().unwrap();
-        assert!(seen);
+        let running = env::current_exe().unwrap();
+        let idle = dir.path().join("engine.exe");
+        fs::copy(&running, &idle).unwrap();
+        assert!(!in_use(&idle) && !in_use(&dir.path().join("none.exe")));
+        assert!(in_use(&running));
     }
 }

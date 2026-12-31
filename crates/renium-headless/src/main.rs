@@ -20,6 +20,7 @@ mod page;
 mod rejoin;
 #[cfg(windows)]
 mod room;
+mod secrets;
 mod trial;
 
 use engine::Engine;
@@ -39,6 +40,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PLAIN: &str = include_str!("plain.luau");
+
+/// What a request to a test gets whose player went to another place of the experience.
+const LEFT: &str = "the player went to another place before this was done";
 
 /// Keep the largest process for Windows' per-process limit. A large server
 /// test can exhaust the computer even when each process fits by itself.
@@ -316,6 +320,18 @@ fn tools() -> Value {
             &["on"]
         ),
         tool(
+            "secrets",
+            "The local secrets of the open place's experience, which HttpService:GetSecret finds in a test, as in Studio's Experience Settings. Lists their names and domains, never a value, after making the changes asked for.",
+            json!({ "set": { "type": "array", "description": "Secrets to add or change.",
+                    "items": { "type": "object", "required": ["name"], "properties": {
+                        "name": { "type": "string" },
+                        "value": { "type": "string", "description": "Needed for a new one." },
+                        "domain": { "type": "string", "description": "Where it may be sent, such as api.example.com, *.example.com or * for anywhere. Needed for a new one." } } } },
+                "remove": { "type": "array", "items": { "type": "string" }, "description": "Names." },
+                "timeout": timeout }),
+            &[]
+        ),
+        tool(
             "finish",
             "End a capture or draw that runs, with one more frame; its own answer then says how many there are.",
             json!({ "on": { "type": "string", "description": "What the capture was asked for with. Default: every capture." },
@@ -358,7 +374,7 @@ impl Session {
         // can also discard edits or stop every recording when given no arguments.
         let strict = matches!(
             name,
-            "save" | "publish" | "close" | "stop" | "finish" | "managePlugin"
+            "save" | "publish" | "close" | "stop" | "finish" | "managePlugin" | "secrets"
         );
         if strict {
             let extra = |v: &Value, keys: &[&str]| {
@@ -404,6 +420,9 @@ impl Session {
                 _ => true,
             };
             if !fits && (strict || !v.is_null()) {
+                if name == "secrets" {
+                    return Err(format!("{key} takes {kind}"));
+                }
                 return Err(format!("{key} cannot be {v}, it takes {kind}"));
             }
         }
@@ -729,6 +748,7 @@ impl Session {
                             Ok(values) if values.get() == "[true]" => return Ok(json!({}).into()),
                             Ok(_) => checked = true,
                             Err(e) if e == "timed out" => break,
+                            Err(e) if e == LEFT => {}
                             // The last poll can expire before Studio sees it, even after earlier replies.
                             Err(e) if checked && left().is_zero() && e.starts_with("timed out") => {
                                 break;
@@ -828,6 +848,7 @@ impl Session {
                 self.engine()?
                     .manage_plugin(json!({ "action": action, "asset": asset }), timeout)?
             }
+            "secrets" => self.engine()?.secrets(a, timeout)?,
             "complete" => self.engine()?.complete(timeout)?,
             "look" => {
                 let shows = self.engine()?.look(a["panel"].as_str(), on, timeout)?;

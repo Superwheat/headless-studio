@@ -215,6 +215,9 @@ pub struct Rules {
     pub new_document: [u32; 2],
     #[serde(default)]
     pub test_stop: [u32; 5],
+    /// What takes a test to another place, and what refuses that, each with its prologue.
+    #[serde(default)]
+    pub test_moves: [u32; 4],
     #[serde(default)]
     pub stm_stack_alloc: u32,
     #[serde(default)]

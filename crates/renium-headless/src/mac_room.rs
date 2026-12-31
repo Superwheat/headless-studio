@@ -145,6 +145,10 @@ pub(super) fn remove(home: &Path) {
 // All sessions share one temporary folder. Every Studio, server and player makes a socket there that
 // others reach it by and a folder for what it loads, and removes neither.
 pub(super) fn clear(home: &Path) {
+    clear_with(home, super::is_studio);
+}
+
+fn clear_with(home: &Path, is_studio: impl Fn(u32) -> Option<bool>) {
     let shared = home.with_file_name("home").join("tmp");
     for (folder, kind) in [("", "RBX_STUDIO_NS-"), ("Roblox", "ContentProvider_")] {
         let entries = fs::read_dir(shared.join(folder));
@@ -152,7 +156,7 @@ pub(super) fn clear(home: &Path) {
             let name = entry.file_name();
             let pid = (name.to_str()).and_then(|name| name.strip_prefix(kind)?.parse().ok());
             // Another program can have the number by now.
-            if pid.is_some_and(|n| super::gone(n) || super::is_studio(n) == Some(false)) {
+            if pid.is_some_and(|n| super::gone(n) || is_studio(n) == Some(false)) {
                 let path = entry.path();
                 let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(path));
             }
@@ -163,26 +167,18 @@ pub(super) fn clear(home: &Path) {
 #[test]
 fn clear_keeps_what_a_running_studio_has() {
     let bundle = tempfile::tempdir().unwrap();
-    let files = bundle.path().join("home/tmp/Roblox");
-    let studio = bundle.path().join("ReniumEngine");
-    fs::copy("/bin/sleep", &studio).unwrap();
-    let mut studio = std::process::Command::new(studio)
-        .arg("60")
-        .spawn()
-        .unwrap();
-    let live = studio.id();
-    for end in [
-        live.to_string(),
-        i32::MAX.to_string(),
-        std::process::id().to_string(),
-        "other".into(),
-    ] {
+    let tmp = bundle.path().join("home/tmp");
+    let files = tmp.join("Roblox");
+    let home = bundle.path().join("s-1-1");
+    let live = std::process::id();
+    for end in [live.to_string(), i32::MAX.to_string(), "other".into()] {
         fs::create_dir_all(files.join(format!("ContentProvider_{end}/part"))).unwrap();
-        fs::write(files.with_file_name(format!("RBX_STUDIO_NS-{end}")), "").unwrap();
+        fs::write(tmp.join(format!("RBX_STUDIO_NS-{end}")), "").unwrap();
     }
-    clear(&bundle.path().join("s-1-1"));
-    studio.kill().unwrap();
-    studio.wait().unwrap();
+    // First count this test as Studio, then as another program that got the same PID.
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().as_bytes();
+    clear_with(&home, |pid| super::runs(pid, name));
     let names = |folder: &Path| {
         let entries = fs::read_dir(folder).unwrap();
         let mut names: Vec<_> = entries
@@ -191,11 +187,15 @@ fn clear_keeps_what_a_running_studio_has() {
         names.sort();
         names
     };
-    let kept = |kind: &str| [live.to_string(), "other".into()].map(|end| format!("{kind}{end}"));
+    let kept = |kind: &str| [format!("{kind}{live}"), format!("{kind}other")];
     assert_eq!(names(&files), kept("ContentProvider_"));
     let mut above = kept("RBX_STUDIO_NS-").to_vec();
     above.push("Roblox".into());
-    assert_eq!(names(files.parent().unwrap()), above);
+    assert_eq!(names(&tmp), above);
+
+    clear(&home);
+    assert_eq!(names(&files), ["ContentProvider_other"]);
+    assert_eq!(names(&tmp), ["RBX_STUDIO_NS-other", "Roblox"]);
 }
 
 // The staged save is already complete. Keep it through a failed replacement or a driver

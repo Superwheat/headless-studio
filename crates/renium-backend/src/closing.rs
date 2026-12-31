@@ -343,6 +343,13 @@ pub fn install(base: usize, rules: &frame::Rules) {
                     frame::detour(base + teleports, room, ours, &STARTS[0]);
                     let ours = start_has::<1> as StartHas as usize;
                     frame::replace_slots(base + success, [ours], std::array::from_ref(&STARTS[1]));
+                    let [moves, prologue, stays, room] = rules.test_moves.map(|n| n as usize);
+                    if moves != 0 {
+                        let ours = test_moves as Moves as usize;
+                        frame::detour(base + moves, prologue, ours, &MOVE);
+                        let ours = test_stays as Stays as usize;
+                        frame::detour(base + stays, room, ours, &STAY);
+                    }
                     let [starts, prologue] = rules.interface.map(|n| n as usize);
                     if starts != 0 {
                         let ours = interface as StopTest as usize;
@@ -857,6 +864,34 @@ unsafe extern "C-unwind" fn start_has<const N: usize>(it: usize, out: usize, wit
         unsafe { std::mem::transmute::<usize, StartHas>(STARTS[N].load(Relaxed))(it, out, with) };
     crate::worker::test_has(N);
     done
+}
+
+/// `(session, place)`: the player of the test goes to another place of the experience, which Studio has
+/// loaded by now. It ends the test, and once it is back in Edit it starts one in that place.
+type Moves = unsafe extern "C-unwind" fn(usize, usize) -> usize;
+static MOVE: AtomicUsize = AtomicUsize::new(0);
+/// Tells the game why its player stays: `(player, place, why)`.
+type Stays = unsafe extern "C-unwind" fn(usize, usize, usize) -> usize;
+static STAY: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static MOVES: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C-unwind" fn test_moves(session: usize, place: usize) -> usize {
+    line(format_args!("play: the player goes to another place"));
+    // The test can be over before this returns.
+    MOVES.store(true, Release);
+    // SAFETY: the engine's own function and arguments.
+    unsafe { std::mem::transmute::<usize, Moves>(MOVE.load(Relaxed))(session, place) }
+}
+
+unsafe extern "C-unwind" fn test_stays(player: usize, place: usize, why: usize) -> usize {
+    MOVES.store(false, Release);
+    // SAFETY: as above.
+    unsafe { std::mem::transmute::<usize, Stays>(STAY.load(Relaxed))(player, place, why) }
+}
+
+/// Whether the test that ended goes on in another place.
+pub(crate) fn moves() -> bool {
+    MOVES.swap(false, AcqRel)
 }
 
 /// Once the server has loaded, interrupting Studio's teleport tasks can end the engine.

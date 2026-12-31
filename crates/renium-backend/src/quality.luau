@@ -1,7 +1,8 @@
 -- Studio copies manual render levels to UserGameSettings. Returning the
 -- renderer alone to Automatic only lasts until Studio reads that copy.
 -- On Mac the native renderer already restores the slider and Edit level.
-local native = ...
+local platform = ...
+local native = platform == "mac"
 local test = game:GetService("StudioTestService")
 local devices = game:GetService("StudioDeviceSimulatorService")
 local rendering = settings().Rendering
@@ -19,6 +20,23 @@ local function levels()
 	return rendering.EditQualityLevel, rendering.QualityLevel, slider()
 end
 local edit, level, quality = levels()
+
+-- Scripts set QualityLevel silently. Studio's window copies it to the
+-- slider twice a second and Play starts from that slider. Only Wine needs
+-- help here. Writing ahead of the Windows renderer can round 9 down to 8.
+local function syncSlider()
+	local n = rendering.QualityLevel.Value
+	if n > 0 and slider() ~= n then user.GraphicsQualityLevel = n end
+end
+if platform == "wine" then
+	task.defer(function()
+		while task.wait(.5) do
+			if not borrowed and test.EditModeActive then
+				syncSlider()
+			end
+		end
+	end)
+end
 
 local returning
 -- Studio can already have copied its rounded slider when Heartbeat runs,
@@ -72,7 +90,10 @@ end)
 
 test:GetPropertyChangedSignal("EditModeActive"):Connect(function()
 	if test.EditModeActive then return end
-	if not simulated then edit, level, quality = levels() end
+	if not simulated then
+		if platform == "wine" then syncSlider() end
+		edit, level, quality = levels()
+	end
 	borrowed = true
 end)
 devices.ConfigurationChanged:Connect(function()

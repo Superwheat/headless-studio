@@ -15,9 +15,9 @@ use std::sync::atomic::{
 use std::sync::{Mutex, OnceLock};
 
 /// Studio's own functions behind the hooks, in the order of [`hooks`].
-static OWN: [AtomicUsize; 72] = [const { AtomicUsize::new(0) }; 72];
+static OWN: [AtomicUsize; 73] = [const { AtomicUsize::new(0) }; 73];
 
-fn hooks() -> [(usize, usize, usize); 72] {
+fn hooks() -> [(usize, usize, usize); 73] {
     [
         (0xc38890, 16, spawn_leaves as *const () as usize),
         (0x5129660, 15, camera_moves as *const () as usize),
@@ -91,6 +91,7 @@ fn hooks() -> [(usize, usize, usize); 72] {
         (0x170fa90, 15, link_changes as *const () as usize),
         (0xc0eb40, 16, moves_by_joints as *const () as usize),
         (0x5fbb490, 14, animators_step as *const () as usize),
+        (0x652eec0, 15, queue_text as *const () as usize),
     ]
 }
 
@@ -1675,6 +1676,15 @@ unsafe extern "C-unwind" fn moves_by_joints(
 unsafe extern "C-unwind" fn animators_step(all: usize) {
     // SAFETY: as above.
     unsafe { tells_after(|| own::<unsafe extern "C-unwind" fn(usize)>(71)(all)) }
+}
+
+/// Reading TextBounds in parallel can add different controls to the same LayerCollector's
+/// list. Two writers can both grow it, or leave a hole that PreRender reads as a weak pointer.
+unsafe extern "C-unwind" fn queue_text(layer: usize, item: usize) {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _writer = WRITER.lock().unwrap();
+    // SAFETY: the original append takes this layer and a temporary weak reference.
+    unsafe { own::<unsafe extern "C-unwind" fn(usize, usize)>(72)(layer, item) }
 }
 
 /// The layouts that sort right now, and whether each has to do it once more.

@@ -626,13 +626,21 @@ extern void reniumCommand(NSString *);
 static bool canPause;
 static dispatch_semaphore_t wake;
 static _Atomic uint64_t busy;
+// Deliver the work and its reply in whole steps. Several calls can queue
+// together, so only the first one has to wake Qt.
+static void needSteps(void) {
+    if (!resting || !canPause) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (atomic_exchange(&busy, now + 100 * NSEC_PER_MSEC) <= now) dispatch_semaphore_signal(wake);
+}
+
 // A plugin can ask Studio for work on the main thread (e.g. SetDeviceAsync)
 // without a driver request or any traffic. Wake Qt once the call is queued.
 extern bool invoke(void *, void *, int, void *)
     __asm__("__ZN11QMetaObject16invokeMethodImplEP7QObjectPN9QtPrivate15QSlotObjectBaseEN2Qt14ConnectionTypeEPv");
 static bool local_invoke(void *receiver, void *slot, int type, void *arg) {
     bool ok = invoke(receiver, slot, type, arg);
-    if (ok && type == 2 && resting) dispatch_semaphore_signal(wake); // Qt::QueuedConnection
+    if (ok && type == 2) needSteps(); // Qt::QueuedConnection
     return ok;
 }
 REPLACE(invoke);
@@ -822,6 +830,14 @@ static void noteWork(const struct pollfd *fds, nfds_t count) {
 }
 #endif
 
+// Bundled assets (e.g. CreateEditableImageAsync) never reach poll.
+static FILE *local_fopen(const char *path, const char *mode) {
+    FILE *file = fopen(path, mode);
+    if (file && *mode == 'r' && !pthread_main_np() && strstr(path, "/content/")) needSteps();
+    return file;
+}
+REPLACE(fopen);
+
 // Keep zero-time readiness checks intact. Incoming traffic still wakes poll.
 extern int restForWeb(int);
 static int local_poll(struct pollfd *fds, nfds_t count, int ms) {
@@ -835,11 +851,7 @@ static int local_poll(struct pollfd *fds, nfds_t count, int ms) {
 #ifdef RENIUM_LAZY_VIEW
     if (ready > 0 && canPause && !pthread_main_np()) noteWork(fds, count);
 #endif
-    // It can be for a plugin, which gets it in a whole step.
-    if (ready > 0 && resting && canPause && !pthread_main_np()) {
-        busy = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 100 * NSEC_PER_MSEC;
-        dispatch_semaphore_signal(wake);
-    }
+    if (ready > 0 && !pthread_main_np()) needSteps();
     return ready;
 }
 REPLACE(poll);

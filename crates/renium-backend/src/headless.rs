@@ -106,6 +106,8 @@ pub struct Rules {
     #[serde(default)]
     is_client: u32,
     hide_pointer: u32,
+    #[serde(default)]
+    view_input: u32,
     quality: u32,
     quality_set: u32,
     #[serde(default)]
@@ -3733,6 +3735,7 @@ pub fn release_within(delay: Duration) {
 
 /// A test is over, and with it its pictures and what they kept the renderer for.
 pub fn test_over() {
+    TEST_COMES.store(false, Release);
     for c in &mut *CAPTURES.lock().unwrap() {
         c.over = c.of_test;
     }
@@ -4288,7 +4291,13 @@ impl Drop for Capture {
     }
 }
 
-const TEST_OVER: &str = "the test was over before its first picture";
+fn no_picture() -> &'static str {
+    if crate::worker::leaves() {
+        "the player went to another place before the first picture"
+    } else {
+        "the test was over before its first picture"
+    }
+}
 
 /// They share the frames of the view.
 static CAPTURES: Mutex<Vec<Capture>> = Mutex::new(Vec::new());
@@ -4458,7 +4467,7 @@ pub fn leave() {
     for mut c in captures {
         crate::frame::forget(c.request);
         // SAFETY: the thread that uses the device of the copies.
-        unsafe { c.cut([(size >> 32) as u32, size as u32], TEST_OVER) };
+        unsafe { c.cut([(size >> 32) as u32, size as u32], no_picture()) };
     }
     while WAITING.load(Acquire) > 0 {
         std::thread::sleep(Duration::from_millis(1));
@@ -4869,7 +4878,25 @@ pub fn pointer(shows: bool) {
     switch(|rules| rules.hide_pointer, !shows);
 }
 
+/// The view is to take the keyboard for a test that comes on it.
+static TEST_COMES: AtomicBool = AtomicBool::new(false);
+
 /// Studio's view takes the keyboard when a test comes on it, which a game hears as `WindowFocused`.
+/// Where the player of a test goes to another place, Studio connects the view with that one only after
+/// its client has loaded.
+pub fn test_comes() {
+    TEST_COMES.store(true, Release);
+}
+
+/// Whether what the view hears goes to a place. Main thread.
+fn connected(window: usize) -> bool {
+    let input = RULES.get().unwrap().view_input as usize;
+    let view = crate::qt::find(window);
+    // SAFETY: a member of the live widget, per the manifest.
+    view != 0 && (input == 0 || unsafe { *((view + input) as *const usize) } != 0)
+}
+
+/// The view takes the keyboard.
 pub fn focus() {
     let _ = crate::qt::on_main(|| {
         let view = crate::qt::find(ON_VIEW.load(Relaxed));
@@ -4906,6 +4933,10 @@ pub fn before_frame(wanted: bool, quiet: bool, window: usize) {
     }
     crate::plugins::note_main_thread();
     ON_VIEW.store(window, Relaxed);
+    if TEST_COMES.load(Acquire) && connected(window) {
+        TEST_COMES.store(false, Release);
+        focus();
+    }
     {
         let mut resized = RESIZED.lock().unwrap();
         // The view of a test that is over has no next frame.
@@ -5094,7 +5125,7 @@ impl Capture {
         }
         // This frame shows the place again.
         if self.over {
-            unsafe { self.cut(size, TEST_OVER) };
+            unsafe { self.cut(size, no_picture()) };
             return true;
         }
         let now = Instant::now();

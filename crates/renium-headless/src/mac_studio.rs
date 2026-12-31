@@ -503,7 +503,7 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
         // A complete Studio that cannot open a place must also stay off the active path.
         fs::write(
             same.join("prepare.sh"),
-            r#"mkdir "$1"; echo 3 > "$1/version"; touch "$1/studio"; cp /usr/bin/false "$1/renium-headless""#,
+            r#"mkdir "$1"; echo 3 > "$1/version"; touch "$1/studio"; ln -s /usr/bin/false "$1/renium-headless""#,
         )
         .unwrap();
         assert!(prepare(&root, &same, "", "", Some(&first.folder)).is_err());
@@ -604,7 +604,7 @@ fn a_new_copy_takes_over_and_the_one_before_can_come_back() {
     // The kit's own prepare.sh stands in for the real one.
     fs::create_dir(bundle.join("kit")).unwrap();
     let script = "echo said >&2; [ \"$RENIUM_UNFIT\" != 2 ] || exit 1; mkdir -p \"$1/Studio.app\"; \
-        touch \"$1/studio\" \"$1/.renium-worked\"; cp /usr/bin/true \"$1/renium-headless\"; \
+        touch \"$1/studio\" \"$1/.renium-worked\"; ln -s /usr/bin/true \"$1/renium-headless\"; \
         echo 2 > \"$1/version\"; echo $RENIUM_REFUSED > \"$1/refused\"";
     fs::write(bundle.join("kit/prepare.sh"), script).unwrap();
     another(&first, REFUSED).unwrap();

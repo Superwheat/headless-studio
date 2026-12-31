@@ -6158,8 +6158,10 @@ extern "C" bool lightStep() {
     stepSelection(dm.get());
     stepBoxes((char *)dm.get());
     stepInterfaces((char *)dm.get());
-    if (mainDraws || !(preloads(v.get()) || recording(v.get()))) return !needsDrawing;
-    load(true);
+    // A renderer kept after a previous load can also be asleep. Resume it
+    // now, or the next preload waits until the renderer is due for release.
+    if (!preloads(v.get()) && !recording(v.get())) return !needsDrawing;
+    load(!mainDraws);
     return false;
 }
 
@@ -6409,6 +6411,13 @@ extern "C" bool queueTexture(void *provider, const std::weak_ptr<void> &origin, 
     }
     return ((decltype(&queueTexture))(base + 0x6a54c))(
         provider, origin, id, callback, context, resume, pending, kind, request, fromInstance);
+}
+
+// Parallel TextBounds reads can grow the same layer's list of weak references at once.
+extern "C" void queueText(void *list, const void *item) {
+    static std::mutex writer;
+    std::lock_guard<std::mutex> hold(writer);
+    ((decltype(&queueText))(base + 0xd2c68c))(list, item);
 }
 
 // A label can be laid out before Studio has drawn its layer.
@@ -8777,6 +8786,7 @@ uintptr_t rightsAsked = base + 0x48035a8;
 uintptr_t updatingLayer = base + 0x63853dc;
 uintptr_t atPoint = base + 0x638c31c;
 uintptr_t inCircle = base + 0x638c62c;
+uintptr_t textQueued = base + 0x6388344;
 uintptr_t labelLayout = base + 0x6388838;
 uintptr_t labelMeasured = base + 0x63b8308;
 uintptr_t buttonMeasured = base + 0x63bc40c;
@@ -9187,6 +9197,7 @@ __attribute__((naked)) static void studioCall() {
             FROM(updatingLayer, 155)
             FROM(atPoint, 154)
             FROM(inCircle, 154)
+            FROM(textQueued, 422)
             FROM(labelLayout, 21)
             FROM(labelMeasured, 419)
             FROM(buttonMeasured, 419)
@@ -9470,6 +9481,7 @@ __attribute__((naked)) static void studioCall() {
             "419: mov x1, x19\nb _textSize\n" // x19 holds the object with the text
             "420: b _findLetter\n"
             "421: b _seekLetter\n"
+            "422: b _queueText\n"
             "21: b _markLayer\n"
             "85: b _textBounds\n"
             "86: mov x30, x9\nldr x0, [x2], #16\nb _textBounds\n"

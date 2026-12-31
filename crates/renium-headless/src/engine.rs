@@ -9,8 +9,8 @@ use renium_headless::{GB, INSTANCE, first_answers, listen, renewals, team};
 use renium_ipc::patience::{self, Patience, Work};
 use renium_ipc::{
     Capture, Captured, Frame, Hello, HttpMethod, LoginAction, LoginWait, MAX_PAYLOAD, Message,
-    PlayMode, PlayRole, PlayState, PluginInfo, PublishFailure, RESTORED, Secret, TEAM_CHANGES,
-    UNTRUSTED, decode_body, encode_body, machine_checks,
+    PlaceSecurity, PlayMode, PlayRole, PlayState, PluginInfo, PublishFailure, RESTORED, Secret,
+    TEAM_CHANGES, UNTRUSTED, decode_body, encode_body, machine_checks,
 };
 use serde_json::{Value, json, value::RawValue};
 use std::collections::{HashMap, VecDeque};
@@ -128,6 +128,22 @@ fn moves(from: &Path, to: &Path) -> bool {
 fn os_error(what: &str) -> String {
     format!("{what}: {}", std::io::Error::last_os_error())
 }
+
+/// Studio never ran the code.
+const LEFT_BEFORE: &str = "the player went to another place before the code ran";
+
+/// The screen has its size from the first render step on, and what lies on it a step later.
+const PLAYER: &str = "local r = game:GetService('RunService') \
+    r.RenderStepped:Wait() r.Heartbeat:Wait() \
+    return game:GetService('Players').LocalPlayer ~= nil";
+
+/// The same, once the client has heard that its view has the focus: that lets go of every key.
+const FOCUSED: &str = "local r = game:GetService('RunService') \
+    local U, till = game:GetService('UserInputService'), os.clock() + 2 \
+    repeat r.RenderStepped:Wait() \
+    until U:GetLastInputType() == Enum.UserInputType.Focus or os.clock() > till \
+    r.Heartbeat:Wait() \
+    return game:GetService('Players').LocalPlayer ~= nil";
 
 struct Peer {
     name: String,
@@ -265,6 +281,8 @@ pub struct Engine {
     focus: Option<PlayRole>,
     /// A switch can take effect after the request that asked for it timed out.
     switching: Option<u64>,
+    /// The player went to another place, which nobody has waited for yet.
+    arrives: bool,
     /// Whether to offer a sign-in when nobody is signed in, then whether Studio has a code for it,
     /// and Roblox's page when it has none.
     sign_in: bool,
@@ -691,6 +709,7 @@ impl Engine {
             test_copy: None,
             focus: None,
             switching: None,
+            arrives: false,
             sign_in,
             coded: None,
             page: None,
@@ -1091,6 +1110,15 @@ impl Engine {
         self.print(json!({ "level": level, "from": from, "text": text }));
     }
 
+    /// Both sides of a test in the editor's process are gone.
+    fn leave_place(&mut self) {
+        self.peers[0].stands = None;
+        self.peers[0].plugins.end_test();
+        self.focus = None;
+        self.switching = None;
+        self.arrives = false;
+    }
+
     fn note(&mut self, peer: usize, frame: &Frame<'_>) -> Result<(), String> {
         if let Message::BackendFault { detail, .. } = frame.message
             && let Some(probe) = &mut self.peers[peer].probe
@@ -1154,6 +1182,7 @@ impl Engine {
                 }
             }
             Message::PlayStateChanged(state) if name == "edit" => {
+                let left = matches!(self.play, PlayState::Running(_));
                 (self.play, self.played) = (*state, Some(Instant::now()));
                 self.ended = None;
                 // Studio may be asking something at Stop; its answer does not wait for the disk.
@@ -1165,11 +1194,12 @@ impl Engine {
                     self.told.clear();
                     self.foretold.clear();
                 }
+                if *state == PlayState::Starting && left {
+                    self.leave_place();
+                    self.arrives = true;
+                }
                 if *state == PlayState::Stopped {
-                    self.peers[0].stands = None;
-                    self.focus = None;
-                    self.switching = None;
-                    self.peers[0].plugins.end_test();
+                    self.leave_place();
                     // Clients whose server ended by itself wait for it a long time.
                     for p in self.peers.drain(1..).filter(|p| p.opened) {
                         let patience = p.patience(LEAVE);
@@ -1664,6 +1694,9 @@ impl Engine {
             if let Some(pipe) = test {
                 if e.play == PlayState::Stopped {
                     return Some(Err("the test ended before the request finished".into()));
+                }
+                if e.arrives {
+                    return Some(Err(crate::LEFT.into()));
                 }
                 if let Err(why) = e.on_pipe(pipe) {
                     return Some(Err(why));
@@ -2646,13 +2679,9 @@ impl Engine {
         };
         // The server can answer commands before Studio starts the simulation.
         let server: &str = &probe("return game:GetService('RunService'):IsRunning()");
-        // The screen has its size from the first render step on, and what lies on it a step later.
-        let player: &str = &probe(
-            "local r = game:GetService('RunService') r.RenderStepped:Wait() r.Heartbeat:Wait() \
-            return game:GetService('Players').LocalPlayer ~= nil",
-        );
+        let player: &str = &probe(PLAYER);
         let ready: Vec<_> = match mode {
-            PlayMode::Solo | PlayMode::Here => vec![(None, player)],
+            PlayMode::Solo | PlayMode::Here => vec![(None, FOCUSED)],
             PlayMode::Run => vec![(None, server)],
             // Without its server a client gets no place.
             PlayMode::Server { clients } => [(Some("server".to_owned()), server)]
@@ -2699,6 +2728,10 @@ impl Engine {
                 match reply {
                     _ if ending(self.play) => break 'probes,
                     Ok(v) if v.get() == "[true]" => break,
+                    // A game can send its player on at once. Keep the original play deadline.
+                    Err(e) if e == crate::LEFT && self.arrives && Instant::now() < until => {
+                        continue;
+                    }
                     Err(e) if e != "timed out" => {
                         if self.stood(None).is_some() {
                             return Err(e);
@@ -2869,9 +2902,42 @@ impl Engine {
         (shown != side && self.filmed()).then_some(side)
     }
 
+    /// Wait for the next place to be as ready as the first one was after `play`.
+    fn arrive(&mut self, until: Instant) -> Result<(), String> {
+        while self.arrives {
+            self.pump_test(until, |e, _| match e.play {
+                PlayState::Stopped => Some(Err("the test ended".into())),
+                PlayState::Running(_) if e.focus.is_some() => Some(Ok(Vec::new())),
+                _ => None,
+            })
+            .map_err(|why| format!("{why} while the place that the player went to was starting"))?;
+            self.arrives = false;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                match self.command(FOCUSED, Some("client"), left, true) {
+                    Ok(there) if there.get() == "[true]" => break,
+                    Ok(_) if Instant::now() < until => self.wait(Duration::from_millis(50))?,
+                    Ok(_) => {
+                        self.arrives = true;
+                        return Err("timed out waiting for the player in the next place".into());
+                    }
+                    Err(_) if self.arrives => break,
+                    Err(why) => {
+                        self.arrives = self.play != PlayState::Stopped;
+                        return Err(format!("{why} in the place that the player went to"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The process that runs code for `on`, with its test DataModel in focus.
     fn target(&mut self, on: Option<&str>, timeout: Duration) -> Result<usize, String> {
         let until = Instant::now() + timeout;
+        if on != Some("edit") {
+            self.arrive(until)?;
+        }
         if self.play == PlayState::Stopped && matches!(on, Some("server" | "client")) {
             // Studio can return from the script before dispatching its Play request.
             // Only the backend knows whether there is a start to wait for.
@@ -3051,6 +3117,7 @@ reply({id}, text) end)"#
         self.send(peer, message)
     }
 
+    /// Retry only when Studio discarded the command before running it. A script error is final.
     fn command(
         &mut self,
         code: &str,
@@ -3059,10 +3126,38 @@ reply({id}, text) end)"#
         readiness: bool,
     ) -> Result<Box<RawValue>, String> {
         let until = Instant::now() + timeout;
+        let result = loop {
+            match self.command_once(code, on, until, readiness) {
+                Err(e) if e == LEFT_BEFORE && Instant::now() < until => {
+                    self.wait(Duration::from_millis(20))?;
+                    if self.play == PlayState::Stopped {
+                        return Err("the test ended before the code ran".into());
+                    }
+                    if readiness && self.arrives {
+                        return Err(crate::LEFT.into());
+                    }
+                }
+                done => break done?,
+            }
+        };
+        if result.ok {
+            return Ok(result.values);
+        }
+        let [why] = serde_json::from_str(result.values.get()).unwrap_or(["error".to_owned()]);
+        Err(why)
+    }
+
+    fn command_once(
+        &mut self,
+        code: &str,
+        on: Option<&str>,
+        until: Instant,
+        readiness: bool,
+    ) -> Result<Returned, String> {
         let beside = self.beside(on);
         let peer = match beside {
             Some(_) => 0,
-            None => self.target(on, timeout)?,
+            None => self.target(on, until.saturating_duration_since(Instant::now()))?,
         };
         if !readiness && Instant::now() >= until {
             return Err("timed out before the code ran".into());
@@ -3078,9 +3173,9 @@ reply({id}, text) end)"#
         let mut over = false;
         // Most Edit commands answer on their first step. Keep a longer one awake only if it yields.
         let mut quick = edit && !readiness;
-        let result = loop {
+        loop {
             if let Some(answer) = early {
-                break answer?;
+                return answer;
             }
             if peer == 0 {
                 self.send(0, Message::KeepStepping(if quick { 250 } else { 1500 }))?;
@@ -3089,7 +3184,7 @@ reply({id}, text) end)"#
             quick = false;
             let slice = until.min(Instant::now() + wait);
             match self.command_result(id, sent, pipe, slice) {
-                Ok(result) => break result,
+                Ok(result) => return Ok(result),
                 Err(e) if e == "timed out" && Instant::now() < until => {
                     // Other sides of the test can answer, but none is ready before all are.
                     let own = self.peer(&side).ok().filter(|_| !readiness);
@@ -3102,6 +3197,9 @@ reply({id}, text) end)"#
                     }
                     over = test && self.play == PlayState::Stopped
                         || readiness && self.play == PlayState::Stopping;
+                    if test && self.arrives {
+                        return Err(crate::LEFT.into());
+                    }
                     // Early probes can be lost. Keep the same answer id so a slow frame can
                     // still satisfy the probe after we have sent the next one.
                     if readiness && !over {
@@ -3114,12 +3212,7 @@ reply({id}, text) end)"#
                 }
                 Err(e) => return Err(e),
             }
-        };
-        if result.ok {
-            return Ok(result.values);
         }
-        let [why] = serde_json::from_str(result.values.get()).unwrap_or(["error".to_owned()]);
-        Err(why)
     }
 
     /// Keys, text, mouse and touch for a test, by default for its (first) client; for the panel of a
@@ -3152,7 +3245,7 @@ reply({id}, text) end)"#
                 before: "",
             },
         )?;
-        let items = Self::json_reply(&self.answer_awake(id, timeout, None)?)?;
+        let items: Value = Self::json_reply(&self.answer_awake(id, timeout, None)?)?;
         Ok(json!({ "items": items }))
     }
 
@@ -3167,7 +3260,7 @@ reply({id}, text) end)"#
         Self::json_reply(&body)
     }
 
-    fn json_reply(body: &[u8]) -> Result<Value, String> {
+    fn json_reply<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
         match decode_body(body).map(|f| f.message) {
             Ok(Message::CloudResponse { body, .. }) => {
                 serde_json::from_slice(body).map_err(|e| e.to_string())
@@ -3228,9 +3321,14 @@ reply({id}, text) end)"#
     /// The process whose plugins `on` means. Every process of a test has its own. Without `on` they
     /// are those of the edited place's, on the side in view.
     fn host(&mut self, on: Option<&str>, timeout: Duration) -> Result<usize, String> {
+        let until = Instant::now() + timeout;
         match on {
             Some(_) => self.target(on, timeout),
-            None => self.finish_switch(Instant::now() + timeout).map(|()| 0),
+            None => {
+                self.arrive(until)?;
+                self.finish_switch(until)?;
+                Ok(0)
+            }
         }
     }
 
@@ -3269,6 +3367,20 @@ reply({id}, text) end)"#
             }
             _ => Err("expected a plugin management reply".into()),
         }
+    }
+
+    pub fn local_secrets(
+        &mut self,
+        op: PlaceSecurity,
+        until: Instant,
+    ) -> Result<Vec<[String; 2]>, String> {
+        if self.play != PlayState::Stopped {
+            return Err(crate::secrets::IN_TEST.into());
+        }
+        let place = self.place["placeId"].as_u64().unwrap_or(0);
+        let id = self.send(0, Message::PlaceSecurity(place, op))?;
+        let left = until.saturating_duration_since(Instant::now());
+        Self::json_reply(&self.answer_awake(id, left, None)?)
     }
 
     /// Have a process tell its plugins, and where it is in `peers` then, as another can leave meanwhile.

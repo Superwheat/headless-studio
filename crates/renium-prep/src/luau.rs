@@ -615,6 +615,10 @@ pub struct Render {
     /// all of a start.
     #[serde(default)]
     pub test_stop: [u32; 5],
+    /// What takes a test to the place that its player goes to, and what tells the game that they stay,
+    /// each with its prologue.
+    #[serde(default)]
+    pub test_moves: [u32; 4],
     /// RVA of `STM`'s fiber-stack allocator (`VirtualAlloc` + `VirtualProtect(PAGE_GUARD)`).
     #[serde(default)]
     pub stm_stack_alloc: u32,
@@ -4027,6 +4031,9 @@ pub struct Headless {
     pub is_client: u32,
     /// The byte of the switch `HideCursorForNonMouseUsers`: a game's pointer shows once a mouse is used.
     pub hide_pointer: u32,
+    /// Where a view of the engine has what takes its input to the place, null while it has none.
+    #[serde(default)]
+    pub view_input: u32,
     /// The `i32` of the switch `DebugFRMQualityLevelOverride`: the quality level to draw at, 0 for none.
     pub quality: u32,
     /// Where the settings at `waits.eager_of` hold the level that is set by hand, 0 for Automatic.
@@ -6123,6 +6130,10 @@ fn render(image: &Image, new: u32) -> Result<Render> {
     rules.push(format!(
         "test_stop = the user of \"{STOPS_TEST}\", and what the one that takes \"{TELEPORTS}\" has called at last, and the slot of the user of \"{STARTED}\" -> {test_stop:#x?}"
     ));
+    let test_moves = without("teleports in a test", test_moves(image)).unwrap_or_default();
+    rules.push(format!(
+        "test_moves = the only one called by the user of \"{FETCHES}\" that also calls what takes \"{NO_PLACE}\" there, and that one -> {test_moves:#x?}"
+    ));
     let debugger_heard = without("Studio's part of a debugger", debugger_heard(image));
     let debugger_heard = debugger_heard.unwrap_or_default();
     rules.push(format!(
@@ -6291,6 +6302,7 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         noted_models,
         new_document,
         test_stop,
+        test_moves,
         stm_stack_alloc,
         stm_stack_prologue,
         stm_stack_lists,
@@ -9965,6 +9977,34 @@ fn test_stop(image: &Image) -> Result<[u32; 5]> {
     );
     let room = |f| anyhow::Ok(u32::from(prologue(image, f)?));
     Ok([stop, room(stop)?, last, room(last)?, slots[0]])
+}
+
+const FETCHES: &str = "PlaySoloTeleport-FetchPlace";
+const NO_PLACE: &str = "Unable to access the DataModel";
+
+/// See `Render::test_moves`.
+fn test_moves(image: &Image) -> Result<[u32; 4]> {
+    let fetches = image.user(FETCHES)?;
+    let text = image.text(NO_PLACE)?;
+    let code = image.whole(fetches)?;
+    let called =
+        |i: &Instruction| (i.code() == Code::Call_rel32_64).then(|| i.near_branch_target() as u32);
+    let stays = (code.iter())
+        .skip_while(|i| !i.is_ip_rel_memory_operand() || i.ip_rel_memory_address() as u32 != text)
+        .find_map(called)
+        .with_context(|| format!("{fetches:#x} tells nobody that it has no place"))?;
+    let mut moves: Vec<u32> = code.iter().filter_map(called).collect();
+    moves.sort_unstable();
+    moves.dedup();
+    moves.retain(|&f| {
+        let code = image.whole(f).unwrap_or_default();
+        code.iter().any(|i| called(i) == Some(stays))
+    });
+    let [moves] = moves[..] else {
+        bail!("{} functions take a test to another place", moves.len());
+    };
+    let room = |f| anyhow::Ok(u32::from(prologue(image, f)?));
+    Ok([moves, room(moves)?, stays, room(stays)?])
 }
 
 /// See `Render::test_over`.
@@ -14953,6 +14993,22 @@ fn headless(image: &Image) -> Headless {
         let skip_textures = setting(skip, "skip_textures")?;
         let hide_pointer = setting("HideCursorForNonMouseUsers", "hide_pointer")?;
         let quality = setting("DebugFRMQualityLevelOverride", "quality")?;
+        // `QEngineWidget::focusInEvent`, by the name it is noted with: mov rcx,[view+view_input]
+        let view_input = without("input of a view", {
+            image.user("focusInEvent").and_then(|f| {
+                let code = image.whole(f)?;
+                let taken = code.iter().find(|i| {
+                    i.code() == Code::Mov_r64_rm64
+                        && i.op0_register() == Register::RCX
+                        && !matches!(
+                            i.memory_base(),
+                            Register::None | Register::RSP | Register::RIP
+                        )
+                });
+                Ok(taken.context("it takes nothing")?.memory_displacement32())
+            })
+        })
+        .unwrap_or_default();
         // The end of a frame asks the settings for it: mov eax,[rcx+quality_set]; ret
         let mut getters = image.calls(image.user("FrameRateManager::submitCurrentFrame")?)?;
         getters.sort_unstable();
@@ -15092,6 +15148,7 @@ fn headless(image: &Image) -> Headless {
             )
             .unwrap_or_default(),
             hide_pointer,
+            view_input,
             quality,
             quality_set,
             unseen,

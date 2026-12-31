@@ -12,7 +12,7 @@ mod mac_room;
 use renium_headless::listen;
 use renium_headless::plugins::{Dialog, Plugins};
 use renium_ipc::patience::{Patience, Work};
-use renium_ipc::{Capture, Captured, PlayMode};
+use renium_ipc::{Capture, Captured, PlaceSecurity, PlayMode};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -310,10 +310,14 @@ fn gone(pid: u32) -> bool {
 
 /// Whether this process is a Studio, a server or a player, of any session. None if macOS does not tell.
 fn is_studio(pid: u32) -> Option<bool> {
+    runs(pid, b"/ReniumEngine")
+}
+
+fn runs(pid: u32, suffix: &[u8]) -> Option<bool> {
     let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer has the advertised size.
     let n = unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
-    (n > 0).then(|| path[..n as usize].ends_with(b"/ReniumEngine"))
+    (n > 0).then(|| path[..n as usize].ends_with(suffix))
 }
 
 /// Whether a request to this process gets no answer any more. The editor, 0, has its own check.
@@ -492,6 +496,11 @@ fn a_message_that_comes_again_gets_the_reply_that_was_lost() {
     assert!(replies.again(caller("3").1).is_err());
 }
 
+/// Which of our plugins sent the message with this number.
+fn sender(number: &str) -> &str {
+    number.get(..36).unwrap_or(number)
+}
+
 /// The message, its number, and why it comes again.
 fn incoming(mut stream: &TcpStream, token: &str) -> Option<(Value, String, Option<String>)> {
     stream.set_nonblocking(false).ok()?;
@@ -577,6 +586,8 @@ struct Shot {
     until: Instant,
     // Begun in a test, which shares this process with Edit or not.
     test: bool,
+    // Its player went to another place meanwhile.
+    left: bool,
     ending: bool,
     // Solo's server has a view of its own beside the player's.
     server: bool,
@@ -889,6 +900,11 @@ pub struct Engine {
     /// Whether `play` is still at work.
     begins: bool,
     server_view: bool,
+    /// The player of a Solo is on its way to another place: whether its server and its client are still
+    /// to come. How often that was, and whose messages come from the place before.
+    arrives: [bool; 2],
+    moves: u32,
+    left_by: String,
     /// When somebody last did something in it that plugins can answer, or a test began.
     pub acted: Instant,
     gamepad: bool,
@@ -1044,6 +1060,9 @@ impl Engine {
                 next: 0,
                 playing: None,
                 server_view: false,
+                arrives: [false; 2],
+                moves: 0,
+                left_by: String::new(),
                 acted: Instant::now(),
                 gamepad: false,
                 asked: Vec::new(),
@@ -1812,6 +1831,10 @@ service:SetAttribute("ReniumClosed", nil)
         if let Some(runs) = response["runs"].as_bool() {
             self.edit_runs = runs;
         }
+        if response["leaves"] == true && self.playing == Some(PlayMode::Solo) {
+            self.left_by = sender(&caller.number).to_owned();
+            self.leave_place();
+        }
         if response["flush"] == true {
             self.replies.give(caller, Value::Null, None);
             return Ok(None);
@@ -1871,6 +1894,19 @@ service:SetAttribute("ReniumClosed", nil)
         if side == "server" && response["run"] == true {
             self.client_comes = false;
         }
+        if self.arrives() && sender(&caller.number) != self.left_by {
+            match &side[..] {
+                "stop" if !self.stopping => NOW.lock().unwrap()["play"] = "Starting".into(),
+                "server" => self.arrives[0] = false,
+                "client" if response["id"].is_null() && response["renew"] != true => {
+                    self.arrives[1] = false
+                }
+                _ => {}
+            }
+            if !self.arrives() {
+                self.report_peers();
+            }
+        }
         let finished = self.play_request.is_some_and(|id| response["id"] == id);
         if response["apart"] == true {
             // The editor's async call returns before its children exit.
@@ -1882,6 +1918,9 @@ service:SetAttribute("ReniumClosed", nil)
             // All the players share one poll in Edit, but each still has to
             // finish its last command before it can take another.
             self.ready_players.insert(side, pid as u32);
+            self.replies.give(caller, Value::Null, None);
+        } else if sender(&caller.number) == self.left_by {
+            // The last answer of a server that is no longer there.
             self.replies.give(caller, Value::Null, None);
         } else if let Some(old) = self.pending.insert(side, caller) {
             self.replies.give(old, json!({}), None);
@@ -1912,6 +1951,29 @@ service:SetAttribute("ReniumClosed", nil)
         Ok(Some(response))
     }
 
+    /// Its player goes to another place of the experience, or the test ends. What still waits for work
+    /// belongs to the place before.
+    fn leave_place(&mut self) {
+        self.arrives = [true; 2];
+        self.moves += 1;
+        self.asked.retain(|(side, _)| side == "edit");
+        self.access.retain(|(side, _)| side == "edit");
+        self.server_view = false;
+        for shot in self.shots.iter_mut().filter(|s| s.test && s.pid == 0) {
+            shot.left = true;
+        }
+        for side in ["server", "stop", "client"] {
+            if let Some(caller) = self.pending.remove(side) {
+                self.replies.give(caller, Value::Null, None);
+            }
+        }
+        self.report_peers();
+    }
+
+    fn arrives(&self) -> bool {
+        self.arrives != [false; 2]
+    }
+
     fn report_peers(&self) {
         self.trace(format_args!(
             "play {:?} peers {:?}",
@@ -1928,10 +1990,11 @@ service:SetAttribute("ReniumClosed", nil)
                 .iter()
                 .map(|(name, pid)| json!({"name":name, "pid":pid})),
         );
-        now["play"] = self
-            .playing
-            .map_or_else(|| "Stopped".to_owned(), |mode| format!("Running({mode:?})"))
-            .into();
+        now["play"] = match self.playing {
+            None => "Stopped".into(),
+            Some(_) if self.arrives() => "Stopping".into(),
+            Some(mode) => format!("Running({mode:?})").into(),
+        };
         drop(now);
         self.tell_stands();
     }
@@ -1952,6 +2015,7 @@ service:SetAttribute("ReniumClosed", nil)
         self.server_end = None;
         self.looks.clear();
         self.server_view = false;
+        self.arrives = [false; 2];
         self.play_request = None;
         // Edit can still be waiting on behalf of a client that just left.
         for (_, caller) in self
@@ -2071,14 +2135,26 @@ service:SetAttribute("ReniumClosed", nil)
             .take_if(|bar| bar.0 == id && Instant::now() < bar.3)
             .ok_or("command expired")?;
         let switch = switch && self.playing == Some(PlayMode::Solo);
-        while Instant::now() < end {
-            let result = self.editor_on(pid, json!({"bar":source, "switch":switch}), end)?;
-            // Studio enables the Solo toggle a moment after both sides appear.
-            if result["waiting"] != true {
-                return Ok(result);
-            }
+        let result = self.editor_on(pid, json!({"bar":source, "switch":switch}), end)?;
+        // Studio enables the Solo toggle a moment after both sides appear. The plugin asks again
+        // then, unless its place has gone meanwhile.
+        if result["waiting"] == true {
+            self.bar = Some((id, pid, source, end));
         }
-        Err("timed out switching the command bar".into())
+        Ok(result)
+    }
+
+    pub fn local_secrets(
+        &mut self,
+        op: PlaceSecurity,
+        until: Instant,
+    ) -> Result<Vec<[String; 2]>, String> {
+        if self.playing.is_some() {
+            return Err(crate::secrets::IN_TEST.into());
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let text = self.evaluate_text(json!({"secrets":op}), Some("edit"), left, None)?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
     }
 
     pub fn complete(&mut self, timeout: Duration) -> Result<Value, String> {
@@ -2107,12 +2183,22 @@ service:SetAttribute("ReniumClosed", nil)
         on: Option<&str>,
         timeout: Duration,
     ) -> Result<Box<RawValue>, String> {
-        let result = self.evaluate_text(
-            json!({"bar":timeout.as_secs_f64(), "solo":self.playing == Some(PlayMode::Solo)}),
-            on,
-            timeout,
-            Some(code),
-        );
+        let end = Instant::now() + timeout;
+        let result = loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let solo = self.playing == Some(PlayMode::Solo);
+            let result = self.evaluate_text(
+                json!({"bar":left.as_secs_f64(), "solo":solo}),
+                on,
+                left,
+                Some(code),
+            );
+            // Studio never got to this code, so it is for the place that the player goes to.
+            let missed = self.bar.is_some() && matches!(&result, Err(e) if e == crate::LEFT);
+            if !missed || Instant::now() >= end {
+                break result;
+            }
+        };
         self.commands = false;
         let ended = self.end_commands();
         // Until the plugin signals ready, the source lives only here.
@@ -2235,10 +2321,19 @@ return assert(code, wrong)()"#
         end: Instant,
         command: Option<&str>,
     ) -> Result<String, String> {
+        while on != Some("edit") && self.arrives() {
+            let starting = "while the place that the player went to was starting";
+            self.step(end).map_err(|why| format!("{why} {starting}"))?;
+            if self.playing.is_none() {
+                return Err(format!("the test ended {starting}"));
+            }
+            self.stood(None).map_or(Ok(()), Err)?;
+        }
         let (side, pid) = self.target(on)?;
         let side = side.to_owned();
         let switches_view = command.is_some() || work["activate"].is_number();
         let id = self.ask(&side, work, end)?;
+        let moves = self.moves;
         if let Some(code) = command {
             let source = format!(
                 r#"--[[Renium]] local function user(...) {code}
@@ -2286,6 +2381,9 @@ reply:Fire(told, out)"#
             // An Edit script can itself start and await a test. Only its
             // players and server disappear when that test ends.
             if side != "edit" {
+                if self.moves != moves && !self.arrives() && self.playing.is_some() {
+                    return Err(crate::LEFT.into());
+                }
                 if self.target(Some(&side)).is_err() {
                     return Err(if self.playing.is_none() {
                         "the test ended before the code did".into()
@@ -2439,6 +2537,7 @@ reply:Fire(told, out)"#
             _ => None,
         };
         while !self.pending.contains_key("server")
+            || self.arrives()
             || (mode == PlayMode::Solo && !self.pending.contains_key("client"))
             || matches!(mode, PlayMode::Server { clients } if self.arrived.len() - earlier <= usize::from(clients))
         {
@@ -2715,6 +2814,13 @@ reply:Fire(told, out)"#
             }
         }
         while self.playing.is_some() {
+            // The first one had gone with the player, who is in another place now.
+            if self.pending.contains_key("stop")
+                && let Err(error) = self.ask("stop", json!({"stop":true}), end)
+                && self.playing.is_some()
+            {
+                return Err(error);
+            }
             // A command or a poll renewal can still be on its way from Solo's client.
             if self.playing == Some(PlayMode::Solo)
                 && let Some(caller) = self.pending.remove("client")
@@ -2876,8 +2982,17 @@ reply:Fire(told, out)"#
         let solo = self.playing == Some(PlayMode::Solo) && c.panel.is_empty();
         let server = solo && on == Some("server");
         if solo {
-            let limit = Duration::from_secs(10);
-            self.evaluate(json!({"activate":limit.as_secs_f64()}), on, limit, None)?;
+            // Before the first frame we can still switch to the new place.
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let limit = left.min(Duration::from_secs(10));
+                let work = json!({"activate":limit.as_secs_f64()});
+                match self.evaluate(work, on, limit, None) {
+                    Ok(_) => break,
+                    Err(why) if why == crate::LEFT && Instant::now() < until => continue,
+                    Err(why) => return Err(why),
+                }
+            }
         }
         // The adapter asks the renderer itself, after each frame. Without it
         // the renderer never rests, and its queue has to do.
@@ -2914,6 +3029,7 @@ reply:Fire(told, out)"#
             next: 0,
             until,
             test: self.playing.is_some() && on != Some("edit"),
+            left: false,
             ending: false,
             server,
             look: (!c.panel.is_empty()).then(|| Instant::now() + LOOK),
@@ -2966,14 +3082,19 @@ reply:Fire(told, out)"#
         let mut done = Vec::new();
         let mut failed = HashMap::<_, Vec<_>>::new();
         let mut ending = Vec::new();
+        let arrives = self.arrives();
         self.shots.retain_mut(|shot| {
             let live = shot.pid == 0 || self.peers.iter().any(|(_, pid)| *pid == shot.pid);
-            let over = shot.pid == 0 && shot.test && self.playing.is_none();
+            let ended = shot.pid == 0 && shot.test && self.playing.is_none();
+            let left = shot.left && !arrives;
             let result = match shot.progress().transpose() {
                 // The next frame would show Edit. A recording keeps what it has.
-                None if over && !shot.film => Err("the test ended before the picture".into()),
+                None if ended && !shot.film => Err("the test ended before the picture".into()),
+                None if left && !shot.film => {
+                    Err("the player went to another place before the first picture".into())
+                }
                 None if live => {
-                    if over && !shot.ending {
+                    if (ended || shot.left && shot.film) && !shot.ending {
                         shot.ending = true;
                         shot.until = shot.until.min(Instant::now() + Duration::from_secs(2));
                         ending.push(shot.id);

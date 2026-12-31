@@ -226,11 +226,41 @@ local assets = coroutine.create(function()
 		studio:GetPropertyChangedSignal("InstalledPluginData"):Connect(list)
 		list()
 	end
+	-- As in Studio's settings window, keep existing values inside Studio.
+	local function localSecrets(op)
+		local raw = studio.Secrets
+		local store = if raw == "" then {} else http:JSONDecode(raw)
+		if op ~= "StudioSecretsRead" then
+			local write = op.StudioSecretsWrite
+			for _, name in write.removed do
+				assert(store[name])
+				store[name] = nil
+			end
+			local saved = {}
+			for _, row in write.rows do
+				local old = row.original and assert(store[row.original])
+				saved[row.name] = { row.replacement or old[1], row.domain }
+				if row.original then store[row.original] = nil end
+			end
+			assert(not next(store)) -- Another session added a secret after the read.
+			studio.Secrets = http:JSONEncode(saved)
+			store = saved
+		end
+		local names = {}
+		for name, pair in store do table.insert(names, { name, pair[2] }) end
+		table.sort(names, function(a, b) return a[1] < b[1] end)
+		return names
+	end
 	local devices
 	while true do
 		local job, caller = coroutine.yield()
 		if job.manage then
 			task.spawn(function() job.ok, job.result = pcall(managePlugin, job.manage) end)
+			continue
+		end
+		if job.secrets then
+			job.ok, job.result = pcall(localSecrets, job.secrets)
+			if not job.ok then job.result = "Studio could not read or update the local secrets" end
 			continue
 		end
 		if caller then
@@ -381,7 +411,9 @@ local function command(c)
 		end)
 		local switch = c.solo and not hasCommandBar()
 		local deadline = os.clock() + c.bar
-		local ok, err = pcall(nativeInput, { ready = c.id, switch = switch })
+		local ok, err = pcall(function()
+			while nativeInput({ ready = c.id, switch = switch }).waiting do task.wait() end
+		end)
 		-- Studio can run the code even if the acknowledgement is lost.
 		-- Its result arrives here independently.
 		if (ok or err == offline) and not result then
@@ -437,8 +469,8 @@ local function command(c)
 			end
 		end
 		return H:JSONEncode(panels)
-	elseif c.manage then
-		assert(coroutine.status(assets) == "suspended", "plugin management is unavailable")
+	elseif c.manage or c.secrets then
+		assert(coroutine.status(assets) == "suspended", "Studio's own rights are unavailable")
 		task.spawn(assets, c)
 		while c.ok == nil do task.wait() end
 		if not c.ok then error(c.result, 0) end
@@ -605,7 +637,10 @@ flush = function()
 	if side == "client" then client:SendMessage(body) else post(body) end
 end
 if not edit then
-	plugin.Unloading:Connect(flush)
+	plugin.Unloading:Connect(function()
+		-- The test ends, or its player goes to another place, whose server and client come next.
+		if side == "server" and process == 0 then post(encode({ flush = true, leaves = true })) else flush() end
+	end)
 	test:GetAttributeChangedSignal("ReniumStray"):Connect(flush)
 end
 if side == "client" then
@@ -647,7 +682,7 @@ if side == "client" then
 	return
 elseif edit then
 	local restoreQuality
-	restoreQuality, waitForSlider = watchQuality(true)
+	restoreQuality, waitForSlider = watchQuality("mac")
 	run:GetPropertyChangedSignal("RunState"):Connect(function() post(encode({ flush = true })) end)
 	-- Another plugin (including rbx) can start Play without a host request.
 	test:GetPropertyChangedSignal("EditModeActive"):Connect(function()

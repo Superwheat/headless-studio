@@ -1571,6 +1571,39 @@ def asked_stop(h):
     check("question" in r and why is None and "question" not in h("plugins", timeout=60), "a Stop ends a test while Studio asks about its plugin, and the question goes", why, r)
 
 
+def local_secrets(h):
+    """Only Studio and the local HTTP endpoint see the value, including after a domain change."""
+    came = []
+    class Web(BaseHTTPRequestHandler):
+        def do_GET(self): came.append(self.path); self.send_response(200); self.end_headers()
+        def log_message(self, *_): pass
+    def names(**changes):
+        rows = h("secrets", timeout=30, **changes)["secrets"]
+        check(all(set(row) == {"name", "domain"} for row in rows), "only names and domains come back")
+        return {s["name"]: s["domain"] for s in rows}
+    before = names(); name = f"renium check {h.p.pid}"
+    while name in before: name += "x"
+    find = f"local H = game:GetService('HttpService') local ok, s = pcall(H.GetSecret, H, '{name}') if not ok then return s end"
+    def found():
+        h("play", mode="run")
+        try: return h("run", on="server", code=find + f" return tostring(s), H:RequestAsync({{Url = s:AddPrefix('http://localhost:{web.server_port}/')}}).StatusCode", timeout=20)["values"]
+        finally: h("stop")
+    why = h.refused("secrets", set=dict(name=name, value="a=1&b"))
+    check(why and "a=1&b" not in why, "a malformed request does not echo the secret")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Web) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        try:
+            names(set=[dict(name=name, value="a=1&b", domain="example.com")])
+            try:
+                there = names(set=[dict(name=name, domain="*")]); got = found()
+                check(there == before | {name: "*"} and got == [f"Secret({name})", 200] and came == ["/a=1&b"], "a test's server sends a local secret", got)
+                edited = h("run", on="edit", code=find + " return 'found'")["values"]
+                check("Can't find secret" in edited[0], "Edit has no secrets", edited)
+            finally: left = names(remove=[name])
+            got = found(); check(left == before and "Can't find secret" in got[0], "a removed secret is gone", got)
+        finally: web.shutdown()
+
+
 def long_command(h):
     """A command that never pauses keeps Edit busy for ten seconds, on the Mac also as long as somebody waits for it."""
     h.refused("run", code="while true do end", timeout=1); r = h("run", code="return 2", timeout=40)["values"]
@@ -1772,6 +1805,26 @@ task.wait() script.Parent:SetAttribute('Told', game:GetService('HttpService'):JS
 end
 return told""")["values"][0]
         check(r[0] == r[1] and '"TextFits":19' in r[0], f"what a text's reader changes in parallel is told as in step, on the {on}", r)
+    r = h("run", on="client", timeout=30, code="""local gui = Instance.new('ScreenGui', game.Players.LocalPlayer.PlayerGui)
+gui.ResetOnSpawn = false
+for i = 1, 4 do
+    local actor, s = Instance.new('Actor', gui), Instance.new('LocalScript')
+    s.Source = [[local gui, buttons = script.Parent.Parent, {}
+for i = 1, 24 do buttons[i] = Instance.new('TextButton', gui) buttons[i].Text = 'Open menu' end
+for frame = 1, 30 do
+    task.wait()
+    for _, button in buttons do button.Size = UDim2.fromOffset(120 + frame, 36) end
+    task.desynchronize()
+    for _, button in buttons do assert(button.TextBounds.X > 0) end
+    task.synchronize()
+end
+script.Parent:Destroy()]]
+    s.Parent = actor
+end
+local t = os.clock()
+repeat task.wait() until not gui:FindFirstChildOfClass('Actor') or os.clock() - t > 9
+local count = #gui:GetChildren() gui:Destroy() return count""")["values"]
+    check(r == [96], "four Actors can measure different buttons in the same ScreenGui in parallel", r)
     r = h("run", on="server", timeout=30, code="""local pack = string.pack
 local function chunk(name, data) return pack('<c4I4I4I4', name, 0, #data, 0) .. data end
 local function read(class, properties)
@@ -2404,7 +2457,9 @@ def cut_early(h, root):
     # A new level set immediately after Stop must survive the old slider's update.
     before = h("run", code="settings().Rendering.QualityLevel = Enum.QualityLevel.Level09 task.wait(1.25) " + LEVELS)["values"]
     h("play", mode="solo")
-    during = h("run", on="client", code="task.wait(.75) settings().Rendering.QualityLevel = Enum.QualityLevel.Level21 task.wait(.75) " + LEVELS)["values"]
+    inherited = h("run", on="client", code="task.wait(.75) " + LEVELS)["values"]
+    check(inherited[1:] == before[1:] == [9, 4], "Solo inherits Edit's manual graphics level and slider", before, inherited)
+    during = h("run", on="client", code="settings().Rendering.QualityLevel = Enum.QualityLevel.Level21 task.wait(.75) " + LEVELS)["values"]
     mine, h.link = h.link, h.connect()
     k = h.ask("capture", path=str(root / "early.png"), width=160, height=90, frames=900, fps=10, on="server"); h.link, films = mine, h.link
     time.sleep(.2); h("stop", timeout=60); at = time.monotonic()
@@ -2698,6 +2753,7 @@ def long_work(h, root):
     long_plugin(h)
     asked_stop(h)
     long_command(h)
+    local_secrets(h)
 
 
 def replace_player(h):
@@ -3190,15 +3246,24 @@ task.delay(2.5, function()
     workspace:SetAttribute("SwitchTime", os.clock() - start)
     task.wait(.5)
     workspace:SetAttribute("Switched", phone ~= desktop and workspace.CurrentCamera.ViewportSize == desktop)
+    local assets = game:GetService("AssetService")
+    local source = Content.fromUri("rbxasset://textures/face.png")
+    start = os.clock()
+    for i = 1, 4 do
+        task.wait(.2)
+        assets:CreateEditableImageAsync(source):Destroy()
+    end
+    workspace:SetAttribute("ReadTime", os.clock() - start)
 end)""")
-    time.sleep(5.5)
+    time.sleep(6)
     check(ticks() - before > 30, "plugin timers keep running in idle Edit")
     r = h("run", code="return game:GetService('StudioTestService'):GetAttribute('Frames') or 0")["values"][0]
     check(r > 2, "RenderStepped goes on in idle Edit while a plugin is there", r)
-    h("wait", on="edit", until="workspace:GetAttribute('Switched') ~= nil", timeout=5)
-    switched, elapsed = h("run", code="return workspace:GetAttribute('Switched'), workspace:GetAttribute('SwitchTime')")["values"]
+    h("wait", on="edit", until="workspace:GetAttribute('ReadTime') ~= nil", timeout=5)
+    switched, elapsed, read = h("run", code="return workspace:GetAttribute('Switched'), workspace:GetAttribute('SwitchTime'), workspace:GetAttribute('ReadTime')")["values"]
     check(switched, "Edit restores its size when a simulated phone stops while idle")
     check(elapsed < 2.5, "idle Edit serves device calls without waiting for the driver", elapsed)
+    check(read < 1.5, "idle Edit delivers local images without waiting for the driver", read)
     r = h("run", code="""local ts = game:GetService('TextService')
 local p = Instance.new('GetTextBoundsParams')
 p.Font, p.Text, p.Size, p.Width = Font.fromEnum(Enum.Font.Gotham), 'Sixteen green birds', 19, 180
@@ -3231,10 +3296,21 @@ deadline = os.clock() + 2
 repeat task.wait(.1) until not image.IsLoaded or os.clock() >= deadline
 local cleared = not image.IsLoaded
 gui:Destroy()
+-- A second preload after Edit rests should use the renderer it still has.
+local decal = Instance.new("Decal")
+decal.Texture = "rbxasset://textures/face.png"
+cp:PreloadAsync({decal})
+deadline = os.clock() + 4
+task.delay(2.5, function()
+    cp:PreloadAsync({decal})
+    workspace:SetAttribute("Preloaded", os.clock() < deadline)
+end)
 return loaded, kept, cleared""", timeout=15)
     check(r["values"][0], "plugins can preload assets before any draw", r)
     check(r["values"][1], "a visible image stays loaded while a plugin checks it", r)
     check(r["values"][2], "clearing the image releases its texture", r)
+    time.sleep(4)
+    check(h("run", code="return workspace:GetAttribute('Preloaded') == true")["values"] == [True], "a second preload finishes while Edit rests")
     check(recovery_copies(autosaves), "Studio recovered the first edits while the place was open")
     script_calls(h)
     camera_keys(h)

@@ -171,6 +171,7 @@ const GROUPS: &[(&str, &[Need])] = &[
     ("path_link", &[Hook(0x170fa90), Field(0x170fa90, 0xf0)]),
     ("ik_move", &[Hook(0xc0eb40)]),
     ("ik_controls", &[Hook(0x5fbb490)]),
+    ("queue_text", &[Hook(0x652eec0)]),
     (
         "humanoid",
         &[
