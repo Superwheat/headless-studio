@@ -1,0 +1,36 @@
+win32u: Share a picture also where the driver cannot share a semaphore.
+
+Mesa's software driver shares memory as soon as the person may open /dev/udmabuf, but no semaphores. Opening the
+shared picture then failed, and DXVK crashed at the first one, in every start. DXVK waits by itself there
+(patches/dxvk/0001).
+
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -999,7 +999,8 @@
+             break;
+         }
+ 
+-        if (device->client.device->extensions.has_VK_KHR_win32_keyed_mutex && memory->sync)
++        /* A driver that shares memory but no semaphores, such as Mesa's software one with /dev/udmabuf, gave the sync no fd. */
++        if (device->client.device->extensions.has_VK_KHR_win32_keyed_mutex && memory->sync && get_d3dkmt_fd_desc( memory->sync ).type)
+         {
+             VkSemaphoreTypeCreateInfo semaphore_type = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+             VkSemaphoreCreateInfo semaphore_create = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &semaphore_type};
+@@ -2174,7 +2175,7 @@
+ 
+         if ((status = NtGdiDdDDIAcquireKeyedMutex( &acquire ))) goto error;
+         submit.value = memory->semaphore_value = acquire.FenceValue;
+-        submits[count++] = submit;
++        if (submit.semaphore) submits[count++] = submit;
+     }
+ 
+     *semaphores = submits;
+@@ -2229,7 +2230,7 @@
+ 
+         if ((status = NtGdiDdDDIReleaseKeyedMutex( &release ))) goto failed;
+         submit.value = memory->semaphore_value + 1;
+-        submits[count++] = submit;
++        if (submit.semaphore) submits[count++] = submit;
+     }
+ 
+     *semaphores = submits;

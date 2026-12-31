@@ -1,0 +1,322 @@
+-- CreatorConfigWebViewConnector, WebViewConnector and WebViewManagerContext.
+if api.standalone then
+	local pane
+	local function release(p)
+		local form = p.form
+		if not form then return end
+		if form.timeout then task.cancel(form.timeout) end
+		if form.imported then form.imported:Disconnect() end
+		p.form = nil
+	end
+
+	local function close()
+		local old = pane
+		if not old then return end
+		pane = nil
+		release(old)
+		if old.retry then task.cancel(old.retry) end
+		for _, signal in old.signals do signal:Disconnect() end
+		if old.manager then
+			pcall(function() old.manager:HideWebBrowserWidgetAsync(old.uri) end)
+			pcall(function() old.manager:DeregisterBrowserAsync(old.uri) end)
+		end
+	end
+
+    local function hubUrl(key)
+        local ok, base = pcall(game.GetFastString, game, key)
+		if not ok or base == "" then
+			base = game:GetService("ContentProvider").BaseUrl:gsub("https?://www%.", "https://create.")
+		end
+		if base:sub(-1) ~= "/" then base ..= "/" end
+        return base
+    end
+
+    local function configUrl(universe)
+        return hubUrl("CreatorConfigWVUrl") .. (if universe > 0 then "dashboard/creations/experiences/" .. int(universe) .. "/configs/studio"
+			else "dashboard/analytics/studio-configs")
+	end
+
+	local function post(p, name, data, reply)
+		if p ~= pane then return end
+		local meta = { type = if reply then "response" else "fire", uuid = reply or H:GenerateGUID(false) }
+		p.manager:FireMessageToWebAsync(p.uri, name, H:JSONEncode(meta), H:JSONEncode(data))
+	end
+
+	local function publish(p, name, args)
+		local uri = table.clone(p.uri)
+		local publishAs = name == "creatorConfig:OpenPublishAsModal"
+		local cancel = name == "creatorConfig:CancelPublishModal"
+		uri.ItemId = if publishAs then "PublishAsDialog" elseif cancel then "CancelPublishDialog" else "PublishDialog"
+		local dialog = plugin:GetPluginComponent("DialogManager")
+		local count = if publishAs then args.configsCount else args.changeCount
+		local session = H:GenerateGUID(false)
+		if publishAs then
+			if p.form then return end
+			p.form = { session = session, strategy = args.strategy, targets = {}, icons = {}, pending = {} }
+		end
+		-- A plugin component's methods can only be called, not read.
+		local ok, choice = pcall(function()
+			return dialog:ShowCustomDialogAsync(uri, {
+				session = session, deploymentStrategy = args.strategy, changeCount = count or 1,
+			})
+		end)
+		if publishAs then release(p) return end
+		if not ok then return end
+		if not choice then return end
+		if cancel then
+			post(p, "creatorConfig:CancelPublishWorkflow")
+		else
+			post(p, "creatorConfig:StartPublishWorkflow", { strategy = args.strategy, message = choice.message })
+		end
+	end
+
+	local function update(form, data)
+		if not pane or pane.form ~= form then return end
+		data.session = form.session
+		cloudEvent({ configPublish = data })
+	end
+
+	local function complete(form, args)
+		if not form or not form.uuid or args.publishSessionUuid ~= form.uuid then return end
+		if form.timeout then task.cancel(form.timeout) end
+		form.timeout, form.uuid = nil, nil
+		update(form, { success = args.success == true, error = args.error })
+	end
+
+	local function get(form, url, callback)
+		H:RequestInternal({ Method = "GET", Url = url }):Start(function(ok, response)
+			if not pane or pane.form ~= form then return end
+			if not ok or response.StatusCode < 200 or response.StatusCode >= 300 then callback(nil) return end
+			local decoded, body = pcall(H.JSONDecode, H, response.Body)
+			callback(if decoded and type(body) == "table" then body else nil)
+		end)
+	end
+
+	local function action(p, f, a)
+		if a.universeId then
+			if f.uuid or not f.targets[a.universeId] then return end
+			local uuid = H:GenerateGUID(false)
+			f.uuid = uuid
+			f.timeout = task.delay(30, function()
+				f.timeout = nil
+				complete(f, { publishSessionUuid = uuid, error = "timeout" })
+			end)
+			post(p, "creatorConfig:StartPublishAsWorkflow", {
+				strategy = f.strategy, message = a.message, universeId = a.universeId, publishSessionUuid = uuid,
+			})
+		elseif a.owner then
+			local id = if a.owner == 0 then Studio:GetUserId() else a.owner
+			local kind = if a.owner == 0 then "User" else "Group"
+			local url = "https://apis.roblox.com/universes/v1/search?creatorType=" .. kind .. "&creatorTargetId=" .. int(id)
+			get(f, url, function(body)
+				local rows, ids = {}, {}
+				for _, row in (body and type(body.data) == "table" and body.data or {}) do
+					if type(row) ~= "table" or type(row.id) ~= "number" or row.id == p.universe then continue end
+					table.insert(ids, int(row.id))
+					f.targets[row.id] = true
+					table.insert(rows, { id = row.id, name = type(row.name) == "string" and row.name or "",
+						privacy = type(row.privacyType) == "string" and row.privacyType or "" })
+				end
+				local response = { owner = a.owner, rows = rows, failed = not body }
+				if #ids == 0 then update(f, response) return end
+				get(f, "https://thumbnails.roblox.com/v1/games/icons?returnPolicy=AutoGenerated&size=150x150&format=png&universeIds=" .. table.concat(ids, ","), function(icons)
+					for _, row in (icons and type(icons.data) == "table" and icons.data or {}) do
+						if type(row) == "table" and type(row.targetId) == "number" and type(row.imageUrl) == "string" then
+							f.icons[f.session .. "/" .. int(row.targetId)] = row.imageUrl
+						end
+					end
+					update(f, response)
+				end)
+			end)
+		else
+			get(f, "https://apis.roblox.com/creator-home-api/v1/groups?surface=StudioPublishExistingPlace", function(body)
+				update(f, { groups = body and type(body.groups) == "table" and body.groups or {}, failed = not body })
+			end)
+		end
+	end
+
+	-- Import only visible icons, sharing a single listener for this session.
+	local function icon(f, a)
+		local url = f.icons[a.icon]
+		if not url then return end
+		local manager = game:GetService("StartPageService")
+		if not f.imported then
+			f.imported = manager.ImageImportedSignal:Connect(function(source, temp)
+				local keys = f.pending[source]
+				if not keys then return end
+				f.pending[source] = nil
+				for _, key in keys do handlers.actionIcon(0, H:JSONEncode({ uri = key, icon = temp }), "") end
+			end)
+		end
+		if f.pending[url] then table.insert(f.pending[url], a.uri) return end
+		f.pending[url] = { a.uri }
+		manager:generateTempUrlInContentProvider(url)
+	end
+
+	local function snackbar(show, args)
+		local function text(v) return type(v) == "string" and v ~= "" end
+		local invalid = { success = false, error = "INVALID_PARAMS" }
+		if type(args) ~= "table" or not text(args.itemId) then return invalid end
+		local kind, result, progress = args.type, args.result, args.progress
+		if show and (not text(args.message)
+			or args.actionButtonText ~= nil and type(args.actionButtonText) ~= "string"
+			or kind ~= nil and kind ~= "Loading" and kind ~= "Error" and kind ~= "Info"
+			or result ~= nil and result ~= "Success" and result ~= "Error"
+			or progress ~= nil and (type(progress) ~= "number" or not (math.abs(progress) < math.huge))) then
+			return invalid
+		end
+		local ok, dialog = pcall(plugin.GetPluginComponent, plugin, "DialogManager")
+		if not ok or not dialog then return { success = false, error = "DIALOG_MANAGER_NOT_FOUND" } end
+		local uri = { DataModel = "Standalone", PluginId = "CreatorConfig", Category = "Snackbar", ItemId = "WebView:" .. args.itemId }
+		ok = pcall(function() dialog:HideSnackbarAsync(uri) end)
+		if show then
+			ok = pcall(function()
+				dialog:ShowSnackbarAsync(uri, {
+					Message = args.message, ActionButtonText = args.actionButtonText, Type = kind,
+					Progress = progress and math.clamp(progress, 0, 1), Result = result,
+				})
+			end)
+		end
+		return if ok then { success = true } else { success = false, error = "SNACKBAR_FAILED" }
+	end
+
+	local function mount(p, universe)
+		local function status(failed)
+			if p == pane and p.failed ~= failed then
+				p.failed = failed
+				cloudEvent({ creatorConfig = p.token, failed = failed })
+			end
+		end
+		local function intFlag(key, fallback)
+			local ok, value = pcall(game.GetFastInt, game, key)
+			return if ok then value else fallback
+		end
+		local attempts = intFlag("ConfigWebViewInitAutoRetryMaxAttempts", 5)
+		local retries = intFlag("WebViewInitRetryTotalCount", 3)
+		local retryDelay = intFlag("WebViewInitRetryDelaySeconds", 1)
+		local function initialize()
+			if p ~= pane then return end
+			p.retry = nil
+			local success, reason = pcall(function()
+				local controller = plugin:GetPluginComponent("CreatorConfigManager")
+				controller:InitializeWebBrowserWidgetAsync({ Url = p.url, OffsetHeight = 0, BrowserUri = p.uri })
+			end)
+            if success or p ~= pane or p.loaded then return end
+			local err = tostring(reason)
+			if retries > 0 and (err:find("WEBVIEW_INVALID_WIDGET") or err:find("WEBVIEW_INVALID_PARENT")
+				or err:find("WEBVIEW_INVALID_CHILD")) then
+				retries -= 1
+				p.retry = task.delay(retryDelay, initialize)
+				return
+			end
+			status(true)
+			if not p.loaded and attempts > 0 then
+				p.retry = task.delay(p.delay, initialize)
+				p.delay = math.min(60, p.delay * 2)
+				attempts -= 1
+			end
+		end
+		local ready = pcall(function()
+			p.url = configUrl(universe)
+			p.uri = { DataModel = "Standalone", PluginId = "CreatorConfig", Category = "Widgets", ItemId = "creatorConfig:WebView" }
+			p.manager = plugin:GetPluginComponent("WebBrowserManager")
+			local messages = p.manager:RegisterBrowserAsync(p.uri)
+			local events = p.manager:GetWebBrowserContextSignalsAsync(p.uri)
+			if p ~= pane then return end
+			local function loaded()
+				if p ~= pane or (p.loaded and not p.failed) then return end
+				p.loaded = true
+				if p.retry then
+					task.cancel(p.retry)
+					p.retry = nil
+				end
+                local shown = pcall(function() p.manager:ShowWebBrowserWidgetAsync(p.uri) end)
+                status(not shown)
+			end
+			local ok, phases = pcall(game.GetFastString, game, "LoadProgressInitEvents")
+			if not ok then phases = "afterInteractive" end
+			local snackbars = select(2, pcall(game.GetFastFlag, game, "StudioDialogManagerSnackbarQueue")) == true
+			p.signals[1] = messages:Connect(function(name, header, body)
+				if p ~= pane then return end
+				local result
+				if name == "internal:init" then
+					loaded()
+					result = { capabilities = if snackbars then { "snackbar:v1" } else {} }
+				elseif snackbars and (name == "internal:showSnackbar" or name == "internal:hideSnackbar") then
+					result = snackbar(name == "internal:showSnackbar", H:JSONDecode(body))
+				elseif name == "creatorConfig:PublishCompleted" then
+					complete(p.form, H:JSONDecode(body))
+					result = {}
+				elseif name == "creatorConfig:OpenPublishModal" or name == "creatorConfig:CancelPublishModal"
+					or name == "creatorConfig:OpenPublishAsModal" then
+					publish(p, name, H:JSONDecode(body) or {})
+					result = {}
+				else
+					return
+				end
+				local meta = H:JSONDecode(header)
+				if meta.type == "request" then post(p, name, result, meta.uuid) end
+			end)
+			p.signals[2] = events[2]:Connect(function(phase)
+				if phases:find(phase) then loaded() end
+			end)
+			p.signals[3] = events[3]:Connect(function()
+				if p ~= pane then return end
+				status(true)
+				p.manager:HideWebBrowserWidgetAsync(p.uri)
+			end)
+			local studio = settings().Studio
+			local user = UserSettings():GetService("UserGameSettings")
+			p.signals[4] = studio.ThemeChanged:Connect(function()
+				if p.loaded then
+					post(p, "internal:changeTheme", { theme = if studio.Theme.Name == "Dark" then "darkFoundation" else "lightFoundation" })
+				end
+			end)
+			p.signals[5] = user:GetPropertyChangedSignal("MasterVolumeStudio"):Connect(function()
+				if p.loaded then post(p, "internal:changeVolume", { volume = user.MasterVolumeStudio }) end
+			end)
+		end)
+		if ready then initialize() else status(true) end
+	end
+
+    -- FileUtils.GetAssetPublishRequestInfo. The native picker and file stay in Studio.
+    local function gameImage(request, id, icon)
+        if game.GameId ~= id or id <= 0 then return send(request, '{"Cloud":409}', false, "{}") end
+        local file = Studio:PromptImportFileAsync({ "jpg", "jpeg", "png" })
+        if not file or game.GameId ~= id then return send(request, '{"Cloud":204}', false, "{}") end
+        if file.Size > tonumber(settings():GetFVariable("FileMaxSizeBytes")) then
+            return send(request, '{"Cloud":413}', false, "{}")
+        end
+        local ok, uri = pcall(file.GetTemporaryId, file)
+        if not ok or type(uri) ~= "string" or uri == "" then return send(request, '{"Cloud":415}', false, "{}") end
+        local name = file.Name:lower()
+        local ext = if name:match("%.png$") then "png" else "jpeg"
+        local boundary = "EA0A21C3-8388-4038-9BD5-92C8B1B7BF8E"
+        local body = ("--%s\r\nContent-Type: image/%s\r\nContent-Disposition: form-data; filename=%q; name=\"request.files\"\r\n\r\n%s\r\n--%s--\r\n")
+            :format(boundary, ext, name, file:GetBinaryContents(), boundary)
+        local url = "https://publish.roblox.com/v1/games/" .. int(id) .. (if icon then "/icon" else "/thumbnail/image")
+        cloud(request, "POST", url, "multipart/form-data; boundary=" .. boundary, body)
+    end
+    serve("creatorConfig", function(request, args)
+        if args.gameImage then return gameImage(request, args.gameImage, args.icon) end
+        if args.publishLocations then
+            local ok, policy = pcall(function() return game:GetService("PluginPolicyService"):GetPluginPolicy("PublishPlaceAs") end)
+            if ok and policy and policy.ShowOptInLocations then
+                local found, link = pcall(game.GetFastString, game, "DevPublishChinaRequirementsLink")
+                cloudEvent({publishLocations = args.publishLocations, requirements = found and link,
+                    download = policy.PlayerAppDownloadLink and policy.PlayerAppDownloadLink.China})
+            end
+        elseif args.icon then
+			if pane and pane.form then icon(pane.form, args) end
+		elseif args.session then
+			if pane and pane.form and pane.form.session == args.session then action(pane, pane.form, args) end
+		elseif args.universe ~= nil then
+			close()
+			pane = { token = args.token, signals = {}, delay = 10, universe = args.universe }
+			mount(pane, args.universe)
+		elseif pane and pane.token == args.token then
+			close()
+		end
+		send(request, "null", false)
+	end)
+end

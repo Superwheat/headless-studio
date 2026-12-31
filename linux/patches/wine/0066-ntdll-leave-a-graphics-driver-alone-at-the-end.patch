@@ -1,0 +1,24 @@
+ntdll: Leave a graphics driver alone when the process ends.
+
+exit() runs the clean-up of every library, while the driver's own threads, which Windows doesn't know, still draw. LLVM's
+memory went away under them (Mesa 0006 frees it when Vulkan unloads the driver), and about one in fifty programs that ended
+while they drew had an access violation there. The system takes the memory back anyway. A process that another one ends
+already leaves this way. linux/tests/devices.cpp leave
+
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1675,12 +1675,12 @@
+ /***********************************************************************
+  *           process_exit_wrapper
+  *
+- * Close server socket and exit process normally.
++ * Close server socket and exit process. The clean-up of exit() would take a graphics driver's memory from its running threads.
+  */
+ void process_exit_wrapper( int status )
+ {
+     close( fd_socket );
+-    exit( status );
++    _exit( status );
+ }
+ 
+ 

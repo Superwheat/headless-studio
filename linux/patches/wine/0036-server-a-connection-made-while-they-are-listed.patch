@@ -1,0 +1,28 @@
+server: A connection made while the connections are listed does not end the server.
+
+The list of TCP connections is made in two rounds, one that counts and one that writes down. Each asks the kernel for the
+state of every connection, and only those in the wanted state belong in the list. A connection that came up between the
+rounds was one more than counted, and the server ended itself, and with it every program of this Wine. Now the list keeps
+to the number counted, and says how many it holds when one has gone. linux/tests/connections.cpp ended the server at once.
+
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -4388,7 +4388,8 @@
+         return 0;
+     }
+ 
+-    assert( info->count );
++    /* the kernel can change the state at any time, also after the connections were counted */
++    if (!info->count) return 1;
+     conn = info->conn++;
+     memset( conn, 0, sizeof(*conn) );
+ 
+@@ -4442,6 +4443,8 @@
+     {
+         info.conn = conn;
+         enum_handles_of_type( &sock_ops, enum_tcp_connections, &info );
++        reply->count -= info.count;
++        current->reply_size = reply->count * sizeof(*conn);
+     }
+ }
+ 

@@ -1,0 +1,66 @@
+ntdll: Keep writes to image data out of code mappings.
+
+On Rocky Linux 9 SELinux checks the whole mapping when a page becomes
+executable. Keep clean code separate before fixing up the image base and
+the data, and leave the padding in a file alone when it is already zero.
+The engine also requests execute permission for a short write to read-only
+image data such as an import slot. Only grant write access there.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3233,5 +3233,7 @@
+                            ptr + sec[i].VirtualAddress + file_size,
+                            ptr + sec[i].VirtualAddress + end );
+-            memset( ptr + sec[i].VirtualAddress + file_size, 0, end - file_size );
++            /* Leave a zero-filled file tail clean. */
++            while (file_size < end && !ptr[sec[i].VirtualAddress + file_size]) file_size++;
++            if (file_size < end) memset( ptr + sec[i].VirtualAddress + file_size, 0, end - file_size );
+         }
+     }
+@@ -3262,7 +3264,26 @@
+     if (image_info->map_addr && (delta = image_info->map_addr - image_info->base))
+     {
++        IMAGE_BASE_RELOCATION *rel = NULL, *end;
++        SIZE_T lowest = total_size;
++
+         TRACE_(module)( "relocating %s dynamic base %lx -> %lx mapped at %p\n", debugstr_us(nt_name),
+                         (ULONG_PTR)image_info->base, (ULONG_PTR)image_info->map_addr, ptr );
+
++        /* A private write to the header or data can make SELinux reject execution of
++         * neighbouring code in the same mapping. Split off code that needs no relocation. */
++        if ((dir = get_data_dir( nt, total_size, IMAGE_DIRECTORY_ENTRY_BASERELOC )))
++        {
++            IMAGE_BASE_RELOCATION *block;
++            rel = (IMAGE_BASE_RELOCATION *)(ptr + dir->VirtualAddress);
++            end = (IMAGE_BASE_RELOCATION *)((char *)rel + dir->Size);
++            for (block = rel; block < end - 1 && block->SizeOfBlock >= sizeof(*block);
++                 block = (IMAGE_BASE_RELOCATION *)((char *)block + block->SizeOfBlock))
++                lowest = min( lowest, block->VirtualAddress );
++        }
++        for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
++            if ((sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) &&
++                (SIZE_T)sec[i].VirtualAddress + sec[i].Misc.VirtualSize <= lowest)
++                mprotect( ptr + sec[i].VirtualAddress, sec[i].Misc.VirtualSize, PROT_READ );
++
+         if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+             ((IMAGE_NT_HEADERS64 *)nt)->OptionalHeader.ImageBase = image_info->map_addr;
+@@ -3270,9 +3291,6 @@
+             ((IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.ImageBase = image_info->map_addr;
+
+-        if ((dir = get_data_dir( nt, total_size, IMAGE_DIRECTORY_ENTRY_BASERELOC )))
++        if (rel)
+         {
+-            IMAGE_BASE_RELOCATION *rel = (IMAGE_BASE_RELOCATION *)(ptr + dir->VirtualAddress);
+-            IMAGE_BASE_RELOCATION *end = (IMAGE_BASE_RELOCATION *)((char *)rel + dir->Size);
+-
+             SIZE_T first = 0;
+
+@@ -5689,4 +5707,8 @@
+         {
+             old = get_win32_prot( vprot, view->protect );
++            /* Studio requests execute access even to update individual read-only data slots. */
++            if ((view->protect & SEC_IMAGE) && old == PAGE_READONLY &&
++                new_prot == PAGE_EXECUTE_READWRITE && *size_ptr < page_size && size == page_size)
++                new_prot = PAGE_READWRITE;
+             status = set_protection( view, base, size, new_prot );
+         }

@@ -1,0 +1,22 @@
+include: Registers are kept after a caught fault.
+
+With clang 19 or newer Wine builds __TRY with the compiler's own __try. Clang 20 doesn't know that a plain read or write in
+such a block can destroy the volatile registers, and leaves values in them that the code after the block still needs. In 23
+of the 417 blocks of our build some path after the fault reads such a register. RtlInterlockedPopEntrySList crashed that way
+(0064). Seven of the others were tried with bad handles and didn't take that path. Wine's own __TRY, which every build with
+gcc uses, saves and restores the registers with setjmp. linux/tests/seh.py finds such places in a finished build.
+
+--- a/include/excpt.h
++++ b/include/excpt.h
+@@ -38,10 +38,7 @@
+ #define EXCEPTION_CONTINUE_EXECUTION    -1
+ 
+ #if !defined(USE_COMPILER_EXCEPTIONS) && defined(_MSC_VER)
+-#if !defined(__clang_major__) || \
+-    (defined(__x86_64__) && !defined(__arm64ec__) && __clang_major__ >= 19) || \
+-    (defined(__aarch64__) && __clang_major__ >= 19) || \
+-    (defined(__arm64ec__) && __clang_major__ >= 21)
++#ifndef __clang__ /* clang goes on after a fault with registers that the fault has changed */
+ #define USE_COMPILER_EXCEPTIONS
+ #endif
+ #endif

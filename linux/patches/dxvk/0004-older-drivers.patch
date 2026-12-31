@@ -1,0 +1,323 @@
+Older drivers
+
+DXVK 3.2 wants VK_KHR_maintenance5 and 6 and 256 bytes of push data. Mesa has all that since 24.1 for AMD and since 25.0
+for Intel, NVIDIA's driver since 550; so AMD and Intel cards were refused on Ubuntu 22.04, Mint 21 and Debian 12, and
+Intel on an Ubuntu 24.04 without its updates. A driver without the two gets the same said with Vulkan 1.3
+(vulkan_old.cpp) and no descriptor buffers, and one with 128 bytes of push data fewer addresses in it and pipelines made
+in one piece. Nothing changes for a driver that has them.
+
+And without any usable card the second try to make a DXGI factory crashed, where the first had failed.
+
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -116,6 +116,7 @@
+     // interpoation qualifiers in vertex shaders.
+     return m_features.extGraphicsPipelineLibrary.graphicsPipelineLibrary
+         && m_properties.extGraphicsPipelineLibrary.graphicsPipelineLibraryIndependentInterpolationDecoration
++        && m_properties.core.properties.limits.maxPushConstantsSize >= MaxTotalPushDataSize
+         && m_options.enableGraphicsPipelineLibrary != Tristate::False;
+   }
+ 
+@@ -735,6 +736,9 @@
+ 
+ 
+   void DxvkDevice::determineShaderOptions() {
++    if (m_properties.core.properties.limits.maxPushConstantsSize < MaxTotalPushDataSize)
++      DxvkPushDataBlock::s_total = MaxTotalPushDataSize / 2;
++
+     m_shaderOptions.minStorageBufferAlignment =
+       m_properties.core.properties.limits.minStorageBufferOffsetAlignment;
+ 
+--- a/src/dxvk/dxvk_device_info.cpp
++++ b/src/dxvk/dxvk_device_info.cpp
+@@ -616,6 +616,10 @@
+       m_featuresSupported.extLineRasterization.smoothLines = VK_FALSE;
+     }
+ 
++    // Drivers from before maintenance6 have descriptor buffers that are new to them; Mesa 23.2 damages its memory with them
++    if (!m_featuresSupported.khrMaintenance6.maintenance6)
++      m_featuresSupported.extDescriptorBuffer.descriptorBuffer = VK_FALSE;
++
+     // Apply raw access chain option
+     if (!instance.options().enableNvRawAccessChains)
+       m_featuresSupported.nvRawAccessChains.shaderRawAccessChains = VK_FALSE;
+@@ -809,8 +813,8 @@
+       }
+     }
+ 
+-    if (!m_featuresEnabled.extDescriptorHeap.descriptorHeap && m_properties.core.properties.limits.maxPushConstantsSize < MaxTotalPushDataSize)
+-      return str::format("Device does not support ", MaxTotalPushDataSize, " of push data");
++    if (!m_featuresEnabled.extDescriptorHeap.descriptorHeap && m_properties.core.properties.limits.maxPushConstantsSize < MaxTotalPushDataSize / 2)
++      return str::format("Device does not support ", MaxTotalPushDataSize / 2, " of push data");
+ 
+     return std::nullopt;
+   }
+@@ -1079,11 +1083,11 @@
+ 
+       /* LOAD_OP_NONE for certain tiler optimizations. Core feature
+        * in Vulkan 1.4, so probably supported by everything we need. */
+-      ENABLE_EXT(khrLoadStoreOpNone, true),
++      ENABLE_EXT(khrLoadStoreOpNone, false),
+ 
+       /* Maintenance features, relied on in various parts of the code */
+-      ENABLE_EXT_FEATURE(khrMaintenance5, maintenance5, true),
+-      ENABLE_EXT_FEATURE(khrMaintenance6, maintenance6, true),
++      ENABLE_EXT_FEATURE(khrMaintenance5, maintenance5, false),
++      ENABLE_EXT_FEATURE(khrMaintenance6, maintenance6, false),
+       ENABLE_EXT_FEATURE(khrMaintenance7, maintenance7, false),
+       ENABLE_EXT_FEATURE(khrMaintenance8, maintenance8, false),
+       ENABLE_EXT_FEATURE(khrMaintenance9, maintenance9, false),
+--- a/src/dxvk/dxvk_pipelayout.h
++++ b/src/dxvk/dxvk_pipelayout.h
+@@ -692,6 +692,9 @@
+       return hash;
+     }
+ 
++    /// 128 for Intel's driver before Mesa 25, which is enough for a vertex and a fragment shader
++    static inline uint32_t s_total = MaxTotalPushDataSize;
++
+     /**
+      * \brief Computes push data index for given stage mask
+      *
+@@ -739,12 +742,12 @@
+      */
+     static uint32_t computeBlockSizeForStage(VkShaderStageFlags stageMask) {
+       if (stageMask & VK_SHADER_STAGE_COMPUTE_BIT)
+-        return MaxTotalPushDataSize - MaxReservedPushDataSize;
++        return s_total - MaxReservedPushDataSize;
+ 
+       if (stageMask & (stageMask - 1u))
+         return MaxSharedPushDataSize;
+ 
+-      if (stageMask == VK_SHADER_STAGE_FRAGMENT_BIT) {
++      if (stageMask == VK_SHADER_STAGE_FRAGMENT_BIT && s_total == MaxTotalPushDataSize) {
+         uint32_t size = MaxTotalPushDataSize - MaxReservedPushDataSize;
+         return size - computeBlockOffsetForStage(VK_SHADER_STAGE_FRAGMENT_BIT);
+       }
+--- a/src/util/util_singleton.h
++++ b/src/util/util_singleton.h
+@@ -20,9 +20,11 @@
+   Rc<T> acquire(Args... constantArgs) {
+     std::lock_guard lock(m_mutex);
+ 
+-    if (!(m_useCount++))
++    if (!m_useCount)
+       m_object = new T(constantArgs...);
+ 
++    m_useCount++;
++
+     return m_object;
+   }
+ 
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -1,6 +1,7 @@
+ vkcommon_src = files([
+   'vulkan_loader.cpp',
+   'vulkan_names.cpp',
++  'vulkan_old.cpp',
+ ])
+ 
+ thread_dep = dependency('threads')
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -9,6 +9,8 @@
+ 
+ namespace dxvk::vk {
+ 
++  PFN_vkVoidFunction symForOldDriver(PFN_vkGetDeviceProcAddr get, VkDevice device, const char* name);
++
+   static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
+     static const std::array dllNames = {
+ #ifdef _WIN32
+@@ -83,7 +85,7 @@
+   
+   
+   PFN_vkVoidFunction DeviceLoader::sym(const char* name) const {
+-    return m_getDeviceProcAddr(m_device, name);
++    return symForOldDriver(m_getDeviceProcAddr, m_device, name);
+   }
+   
+   
+--- /dev/null
++++ b/src/vulkan/vulkan_old.cpp
+@@ -0,0 +1,179 @@
++// What DXVK takes from VK_KHR_maintenance5 and 6 and VK_KHR_load_store_op_none, said with the calls of Vulkan 1.3 to a driver without them:
++// Mesa before 24.1, NVIDIA's driver before 550. The names in brackets are what is missing.
++#include <cstring>
++#include <vector>
++
++#include "vulkan_loader.h"
++
++namespace dxvk::vk {
++
++  namespace {
++
++    // Wine hands out the same functions for every device
++    PFN_vkCmdBindIndexBuffer                realBindIndexBuffer;
++    PFN_vkCmdBindDescriptorSets             realBindDescriptorSets;
++    PFN_vkCmdPushConstants                  realPushConstants;
++    PFN_vkCmdBeginRendering                 realBeginRendering;
++    PFN_vkCreateBuffer                      realCreateBuffer;
++    PFN_vkGetDeviceBufferMemoryRequirements realBufferRequirements;
++    PFN_vkCreateImage                       realCreateImage;
++    PFN_vkDestroyImage                      realDestroyImage;
++    PFN_vkGetImageSubresourceLayout         realImageLayout;
++    PFN_vkCreateShaderModule                realCreateModule;
++    PFN_vkDestroyShaderModule               realDestroyModule;
++    PFN_vkCreateGraphicsPipelines           realCreateGraphics;
++    PFN_vkCreateComputePipelines            realCreateCompute;
++
++    template<typename T>
++    const T* find(const void* next, VkStructureType type) {
++      auto s = reinterpret_cast<const VkBaseInStructure*>(next);
++      while (s && s->sType != type)
++        s = s->pNext;
++      return reinterpret_cast<const T*>(s);
++    }
++
++    // DXVK draws without an index buffer only when the app does; what is bound then stays [a null buffer]
++    void VKAPI_CALL bindIndexBuffer(VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize, VkIndexType type) {
++      if (buffer)
++        realBindIndexBuffer(cmd, buffer, offset, type);
++    }
++
++    // [both kinds of pipelines in one call]
++    void VKAPI_CALL bindDescriptorSets(VkCommandBuffer cmd, const VkBindDescriptorSetsInfoKHR* i) {
++      for (auto point : { VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_BIND_POINT_COMPUTE }) {
++        if (i->stageFlags & (point == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS))
++          realBindDescriptorSets(cmd, point, i->layout, i->firstSet, i->descriptorSetCount, i->pDescriptorSets, i->dynamicOffsetCount, i->pDynamicOffsets);
++      }
++    }
++
++    void VKAPI_CALL pushConstants(VkCommandBuffer cmd, const VkPushConstantsInfoKHR* i) {
++      realPushConstants(cmd, i->layout, i->stageFlags, i->offset, i->size, i->pValues);
++    }
++
++    // [an attachment nothing loads: loading it is the same, only slower on a phone]
++    void VKAPI_CALL beginRendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
++      auto old = *info;
++      std::vector<VkRenderingAttachmentInfo> attachments(info->pColorAttachments, info->pColorAttachments + info->colorAttachmentCount);
++      attachments.push_back(info->pDepthAttachment ? *info->pDepthAttachment : VkRenderingAttachmentInfo());
++      attachments.push_back(info->pStencilAttachment ? *info->pStencilAttachment : VkRenderingAttachmentInfo());
++
++      for (auto& a : attachments) {
++        if (a.loadOp == VK_ATTACHMENT_LOAD_OP_NONE_KHR)
++          a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++      }
++
++      old.pColorAttachments = attachments.data();
++      if (info->pDepthAttachment)
++        old.pDepthAttachment = &attachments[info->colorAttachmentCount];
++      if (info->pStencilAttachment)
++        old.pStencilAttachment = &attachments[info->colorAttachmentCount + 1];
++      realBeginRendering(cmd, &old);
++    }
++
++    // [the layout of an image that is not there yet]
++    void VKAPI_CALL imageLayout(VkDevice device, const VkDeviceImageSubresourceInfoKHR* i, VkSubresourceLayout2KHR* layout) {
++      VkImage image = VK_NULL_HANDLE;
++      if (realCreateImage(device, i->pCreateInfo, nullptr, &image) == VK_SUCCESS) {
++        realImageLayout(device, image, &i->pSubresource->imageSubresource, &layout->subresourceLayout);
++        realDestroyImage(device, image, nullptr);
++      }
++    }
++
++    // [flags of 64 bits: the lower half are the old ones]
++    VkBufferCreateInfo oldUsage(VkBufferCreateInfo info) {
++      if (auto f = find<VkBufferUsageFlags2CreateInfoKHR>(info.pNext, VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR))
++        info.usage = VkBufferUsageFlags(f->usage);
++      return info;
++    }
++
++    VkResult VKAPI_CALL createBuffer(VkDevice device, const VkBufferCreateInfo* info, const VkAllocationCallbacks* alloc, VkBuffer* buffer) {
++      auto old = oldUsage(*info);
++      return realCreateBuffer(device, &old, alloc, buffer);
++    }
++
++    void VKAPI_CALL bufferRequirements(VkDevice device, const VkDeviceBufferMemoryRequirements* info, VkMemoryRequirements2* out) {
++      auto old = oldUsage(*info->pCreateInfo);
++      auto ask = *info;
++      ask.pCreateInfo = &old;
++      realBufferRequirements(device, &ask, out);
++    }
++
++    // [shader code in place of a module]
++    struct Modules {
++      VkDevice device;
++      std::vector<VkShaderModule> all = { };
++
++      ~Modules() {
++        for (auto m : all)
++          realDestroyModule(device, m, nullptr);
++      }
++
++      void give(VkPipelineShaderStageCreateInfo& stage) {
++        auto code = find<VkShaderModuleCreateInfo>(stage.pNext, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
++        if (!stage.module && code && realCreateModule(device, code, nullptr, &stage.module) == VK_SUCCESS)
++          all.push_back(stage.module);
++      }
++    };
++
++    template<typename T>
++    void oldFlags(T& info) {
++      if (auto f = find<VkPipelineCreateFlags2CreateInfoKHR>(info.pNext, VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR))
++        info.flags = VkPipelineCreateFlags(f->flags);
++    }
++
++    VkResult VKAPI_CALL createGraphics(VkDevice device, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* alloc, VkPipeline* out) {
++      Modules modules = { device };
++      std::vector<VkGraphicsPipelineCreateInfo> old(infos, infos + n);
++      std::vector<std::vector<VkPipelineShaderStageCreateInfo>> stages(n);
++
++      for (uint32_t i = 0; i < n; i++) {
++        oldFlags(old[i]);
++        stages[i].assign(old[i].pStages, old[i].pStages + old[i].stageCount);
++        for (auto& stage : stages[i])
++          modules.give(stage);
++        old[i].pStages = stages[i].data();
++      }
++
++      return realCreateGraphics(device, cache, n, old.data(), alloc, out);
++    }
++
++    VkResult VKAPI_CALL createCompute(VkDevice device, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* alloc, VkPipeline* out) {
++      Modules modules = { device };
++      std::vector<VkComputePipelineCreateInfo> old(infos, infos + n);
++
++      for (auto& info : old) {
++        oldFlags(info);
++        modules.give(info.stage);
++      }
++
++      return realCreateCompute(device, cache, n, old.data(), alloc, out);
++    }
++
++  }
++
++
++  PFN_vkVoidFunction symForOldDriver(PFN_vkGetDeviceProcAddr get, VkDevice device, const char* name) {
++    #define OLD(missing, asked, instead, ...)                                   \
++      if (!std::strcmp(name, asked) && !get(device, missing)) {                 \
++        __VA_ARGS__;                                                            \
++        return reinterpret_cast<PFN_vkVoidFunction>(&instead);                  \
++      }
++    #define REAL(fn, var) var = reinterpret_cast<PFN_ ## fn>(get(device, #fn))
++
++    #define MAINTENANCE_5 "vkCmdBindIndexBuffer2KHR"
++    #define MAINTENANCE_6 "vkCmdBindDescriptorSets2KHR"
++
++    OLD(MAINTENANCE_5, "vkCmdBindIndexBuffer2KHR", bindIndexBuffer, REAL(vkCmdBindIndexBuffer, realBindIndexBuffer))
++    OLD(MAINTENANCE_5, "vkGetDeviceImageSubresourceLayoutKHR", imageLayout, REAL(vkCreateImage, realCreateImage), REAL(vkDestroyImage, realDestroyImage), REAL(vkGetImageSubresourceLayout, realImageLayout))
++    OLD(MAINTENANCE_5, "vkCmdBeginRendering", beginRendering, REAL(vkCmdBeginRendering, realBeginRendering))
++    OLD(MAINTENANCE_5, "vkCreateBuffer", createBuffer, REAL(vkCreateBuffer, realCreateBuffer))
++    OLD(MAINTENANCE_5, "vkGetDeviceBufferMemoryRequirements", bufferRequirements, REAL(vkGetDeviceBufferMemoryRequirements, realBufferRequirements))
++    OLD(MAINTENANCE_5, "vkCreateGraphicsPipelines", createGraphics, REAL(vkCreateGraphicsPipelines, realCreateGraphics), REAL(vkCreateShaderModule, realCreateModule), REAL(vkDestroyShaderModule, realDestroyModule))
++    OLD(MAINTENANCE_5, "vkCreateComputePipelines", createCompute, REAL(vkCreateComputePipelines, realCreateCompute), REAL(vkCreateShaderModule, realCreateModule), REAL(vkDestroyShaderModule, realDestroyModule))
++    OLD(MAINTENANCE_6, "vkCmdBindDescriptorSets2KHR", bindDescriptorSets, REAL(vkCmdBindDescriptorSets, realBindDescriptorSets))
++    OLD(MAINTENANCE_6, "vkCmdPushConstants2KHR", pushConstants, REAL(vkCmdPushConstants, realPushConstants))
++
++    return get(device, name);
++  }
++
++}

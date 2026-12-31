@@ -1,0 +1,39 @@
+gallivm: Leave the x86 disassembler and bitcode writer out of the release driver
+
+These are only for GALLIVM_DEBUG. Mesa already hides dumpbc in release builds.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -123,4 +123,4 @@
+-   llvm::InitializeNativeTargetDisassembler();
+ #if MESA_DEBUG
++   llvm::InitializeNativeTargetDisassembler();
+    {
+       char *env_llc_options = os_get_option_dup("GALLIVM_LLC_OPTIONS");
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init_common.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init_common.c
+@@ -51,11 +51,11 @@
+ static const struct debug_named_value lp_bld_debug_flags[] = {
+    { "tgsi",   GALLIVM_DEBUG_TGSI, NULL },
+    { "ir",     GALLIVM_DEBUG_IR, NULL },
+-   { "asm",    GALLIVM_DEBUG_ASM, NULL },
+    { "perf",   GALLIVM_DEBUG_PERF, NULL },
+    { "gc",     GALLIVM_DEBUG_GC, NULL },
+ /* Don't allow setting DUMP_BC for release builds, since writing the files may be an issue with setuid. */
+ #if MESA_DEBUG
++   { "asm",    GALLIVM_DEBUG_ASM, NULL },
+    { "dumpbc", GALLIVM_DEBUG_DUMP_BC, NULL },
+ #endif
+    { "symbols", GALLIVM_DEBUG_SYMBOLS, NULL },
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init.c
+@@ -425,4 +425,4 @@
+    /* Dump bitcode to a file */
+-   if (gallivm_debug & GALLIVM_DEBUG_DUMP_BC) {
++   if (MESA_DEBUG && (gallivm_debug & GALLIVM_DEBUG_DUMP_BC)) {
+       char filename[256];
+       assert(gallivm->module_name);
+@@ -475,2 +475,2 @@
+-   if (gallivm_debug & GALLIVM_DEBUG_ASM) {
++   if (MESA_DEBUG && (gallivm_debug & GALLIVM_DEBUG_ASM)) {
+       LLVMValueRef llvm_func = LLVMGetFirstFunction(gallivm->module);

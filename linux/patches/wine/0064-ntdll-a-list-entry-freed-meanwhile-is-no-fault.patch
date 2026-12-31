@@ -1,0 +1,77 @@
+ntdll: Taking from a list whose top entry is freed meanwhile raises no exception.
+
+RtlInterlockedPopEntrySList reads the top entry, which another thread may have taken and freed. Windows' kernel lets the
+read go on and tells nobody. Wine raised an access violation and caught it itself, but the program's vectored handlers came
+first, and a handler takes it for a crash. Built by clang, it even was one: after the caught fault the function went on
+with the list's address in a register that the fault had changed, and the program ended (0065). The heap keeps its groups
+of small blocks in such lists and gives their memory back while others allocate. The read is a function of its own now, and
+dispatch_exception goes on after it. linux/tests/slist.c
+
+--- a/dlls/ntdll/exception.c
++++ b/dlls/ntdll/exception.c
+@@ -260,6 +260,17 @@
+     NTSTATUS status;
+     DWORD i;
+ 
++#if defined(__x86_64__) && !defined(__arm64ec__)
++    /* RtlInterlockedPopEntrySList looked at an entry that another thread has taken and freed. It looks again */
++    if (rec->ExceptionAddress == get_slist_next && rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
++    {
++        context->Rax = 0;
++        context->Rip = *(ULONG64 *)context->Rsp;
++        context->Rsp += sizeof(ULONG64);
++        NtContinue( context, FALSE );
++    }
++#endif
++
+     switch (rec->ExceptionCode)
+     {
+     case EXCEPTION_WINE_STUB:
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -53,6 +53,9 @@
+ 
+ /* exceptions */
+ extern NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *context );
++#if defined(__x86_64__) && !defined(__arm64ec__)
++extern SLIST_ENTRY * WINAPI get_slist_next( SLIST_ENTRY *entry );
++#endif
+ extern NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context );
+ extern NTSTATUS WINAPI dispatch_user_callback( void *args, ULONG len, ULONG id );
+ extern EXCEPTION_DISPOSITION WINAPI user_callback_handler( EXCEPTION_RECORD *record, void *frame,
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -1101,6 +1101,13 @@
+ #endif
+ }
+ 
++#if defined(__x86_64__) && !defined(__arm64ec__)
++/* A function of its own, so that dispatch_exception knows a fault here */
++__ASM_GLOBAL_FUNC( get_slist_next,
++                   "movq (%rcx),%rax\n\t"
++                   "ret" )
++#endif
++
+ /*************************************************************************
+  *           RtlInterlockedPopEntrySList (NTDLL.@)
+  */
+@@ -1115,6 +1122,11 @@
+         old = *list;
+         if (!(entry = (SLIST_ENTRY *)((ULONG_PTR)old.Header16.NextEntry << 4))) return NULL;
+         /* entry could be deleted by another thread */
++#if defined(__x86_64__) && !defined(__arm64ec__)
++        new.Header16.NextEntry = (ULONG_PTR)get_slist_next( entry ) >> 4;
++        new.Header16.Depth = old.Header16.Depth - 1;
++        new.Header16.Sequence = old.Header16.Sequence + 1;
++#else
+         __TRY
+         {
+             new.Header16.NextEntry = (ULONG_PTR)entry->Next >> 4;
+@@ -1125,6 +1137,7 @@
+         {
+         }
+         __ENDTRY
++#endif
+     } while (!InterlockedCompareExchange128((__int64 *)list, new.Region, new.Alignment, (__int64 *)&old));
+ #else
+     do

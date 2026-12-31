@@ -1,0 +1,15 @@
+wineboot: Set up only the devices this build has.
+
+Game pads, USB and Bluetooth are left out of a build for the engine alone.
+
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1631,6 +1631,8 @@
+ 
+     for (i = 0; i < ARRAY_SIZE(root_devices); ++i)
+     {
++        if (GetFileAttributesA( root_devices[i].infpath ) == INVALID_FILE_ATTRIBUTES) continue;  /* built without */
++
+         if (!SetupDiCreateDeviceInfoA( set, root_devices[i].name, &GUID_NULL, NULL, NULL, 0, &device))
+         {
+             if (GetLastError() != ERROR_DEVINST_ALREADY_EXISTS)

@@ -1,0 +1,366 @@
+server: Changes below a watched directory are told, however deep.
+
+A program can ask for the changes in a directory and all below it. The server only watched those directories below that were
+made or opened after it was asked, so an edit in a project's subfolder went unheard. After a directory got another name, what
+happened in it was told under the old one, and nothing more once it had been moved. Now the server looks through the tree when
+it is asked, 50 ms at once and what is left of a large one bit by bit, and follows directories that come, go or move. What was
+in a new directory before it was watched is told too. When nobody listens any more, all of these watches end; before, those two
+levels down stayed. As in Windows, links are not followed. linux/tests/watch.cpp
+
+--- a/server/change.c
++++ b/server/change.c
+@@ -460,7 +460,7 @@
+ 
+ #ifdef HAVE_SYS_INOTIFY_H
+ 
+-#define HASH_SIZE 31
++#define HASH_SIZE 4099
+ 
+ struct inode {
+     struct list ch_entry;    /* entry in the children list */
+@@ -473,12 +473,18 @@
+     ino_t ino;               /* device's inode number */
+     int wd;                  /* inotify's watch descriptor */
+     char *name;              /* basename name of the inode */
++    struct list scan_entry;  /* entry in the list of directories to look through */
++    int scan;                /* in that list; more than 1: what is found there is new */
+ };
+ 
++static struct list scan_list = LIST_INIT( scan_list );
++static struct timeout_user *scan_timer;
++
+ static struct list inode_hash[ HASH_SIZE ];
+ static struct list wd_hash[ HASH_SIZE ];
+ 
+ static int inotify_add_dir( char *path, unsigned int filter );
++static unsigned int filter_from_inode( struct inode *inode, int is_parent );
+ 
+ static struct inode *inode_from_wd( int wd )
+ {
+@@ -523,6 +529,7 @@
+         inode->wd = -1;
+         inode->parent = NULL;
+         inode->name = NULL;
++        inode->scan = 0;
+         list_add_tail( get_hash_list( dev, ino ), &inode->ino_entry );
+     }
+     return inode;
+@@ -552,42 +559,24 @@
+     inode->name = name ? strdup( name ) : NULL;
+ }
+ 
+-static void free_inode( struct inode *inode )
++/* forget a directory and those below it, but not what is watched by itself */
++static void drop_inode( struct inode *inode )
+ {
+-    int subtree = 0, watches = 0;
+     struct inode *tmp, *next;
+     struct dir *dir;
++    int subtree = 0;
+ 
+-    LIST_FOR_EACH_ENTRY( dir, &inode->dirs, struct dir, in_entry )
+-    {
+-        subtree |= dir->subtree;
+-        watches++;
+-    }
+-
+-    if (!subtree && !inode->parent)
+-    {
+-        LIST_FOR_EACH_ENTRY_SAFE( tmp, next, &inode->children,
+-                                  struct inode, ch_entry )
+-        {
+-            assert( tmp != inode );
+-            assert( tmp->parent == inode );
+-            free_inode( tmp );
+-        }
+-    }
++    LIST_FOR_EACH_ENTRY( dir, &inode->dirs, struct dir, in_entry ) subtree |= dir->subtree;
+ 
+-    if (watches)
+-        return;
++    if (!subtree)
++        LIST_FOR_EACH_ENTRY_SAFE( tmp, next, &inode->children, struct inode, ch_entry ) drop_inode( tmp );
+ 
+-    if (inode->parent)
+-        list_remove( &inode->ch_entry );
++    if (inode->parent) list_remove( &inode->ch_entry );
++    inode->parent = NULL;
+ 
+-    /* disconnect remaining children from the parent */
+-    LIST_FOR_EACH_ENTRY_SAFE( tmp, next, &inode->children, struct inode, ch_entry )
+-    {
+-        list_remove( &tmp->ch_entry );
+-        tmp->parent = NULL;
+-    }
++    if (!list_empty( &inode->dirs )) return;
+ 
++    if (inode->scan) list_remove( &inode->scan_entry );
+     if (inode->wd != -1)
+     {
+         inotify_rm_watch( get_unix_fd( inotify_fd ), inode->wd );
+@@ -599,21 +588,26 @@
+     free( inode );
+ }
+ 
++static void free_inode( struct inode *inode )
++{
++    if (!filter_from_inode( inode->parent, 1 )) drop_inode( inode );
++}
++
+ static struct inode *inode_add( struct inode *parent,
+                                 dev_t dev, ino_t ino, const char *name )
+ {
+-    struct inode *inode;
+- 
++    struct inode *inode, *i;
++
+     inode = get_inode( dev, ino );
+     if (!inode)
+         return NULL;
+- 
+-    if (!inode->parent)
+-    {
+-        list_add_tail( &parent->children, &inode->ch_entry );
+-        inode->parent = parent;
+-        assert( inode != parent );
+-    }
++
++    /* a bind mount can show a directory inside itself */
++    for (i = parent; i; i = i->parent) if (i == inode) return NULL;
++
++    if (inode->parent) list_remove( &inode->ch_entry );
++    list_add_tail( &parent->children, &inode->ch_entry );
++    inode->parent = parent;
+     inode_set_name( inode, name );
+ 
+     return inode;
+@@ -759,39 +753,31 @@
+     return path;
+ }
+ 
+-static void inode_check_dir( struct inode *parent, const char *name )
++static void inode_scan( struct inode *inode, int scan )
++{
++    if (!inode->scan) list_add_tail( &scan_list, &inode->scan_entry );
++    if (inode->scan < scan) inode->scan = scan;
++}
++
++/* watch a directory for those who watch it from above, and have it looked through */
++static void inode_check_dir( struct inode *parent, const char *name, const struct stat *st, int is_new )
+ {
+-    char *path;
+-    unsigned int filter;
+     struct inode *inode;
+-    struct stat st;
++    char *path;
+     int wd = -1;
+ 
+-    path = inode_get_path( parent, strlen(name) );
+-    if (!path)
+-        return;
+-
+-    strcat( path, name );
+-
+-    if (stat( path, &st ) < 0)
+-        goto end;
+-
+-    filter = filter_from_inode( parent, 1 );
+-    if (!filter)
+-        goto end;
+-
+-    inode = inode_add( parent, st.st_dev, st.st_ino, name );
+-    if (!inode || inode->wd != -1)
+-        goto end;
+-
+-    wd = inotify_add_dir( path, filter );
+-    if (wd != -1)
+-        inode_set_wd( inode, wd );
+-    else
+-        free_inode( inode );
++    if (!(inode = inode_add( parent, st->st_dev, st->st_ino, name ))) return;
++    if (inode->wd != -1) is_new = 0;  /* opened since it was made, and watched since then */
+ 
+-end:
++    if ((path = inode_get_path( inode, 0 ))) wd = inotify_add_dir( path, filter_from_inode( inode, 0 ) );
+     free( path );
++    if (wd == -1)
++    {
++        drop_inode( inode );
++        return;
++    }
++    inode_set_wd( inode, wd );
++    inode_scan( inode, 1 + is_new );
+ }
+ 
+ static int prepend( char **path, const char *segment )
+@@ -821,29 +807,93 @@
+     return 1;
+ }
+ 
+-static void inotify_notify_all( struct inotify_event *ie )
++/*
++ * Work our way up the inode hierarchy
++ *  extending the relative path as we go
++ *  and notifying all recursive watches.
++ */
++static void inode_notify( struct inode *inode, const char *name, unsigned int filter,
++                          unsigned int action, unsigned int cookie )
+ {
+-    unsigned int filter, action;
+-    struct inode *inode, *i;
++    struct inode *i;
+     char *path = NULL;
+     struct dir *dir;
+ 
+-    inode = inode_from_wd( ie->wd );
+-    if (!inode)
+-    {
+-        fprintf( stderr, "no inode matches %d\n", ie->wd);
++    if (!prepend( &path, name ))
+         return;
++
++    for (i = inode; i; i = i->parent)
++    {
++        LIST_FOR_EACH_ENTRY( dir, &i->dirs, struct dir, in_entry )
++            if ((filter & dir->filter) && (i==inode || dir->subtree))
++                inotify_do_change_notify( dir, action, cookie, path );
++
++        if (!i->name || !prepend( &path, i->name ))
++            break;
++    }
++
++    free( path );
++}
++
++static void scan_timeout( void *private );
++
++/* Look through directories: those in them are to be watched as well. A large tree takes a while, so
++ * the server does its other work in between. */
++static void scan_dirs( timeout_t time )
++{
++    timeout_t end = monotonic_counter() + time;
++    struct list *ptr;
++
++    while ((ptr = list_head( &scan_list )) && monotonic_counter() < end)
++    {
++        struct inode *inode = LIST_ENTRY( ptr, struct inode, scan_entry );
++        int is_new = inode->scan > 1;
++        char *path = inode_get_path( inode, 0 );
++        DIR *dir = path ? opendir( path ) : NULL;
++        struct stat st, dir_st;
++        struct dirent *de;
++
++        free( path );
++        list_remove( ptr );
++        inode->scan = 0;
++        if (!dir) continue;
++        fstat( dirfd( dir ), &dir_st );
++        while ((de = readdir( dir )))
++        {
++            int is_dir = de->d_type == DT_DIR || de->d_type == DT_UNKNOWN;
++
++            if (!strcmp( de->d_name, "." ) || !strcmp( de->d_name, ".." )) continue;
++            if (is_dir) is_dir = !fstatat( dirfd( dir ), de->d_name, &st, AT_SYMLINK_NOFOLLOW ) && S_ISDIR( st.st_mode );
++            if (is_new) inode_notify( inode, de->d_name, FILE_NOTIFY_CHANGE_CREATION |
++                                      (is_dir ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME),
++                                      FILE_ACTION_ADDED, 0 );
++            if (is_dir && st.st_dev == dir_st.st_dev) inode_check_dir( inode, de->d_name, &st, is_new );
++        }
++        closedir( dir );
+     }
++    if (ptr && !scan_timer) scan_timer = add_timeout_user( -TICKS_PER_SEC / 200, scan_timeout, NULL );
++}
++
++static void scan_timeout( void *private )
++{
++    scan_timer = NULL;
++    scan_dirs( TICKS_PER_SEC / 200 );
++}
++
++static void inotify_notify_all( struct inotify_event *ie )
++{
++    unsigned int filter, action;
++    struct inode *inode, *i;
++    struct stat st;
++    char *path;
++
++    /* events of a directory just forgotten can still be under way */
++    if (!(inode = inode_from_wd( ie->wd ))) return;
+ 
+     filter = filter_from_event( ie );
+     
+     if (ie->mask & IN_CREATE)
+-    {
+-        if (ie->mask & IN_ISDIR)
+-            inode_check_dir( inode, ie->name );
+-
+         action = FILE_ACTION_ADDED;
+-    }
+     else if (ie->mask & IN_DELETE)
+         action = FILE_ACTION_REMOVED;
+     else if (ie->mask & IN_MOVED_FROM)
+@@ -853,31 +903,21 @@
+     else
+         action = FILE_ACTION_MODIFIED;
+ 
+-    /*
+-     * Work our way up the inode hierarchy
+-     *  extending the relative path as we go
+-     *  and notifying all recursive watches.
+-     */
+-    if (!prepend( &path, ie->name ))
+-        return;
++    inode_notify( inode, ie->name, filter, action, ie->cookie );
+ 
+-    for (i = inode; i; i = i->parent)
+-    {
+-        LIST_FOR_EACH_ENTRY( dir, &i->dirs, struct dir, in_entry )
+-            if ((filter & dir->filter) && (i==inode || dir->subtree))
+-                inotify_do_change_notify( dir, action, ie->cookie, path );
++    if (!(ie->mask & IN_ISDIR)) return;
+ 
+-        if (!i->name || !prepend( &path, i->name ))
+-            break;
++    if (ie->mask & (IN_DELETE | IN_MOVED_FROM))
++    {
++        if ((i = inode_from_name( inode, ie->name ))) drop_inode( i );
+     }
+-
+-    free( path );
+-
+-    if (ie->mask & IN_DELETE)
++    else if (ie->mask & (IN_CREATE | IN_MOVED_TO) && filter_from_inode( inode, 1 ) &&
++             (path = inode_get_path( inode, strlen( ie->name ) )))
+     {
+-        i = inode_from_name( inode, ie->name );
+-        if (i)
+-            free_inode( i );
++        strcat( path, ie->name );
++        if (!lstat( path, &st )) inode_check_dir( inode, ie->name, &st, !!(ie->mask & IN_CREATE) );
++        free( path );
++        if (!scan_timer) scan_dirs( TICKS_PER_SEC / 200 );
+     }
+ }
+ 
+@@ -970,7 +1010,7 @@
+     struct inode *inode;
+     struct stat st;
+     char *path;
+-    int wd, unix_fd;
++    int wd, unix_fd, is_first = !dir->inode;
+ 
+     if (!inotify_fd)
+         return 0;
+@@ -1002,6 +1042,12 @@
+ 
+     inode_set_wd( inode, wd );
+ 
++    if (is_first && dir->subtree)
++    {
++        inode_scan( inode, 1 );
++        scan_dirs( TICKS_PER_SEC / 20 );
++    }
++
+     return 1;
+ }
+ 

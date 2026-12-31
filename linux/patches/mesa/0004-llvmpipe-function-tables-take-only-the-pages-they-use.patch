@@ -1,0 +1,109 @@
+llvmpipe: Function tables take only the pages they use.
+
+Each combination of a texture and a sampler gets a table of 16384 pointers,
+one for each way to read a texture. Shaders use a few dozen, yet the whole
+table was copied, 128 KiB of zeros mostly. After 90 commands these were 9 MiB.
+Copy the registered entries into fresh pages instead.
+
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.c
+@@ -35,6 +35,7 @@
+ #include "pipe/p_context.h"
+ #include "pipe/p_screen.h"
+ #include "util/mesa-blake3.h"
++#include "util/os_mman.h"
+ 
+ static const char *image_function_base_hash = "8ca89d7a4ab5830be6a1ba1140844081235b01164a8fce8316ca6a2f81f1a899";
+ static const char *sample_function_base_hash = "0789b032c4a1ddba086e07496fe2a992b1ee08f78c0884a2923564b1ed52b9cc";
+@@ -278,6 +279,38 @@
+    trash_append_locked(matrix, destroy_function_cache, (struct hash_table *)(uintptr_t)old_value);
+ }
+ 
++/* A table has an entry for each of the 16384 keys, but shaders only use a few dozen. In fresh
++ * pages the unused ones take no memory. */
++#define LP_FUNCTION_TABLE_SIZE (LP_SAMPLE_KEY_COUNT * sizeof(void *))
++
++static void **
++create_function_table(void)
++{
++   void *table = os_mmap(NULL, LP_FUNCTION_TABLE_SIZE, PROT_READ | PROT_WRITE,
++                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   return table == MAP_FAILED ? NULL : table;
++}
++
++static void **
++copy_function_table(struct lp_sampler_matrix *matrix, void **source)
++{
++   simple_mtx_assert_locked(&matrix->lock);
++
++   void **table = create_function_table();
++   uint32_t sample_key;
++   BITSET_FOREACH_SET (sample_key, matrix->sample_keys, LP_SAMPLE_KEY_COUNT)
++      table[sample_key] = source[sample_key];
++
++   return table;
++}
++
++static void
++destroy_function_table(void **table)
++{
++   if (table)
++      os_munmap(table, LP_FUNCTION_TABLE_SIZE);
++}
++
+ static void
+ lp_function_cache_init(struct lp_function_cache *cache, struct hash_table *initial_cache)
+ {
+@@ -338,12 +371,12 @@
+ 
+       for (uint32_t sampler_index = 0; sampler_index < sampler_count; sampler_index++) {
+          if (texture->sample_functions[sampler_index] != matrix->jit_sample_functions)
+-            free(texture->sample_functions[sampler_index]);
++            destroy_function_table(texture->sample_functions[sampler_index]);
+       }
+       free(texture->sample_functions);
+ 
+       if (texture->fetch_functions != matrix->jit_fetch_functions)
+-         free(texture->fetch_functions);
++         destroy_function_table(texture->fetch_functions);
+ 
+       free(texture->image_functions);
+       free(texture);
+@@ -1367,7 +1400,7 @@
+          entry->sample_functions = calloc(matrix->sampler_count, sizeof(void **));
+ 
+          if (state->static_state.format == PIPE_FORMAT_NONE) {
+-            entry->sample_functions[0] = calloc(LP_SAMPLE_KEY_COUNT, sizeof(void *));
++            entry->sample_functions[0] = create_function_table();
+             compile_sample_functions(matrix, state, NULL, entry->sample_functions[0]);
+             for (uint32_t i = 1; i < matrix->sampler_count; i++)
+                entry->sample_functions[i] = entry->sample_functions[0];
+@@ -1423,7 +1456,7 @@
+ 
+       if (texture->state.static_state.format == PIPE_FORMAT_NONE)  {
+          if (matrix->sampler_count == 1) {
+-            functions[0] = calloc(LP_SAMPLE_KEY_COUNT, sizeof(void *));
++            functions[0] = create_function_table();
+             compile_sample_functions(matrix, &texture->state, NULL, functions[0]);
+          } else {
+             functions[matrix->sampler_count - 1] = functions[0];
+@@ -1561,8 +1594,7 @@
+       struct lp_texture_functions *texture = key->texture_functions;
+ 
+       if (texture->sample_functions[key->sampler_index] == matrix->jit_sample_functions) {
+-         void **functions = malloc(LP_SAMPLE_KEY_COUNT * sizeof(void *));
+-         memcpy(functions, matrix->jit_sample_functions, LP_SAMPLE_KEY_COUNT * sizeof(void *));
++         void **functions = copy_function_table(matrix, matrix->jit_sample_functions);
+          functions[key->sample_key] = entry->data;
+          p_atomic_set(&texture->sample_functions[key->sampler_index], functions);
+       } else {
+@@ -1577,8 +1609,7 @@
+       struct lp_texture_functions *texture = key->texture_functions;
+ 
+       if (texture->fetch_functions == matrix->jit_fetch_functions) {
+-         void **functions = malloc(LP_SAMPLE_KEY_COUNT * sizeof(void *));
+-         memcpy(functions, matrix->jit_fetch_functions, LP_SAMPLE_KEY_COUNT * sizeof(void *));
++         void **functions = copy_function_table(matrix, matrix->jit_fetch_functions);
+          functions[key->sample_key] = entry->data;
+          p_atomic_set(&texture->fetch_functions, functions);
+       } else {

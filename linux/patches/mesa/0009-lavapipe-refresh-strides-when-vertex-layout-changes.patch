@@ -1,0 +1,40 @@
+lavapipe: Take the stride from the binding when the vertex layout changes.
+
+DXVK can bind the same buffers once and move an attribute to another
+binding between draws. If the stride is dynamic, the attribute kept
+its previous binding's stride. Drawing a wall before a studded floor
+made lavapipe read the floor's UVs every 12 bytes instead of every 8.
+
+Keep strides by Vulkan binding, including those from vkCmdSetVertexInputEXT.
+Resolve them when either the bindings' strides or the layout changes.
+
+--- a/src/gallium/frontends/lavapipe/lvp_execute.c
++++ b/src/gallium/frontends/lavapipe/lvp_execute.c
+@@ -656,5 +656,5 @@
+    if (state->vb_strides_dirty) {
+       for (unsigned i = 0; i < state->velem.count; i++)
+-         state->velem.velems[i].src_stride = state->vb_strides[state->velem.velems[i].vertex_buffer_index];
++         state->velem.velems[i].src_stride = state->vb_strides[state->vertex_buffer_index[i]];
+       state->ve_dirty = true;
+       state->vb_strides_dirty = false;
+@@ -1183,12 +1183,10 @@
+          }
+
+-         if (!BITSET_TEST(ps->dynamic, MESA_VK_DYNAMIC_VI_BINDING_STRIDES)) {
++         if (!BITSET_TEST(ps->dynamic, MESA_VK_DYNAMIC_VI_BINDING_STRIDES))
+             state->vb_strides[b] = ps->vi->bindings[b].stride;
+-            state->vb_strides_dirty = true;
+-            state->ve_dirty = true;
+-         }
+       }
+
+       state->velem.count = util_last_bit(ps->vi->attributes_valid);
++      state->vb_strides_dirty = true;
+       state->vb_dirty = true;
+       state->ve_dirty = true;
+@@ -4015,4 +4013,5 @@
+       state->vertex_buffer_index[location] = attrs[i].binding;
+       state->velem.velems[location].src_format = lvp_vk_format_to_pipe_format(attrs[i].format);
++      state->vb_strides[attrs[i].binding] = binding->stride;
+       state->velem.velems[location].src_stride = binding->stride;
+       uint32_t d = binding->divisor;

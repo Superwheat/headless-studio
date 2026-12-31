@@ -1,0 +1,41 @@
+imm32: A syllable just begun is not dropped.
+
+At the end of a composition the X11 driver posts "closed", and "open" with the next one. In Korean the next one begins
+with the same key, so "closed" was handled when it was under way, went back to the input method as an order, and that
+dropped it: of "한글" came "한ㄱㅡㄹ". What the driver said is not told to the driver any more.
+
+--- a/dlls/imm32/ime.c
++++ b/dlls/imm32/ime.c
+@@ -417,14 +417,22 @@
+     return count;
+ }
+ 
++/* The input method itself says that it is open or closed. Told so again, it would drop what is being composed. */
++static BOOL told_by_driver;
++
+ static LRESULT ime_ui_notify( HIMC himc, HWND hwnd, WPARAM wparam, LPARAM lparam )
+ {
++    LRESULT ret;
++
+     TRACE( "himc %p, hwnd %p, wparam %s, lparam %#Ix\n", himc, hwnd, debugstr_imn(wparam), lparam );
+ 
+     switch (wparam)
+     {
+     case IMN_WINE_SET_OPEN_STATUS:
+-        return ImmSetOpenStatus( himc, lparam );
++        told_by_driver = TRUE;
++        ret = ImmSetOpenStatus( himc, lparam );
++        told_by_driver = FALSE;
++        return ret;
+     case IMN_WINE_SET_COMP_STRING:
+         return ime_set_comp_string( himc, lparam );
+     default:
+@@ -733,7 +741,7 @@
+             break;
+         case IMC_SETOPENSTATUS:
+             if (!ctx->fOpen) ImmNotifyIME( himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0 );
+-            NtUserNotifyIMEStatus( ctx->hWnd, ctx->fOpen );
++            if (!told_by_driver) NtUserNotifyIMEStatus( ctx->hWnd, ctx->fOpen );
+             break;
+         }
+         break;

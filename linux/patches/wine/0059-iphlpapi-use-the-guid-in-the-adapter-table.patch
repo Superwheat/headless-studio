@@ -1,0 +1,17 @@
+iphlpapi: Use the adapter GUID from the table we just read.
+
+ConvertInterfaceLuidToGuid asks the same driver for the if_guid field
+again, once per interface. GetAdaptersInfo already uses the table.
+
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -1256,3 +1256,2 @@
+     DWORD err, i, needed;
+-    GUID guid;
+     char *str_ptr;
+@@ -1286,4 +1285,3 @@
+         if (i < *count - 1) aa[i].Next = aa + i + 1;
+-        ConvertInterfaceLuidToGuid( luids + i, &guid );
+-        ConvertGuidToStringA( &guid, str_ptr, CHARS_IN_GUID );
++        ConvertGuidToStringA( &stat[i].if_guid, str_ptr, CHARS_IN_GUID );
+         aa[i].AdapterName = str_ptr;

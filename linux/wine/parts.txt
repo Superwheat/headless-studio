@@ -1,0 +1,9 @@
+# The parts of Wine that Studio's engine, renium-headless and Renium's window need. What these import at load time is added by parts.py.
+# Loaded by the engine in Edit, Play, a server test and a capture (signed-in run of 24 December 2026)
+advapi32 apisetschema atlthunk avicap32 bcrypt bcryptprimitives cfgmgr32 combase comctl32_v6 coml2 compstui concrt140 crypt32 cryptbase cryptsp dbghelp devenum dnsapi dsound dwmapi dwrite dxva2 evr gdi32 gdiplus imm32 iphlpapi kernel32 kernelbase mfplat mmdevapi mpr msacm32 msdmo msimg32 msvcp140 msvcp140_1 msvcrt mswsock ncrypt netapi32 netutils nsi ntdll ole32 oleaut32 powrprof propsys rpcrt4 rsaenh rtworkq sechost setupapi shcore shell32 shlwapi ucrtbase user32 userenv uxtheme vcruntime140 vcruntime140_1 version vulkan-1 wbemprox win32u winevulkan wininet winmm winspool.drv wintab32 ws2_32 wtsapi32
+# Imported by a file of the engine's folder, or loaded late by the ones above
+actxprxy advpack cabinet comctl32 comdlg32 cryptnet dhcpcsvc hid icmp mscms msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids msvcp_win normaliz ntdsapi oleacc psapi quartz rstrtmgr schannel secur32 sfc sfc_os sspicli stdole2.tlb stdole32.tlb uiautomationcore urlmon usp10 windowscodecs windowscodecsext winhttp wintrust wldap32 xinput1_3 xinput1_4 xinput9_1_0
+# Wine's own work: starting, services, disks, network, registering
+atl atl100 hal mountmgr.sys nsiproxy.sys ntoskrnl.exe cmd.exe conhost.exe reg.exe regedit.exe reniumhost.exe rpcss.exe rundll32.exe services.exe start.exe wineboot.exe winedevice.exe
+# Only with a window: X11, sound, theme, drawing of letters, file dialogs, links to the browser
+aero.msstyles d2d1 explorerframe explorer.exe winebrowser.exe winealsa.drv winepulse.drv winex11.drv

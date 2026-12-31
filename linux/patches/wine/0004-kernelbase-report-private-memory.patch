@@ -1,0 +1,15 @@
+kernelbase: Report the private memory of a process.
+
+GetProcessMemoryInfo left PrivateUsage of the larger structure untouched, so Studio and
+renium-headless saw 0.
+
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -1665,6 +1665,7 @@
+     pmc->QuotaNonPagedPoolUsage = vmc.QuotaNonPagedPoolUsage;
+     pmc->PagefileUsage = vmc.PagefileUsage;
+     pmc->PeakPagefileUsage = vmc.PeakPagefileUsage;
++    if (count >= sizeof(*pmc) + sizeof(SIZE_T)) *(SIZE_T *)(pmc + 1) = vmc.PagefileUsage;  /* PrivateUsage of PROCESS_MEMORY_COUNTERS_EX */
+     return TRUE;
+ }
+ 

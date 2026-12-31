@@ -1,0 +1,53 @@
+[package]
+name = "renium-headless"
+version = "0.1.0"
+edition = "2024"
+description = "Opens a place in the Studio engine without drawing it; JSON lines and MCP on stdio or a port."
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+percent-encoding = "2"
+renium-fetch = { path = "../renium-fetch" }
+renium-ipc = { path = "../renium-ipc" }
+serde.workspace = true
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+httparse = "1"
+libc = "0.2"
+mach2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice", "std"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+webview2-com = "0.39.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

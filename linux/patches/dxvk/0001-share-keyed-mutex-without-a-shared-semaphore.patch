@@ -1,0 +1,75 @@
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 141dc72..4f8b395 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1603,6 +1603,8 @@ namespace dxvk {
+ 
+         Rc<DxvkKeyedMutex> mutex;
+         if (open.hKeyedMutex) {
++          if (!fence)
++            fence = m_dxvkDevice->createFence(DxvkFenceCreateInfo());
+           mutex = new DxvkKeyedMutex(m_dxvkDevice, std::move(fence), open.hKeyedMutex, 0);
+         }
+ 
+diff --git a/src/d3d11/d3d11_resource.cpp b/src/d3d11/d3d11_resource.cpp
+index 8f2bc99..7929685 100644
+--- a/src/d3d11/d3d11_resource.cpp
++++ b/src/d3d11/d3d11_resource.cpp
+@@ -9,6 +9,26 @@
+ 
+ namespace dxvk {
+ 
++  // D3DKMT_CREATESYNCHRONIZATIONOBJECT2 of d3dkmthk.h, which mingw does not have
++  struct CreateSync2 {
++    D3DKMT_HANDLE hDevice;
++    struct { UINT Type, Flags; UINT64 Values[8]; D3DKMT_HANDLE SharedHandle; } Info;
++    D3DKMT_HANDLE hSyncObject;
++  };
++  extern "C" __declspec(dllimport) NTSTATUS WINAPI D3DKMTCreateSynchronizationObject2(CreateSync2*);
++
++  static D3DKMT_HANDLE CreateEmptySync(D3DKMT_HANDLE device) {
++    CreateSync2 create = { };
++    create.hDevice = device;
++    create.Info.Type = 3;   // D3DDDI_FENCE
++    create.Info.Flags = 3;  // Shared, NtSecuritySharing
++    NTSTATUS status = D3DKMTCreateSynchronizationObject2(&create);
++    if (status)
++      Logger::warn(str::format("D3D11DXGIResource: no empty sync object: ", std::hex, uint32_t(status)));
++    return create.hSyncObject;
++  }
++
++
+   D3D11DXGIKeyedMutex::D3D11DXGIKeyedMutex(
+           ID3D11Resource* pResource,
+           D3D11Device*    pDevice)
+@@ -325,7 +345,16 @@ namespace dxvk {
+     auto keyedMutex = texture->GetImage()->getKeyedMutex();
+     if (keyedMutex) {
+       D3DKMT_HANDLE handles[] = {local, keyedMutex->kmtLocal(), keyedMutex->getSyncObject()->kmtLocal()};
+-      if (!D3DKMTShareObjects(3, handles, &attr, dwAccess, pHandle))
++      Com<ID3D11Device> device;
++      m_resource->GetDevice(&device);
++      D3DKMT_HANDLE own = handles[2] ? 0 : (handles[2] = CreateEmptySync(static_cast<D3D11Device*>(device.ptr())->GetDXVKDevice()->kmtLocal()));
++      bool shared = !D3DKMTShareObjects(3, handles, &attr, dwAccess, pHandle);
++      if (own) {
++        D3DKMT_DESTROYSYNCHRONIZATIONOBJECT destroy = { };
++        destroy.hSyncObject = own;
++        D3DKMTDestroySynchronizationObject(&destroy);
++      }
++      if (shared)
+         return S_OK;
+     } else if (!D3DKMTShareObjects(1, &local, &attr, dwAccess, pHandle)) {
+       return S_OK;
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index b3d9254..6a2b607 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -78,7 +78,7 @@ namespace dxvk {
+     info.pSemaphores = &semaphore;
+     info.pValues = &acquire.FenceValue;
+ 
+-    if (m_vkd->vkWaitSemaphores(m_vkd->device(), &info, -1)) {
++    if (m_fence->kmtLocal() && m_vkd->vkWaitSemaphores(m_vkd->device(), &info, -1)) {
+       Logger::warn("DxvkKeyedMutex::AcquireSync: Failed to wait semaphore");
+       return DXGI_ERROR_INVALID_CALL;
+     }

@@ -1,0 +1,77 @@
+server: Cancelled asyncs of a thread or process that has just ended are not used again.
+
+An async whose thread is gone is completed as soon as it is cancelled, because nobody can take its APC, and that may drop
+the last reference to it. Two places went on with it. NtCancelIoEx put it back into its process's list; the list became a
+circle without a beginning, and at the next end of a thread the server ran round it for ever, with every program of this
+Wine standing still. That happened twice in one night to Studios that tested with several players on a busy computer. And
+a socket or pipe that went away together with its killed process wrote into its asyncs once more and released them twice.
+linux/tests/asyncs.c
+
+--- a/server/async.c
++++ b/server/async.c
+@@ -271,15 +271,23 @@
+ /* free an async queue, cancelling all async operations */
+ void free_async_queue( struct async_queue *queue )
+ {
+-    struct async *async, *next;
++    struct async *async;
++    struct list *ptr;
+ 
+-    LIST_FOR_EACH_ENTRY_SAFE( async, next, &queue->queue, struct async, queue_entry )
++    while ((ptr = list_head( &queue->queue )))
+     {
++        async = LIST_ENTRY( ptr, struct async, queue_entry );
++        grab_object( async );
+         if (!async->completion) async->completion = fd_get_completion( async->fd, &async->comp_key );
+         async->fd = NULL;
+         async_terminate( async, STATUS_HANDLES_CLOSED );
+-        async->queue = NULL;
+-        release_object( &async->obj );
++        if (async->queue)  /* not if it is completed already, as when its process has ended */
++        {
++            list_remove( &async->queue_entry );
++            async->queue = NULL;
++            release_object( async );
++        }
++        release_object( async );
+     }
+ }
+ 
+@@ -663,6 +671,7 @@
+     int count = 0;
+ 
+     if (thread && !(cancel = create_async_cancel( process ))) return 0;
++    if (cancel) cancel->count++;  /* ours, until all asyncs are found */
+ 
+     list_init( &tracked );
+ 
+@@ -678,15 +687,19 @@
+             (!thread || async->thread == thread) &&
+             (!iosb || async->data.iosb == iosb))
+         {
+-            if (!async->canceled) cancel_async( async );
+             if (cancel)
+             {
+                 assert( !async->async_cancel );
+                 async->async_cancel = cancel;
+                 cancel->count++;
+             }
++            /* if the thread that gets the APC has just died, this completes the async at once,
++             * which may drop the last reference to it */
++            grab_object( async );
++            if (!async->canceled) cancel_async( async );
+             list_remove( &async->process_entry );
+             list_add_tail( &tracked, &async->process_entry );
++            release_object( async );
+             count++;
+             goto restart;
+         }
+@@ -699,7 +712,7 @@
+     }
+     if (cancel)
+     {
+-        if (!cancel->count) release_object( cancel );
++        if (!--cancel->count) release_object( cancel );
+         else *wait_handle = alloc_handle( process, cancel, SYNCHRONIZE, 0 );
+     }
+     return count;

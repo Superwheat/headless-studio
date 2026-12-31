@@ -1,0 +1,53 @@
+REGEDIT4
+
+[HKEY_CURRENT_USER\Software\Wine\DllOverrides]
+"dxgi"="native"
+"d3d11"="native"
+"d3d10core"="native"
+"d3d9"="native"
+"dcomp"="native"
+"winemenubuilder.exe"=""
+"mscoree"=""
+"mshtml"=""
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\Fonts]
+"Segoe MDL2 Assets (TrueType)"="renium-icons.ttf"
+"Noto Sans Symbols (TrueType)"="symbols.ttf"
+"Noto Sans Symbols2 (TrueType)"="symbols2.ttf"
+"Noto Sans Math (TrueType)"="math.ttf"
+"Noto Sans Mono (TrueType)"="mono.ttf"
+"Droid Sans Fallback (TrueType)"="cjk.ttf"
+"Renium Hangul (TrueType)"="hangul.ttf"
+"Twemoji Mozilla (TrueType)"="TwemojiMozilla.ttf"
+"Noto Naskh Arabic UI (TrueType)"="NotoNaskhArabicUI-Regular.ttf"
+"Noto Sans Bengali UI (TrueType)"="NotoSansBengaliUI-Regular.ttf"
+"Noto Sans Devanagari UI (TrueType)"="NotoSansDevanagariUI-Regular.ttf"
+"Noto Sans Georgian (TrueType)"="NotoSansGeorgian-Regular.ttf"
+"Noto Sans Khmer UI (TrueType)"="NotoSansKhmerUI-Regular.ttf"
+"Noto Sans Myanmar UI (TrueType)"="NotoSansMyanmarUI-Regular.ttf"
+"Noto Sans Sinhala UI (TrueType)"="NotoSansSinhalaUI-Regular.ttf"
+"Noto Sans Thai UI (TrueType)"="NotoSansThaiUI-Regular.ttf"
+
+[HKEY_CLASSES_ROOT\CLSID\{6ca50344-051a-4ded-9779-a43305165e35}\InprocServer32]
+@="C:\\windows\\system32\\encoders.dll"
+"ThreadingModel"="Both"
+
+[HKEY_CLASSES_ROOT\MediaFoundation\Transforms\6ca50344-051a-4ded-9779-a43305165e35]
+@="H264 Encoder MFT"
+"MFTFlags"=dword:00000001
+"InputTypes"=hex:76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,49,59,55,56,00,00,10,00,80,00,00,aa,00,38,9b,71
+"OutputTypes"=hex:76,69,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,48,32,36,34,00,00,10,00,80,00,00,aa,00,38,9b,71
+
+[HKEY_CLASSES_ROOT\MediaFoundation\Transforms\Categories\f79eac7d-e545-4387-bdee-d647d7bde42a\6ca50344-051a-4ded-9779-a43305165e35]
+
+[HKEY_CLASSES_ROOT\CLSID\{93af0c51-2275-45d2-a35b-f2ba21caed00}\InprocServer32]
+@="C:\\windows\\system32\\encoders.dll"
+"ThreadingModel"="Both"
+
+[HKEY_CLASSES_ROOT\MediaFoundation\Transforms\93af0c51-2275-45d2-a35b-f2ba21caed00]
+@="Microsoft AAC Audio Encoder MFT"
+"MFTFlags"=dword:00000001
+"InputTypes"=hex:61,75,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,01,00,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71
+"OutputTypes"=hex:61,75,64,73,00,00,10,00,80,00,00,aa,00,38,9b,71,10,16,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71
+
+[HKEY_CLASSES_ROOT\MediaFoundation\Transforms\Categories\91c64bd0-f91e-4d8c-9276-db248279d975\93af0c51-2275-45d2-a35b-f2ba21caed00]

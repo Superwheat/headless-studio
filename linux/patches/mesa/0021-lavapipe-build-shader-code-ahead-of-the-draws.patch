@@ -1,0 +1,1987 @@
+lavapipe: Build the shader code of a command buffer ahead of its draws
+
+A draw used to build whatever code was missing when its turn came: the
+vertex shader and the triangle setup function on the queue's thread, the
+texture sampling functions on the rasterizer's threads under one lock,
+and only pixel shaders on threads of their own. The first picture of a
+place needs some 300 of them. Most were built one after the other while
+the other processors had nothing to do.
+
+A command buffer with a pipeline that was never executed is now gone
+through twice. The first time its draws only queue the code they are
+going to need, the second time they draw. Which sampling functions that
+is follows from the descriptors, whose addresses are computed from the
+draw's constants. What can't be told that way is still built by the draw
+that needs it. Different sampling functions are built side by side then,
+too. The threads end with the command buffer.
+
+Every job has an LLVM context and a copy of the shader's NIR of its own.
+Lowering used to change the only copy, so the key of a later variant in
+the shader cache depended on what had been built before it.
+
+--- a/src/gallium/auxiliary/draw/draw_context.h
++++ b/src/gallium/auxiliary/draw/draw_context.h
+@@ -149,6 +149,11 @@
+ 
+ /* for TGSI constants are 4 * sizeof(float), but for NIR they need to be sizeof(float); */
+ void draw_set_constant_buffer_stride(struct draw_context *draw, unsigned num_bytes);
++
++struct util_queue;
++
++void
++draw_compile_ahead(struct draw_context *draw, struct util_queue *queue);
+ 
+ bool
+ draw_install_aaline_stage(struct draw_context *draw, struct pipe_context *pipe);
+--- a/src/gallium/auxiliary/draw/draw_llvm.c
++++ b/src/gallium/auxiliary/draw/draw_llvm.c
+@@ -65,7 +65,7 @@
+ 
+ 
+ static void
+-draw_llvm_generate(struct draw_llvm *llvm, struct draw_llvm_variant *var);
++draw_llvm_generate(struct draw_llvm_variant *var);
+ 
+ static struct util_shader_variant *
+ vs_compile_cb(void *user_data, void *cso, const void *spec_key);
+@@ -501,6 +501,81 @@
+ }
+ 
+ 
++struct vs_job {
++   struct draw_context *draw;
++   struct draw_llvm_variant *variant;
++   unsigned num_inputs;
++   unsigned no;
++};
++
++static void
++build_vs(const struct vs_job *job, lp_context_ref *context)
++{
++   struct draw_context *draw = job->draw;
++   struct draw_llvm_variant *variant = job->variant;
++   struct llvm_vertex_shader *shader = variant->shader;
++   char module_name[64];
++   unsigned char ir_blake3_cache_key[BLAKE3_KEY_LEN];
++   struct lp_cached_code cached = { 0 };
++   bool needs_caching = false;
++
++   snprintf(module_name, sizeof(module_name), "draw_llvm_vs_variant%u", job->no);
++
++   if (shader->base.state.ir.nir && draw->disk_cache_cookie) {
++      draw_get_ir_cache_key(shader->base.state.ir.nir,
++                            &variant->key,
++                            shader->variant_key_size,
++                            job->num_inputs,
++                            ir_blake3_cache_key);
++
++      draw->disk_cache_find_shader(draw->disk_cache_cookie,
++                                   &cached,
++                                   ir_blake3_cache_key);
++      if (!cached.data_size)
++         needs_caching = true;
++   }
++   variant->gallivm = gallivm_create(module_name, context, &cached);
++
++   create_vs_jit_types(variant);
++
++   if (gallivm_debug & (GALLIVM_DEBUG_TGSI | GALLIVM_DEBUG_IR)) {
++      if (shader->base.state.type == PIPE_SHADER_IR_TGSI)
++         tgsi_dump(shader->base.state.tokens, 0);
++      else
++         nir_print_shader(shader->base.state.ir.nir, stderr);
++      draw_llvm_dump_variant_key(&variant->key);
++   }
++
++   variant->vertex_header_type = lp_build_create_jit_vertex_header_type(variant->gallivm, job->num_inputs);
++   variant->vertex_header_ptr_type = LLVMPointerType(variant->vertex_header_type, 0);
++
++   draw_llvm_generate(variant);
++
++   gallivm_compile_module(variant->gallivm);
++
++   variant->jit_func = (draw_jit_vert_func)
++         gallivm_jit_function(variant->gallivm, variant->function, variant->function_name);
++
++   if (needs_caching)
++      draw->disk_cache_insert_shader(draw->disk_cache_cookie,
++                                     &cached,
++                                     ir_blake3_cache_key);
++   gallivm_free_ir(variant->gallivm);
++}
++
++
++static void
++build_vs_ahead(void *data, void *global, int thread_index)
++{
++   lp_context_ref context = { 0 };
++
++   lp_context_create(&context);
++   build_vs(data, &context);
++   lp_context_destroy(&context);
++   FREE(data);
++}
++
++
+ /**
+  * Create LLVM-generated code for a vertex shader.
+  */
+@@ -512,10 +587,6 @@
+    struct draw_llvm_variant *variant;
+    struct llvm_vertex_shader *shader =
+       llvm_vertex_shader(llvm->draw->vs.vertex_shader);
+-   char module_name[64];
+-   unsigned char ir_blake3_cache_key[BLAKE3_KEY_LEN];
+-   struct lp_cached_code cached = { 0 };
+-   bool needs_caching = false;
+    variant = MALLOC(sizeof *variant +
+                     shader->variant_key_size -
+                     sizeof variant->key);
+@@ -524,54 +595,41 @@
+ 
+    variant->shader = shader;
+    memcpy(&variant->key, key, shader->variant_key_size);
+-
+-   snprintf(module_name, sizeof(module_name), "draw_llvm_vs_variant%u",
+-            variant->shader->variants_created);
+-
+-   if (shader->base.state.ir.nir && llvm->draw->disk_cache_cookie) {
+-      draw_get_ir_cache_key(shader->base.state.ir.nir,
+-                            key,
+-                            shader->variant_key_size,
+-                            num_inputs,
+-                            ir_blake3_cache_key);
+-
+-      llvm->draw->disk_cache_find_shader(llvm->draw->disk_cache_cookie,
+-                                         &cached,
+-                                         ir_blake3_cache_key);
+-      if (!cached.data_size)
+-         needs_caching = true;
+-   }
+-   variant->gallivm = gallivm_create(module_name, &llvm->context, &cached);
+-
+-   create_vs_jit_types(variant);
+-
+-   if (gallivm_debug & (GALLIVM_DEBUG_TGSI | GALLIVM_DEBUG_IR)) {
+-      if (llvm->draw->vs.vertex_shader->state.type == PIPE_SHADER_IR_TGSI)
+-         tgsi_dump(llvm->draw->vs.vertex_shader->state.tokens, 0);
+-      else
+-         nir_print_shader(llvm->draw->vs.vertex_shader->state.ir.nir, stderr);
+-      draw_llvm_dump_variant_key(&variant->key);
+-   }
+-
+-   variant->vertex_header_type = lp_build_create_jit_vertex_header_type(variant->gallivm, num_inputs);
+-   variant->vertex_header_ptr_type = LLVMPointerType(variant->vertex_header_type, 0);
+-
+-   draw_llvm_generate(llvm, variant);
+-
+-   gallivm_compile_module(variant->gallivm);
+-
+-   variant->jit_func = (draw_jit_vert_func)
+-         gallivm_jit_function(variant->gallivm, variant->function, variant->function_name);
+-
+-   if (needs_caching)
+-      llvm->draw->disk_cache_insert_shader(llvm->draw->disk_cache_cookie,
+-                                           &cached,
+-                                           ir_blake3_cache_key);
+-   gallivm_free_ir(variant->gallivm);
+-
+-   shader->variants_created++;
++   util_queue_fence_init(&variant->ready);
++
++   const struct vs_job job = {
++      .draw = llvm->draw,
++      .variant = variant,
++      .num_inputs = num_inputs,
++      .no = shader->variants_created++,
++   };
++   struct vs_job *ahead = llvm->ahead ? mem_dup(&job, sizeof(job)) : NULL;
++   if (ahead)
++      util_queue_add_job(llvm->ahead, ahead, &variant->ready, build_vs_ahead, NULL, 0);
++   else
++      build_vs(&job, &llvm->context);
+ 
+    return variant;
++}
++
++
++/**
++ * Start building the code the bound vertex state needs, without drawing.
++ */
++void
++draw_compile_ahead(struct draw_context *draw, struct util_queue *queue)
++{
++   struct draw_llvm *llvm = draw->llvm;
++   struct llvm_vertex_shader *shader = llvm_vertex_shader(draw->vs.vertex_shader);
++   char store[DRAW_LLVM_MAX_VARIANT_KEY_SIZE];
++   struct util_shader_variant *pin = NULL;
++
++   llvm->ahead = queue;
++   util_shader_variant_get_pinned(&llvm->vs_opts, &shader->variants, shader,
++                                  draw_llvm_make_variant_key(llvm, store),
++                                  shader->variant_key_size, &pin, NULL);
++   util_shader_variant_reference(&llvm->vs_opts, &pin, NULL);
++   llvm->ahead = NULL;
+ }
+ 
+ 
+@@ -605,8 +663,7 @@
+ 
+ 
+ static void
+-generate_vs(struct draw_llvm *llvm,
+-            struct draw_llvm_variant *variant,
++generate_vs(struct draw_llvm_variant *variant,
+             LLVMBuilderRef builder,
+             struct lp_type vs_type,
+             LLVMValueRef (*outputs)[TGSI_NUM_CHANNELS],
+@@ -619,7 +676,8 @@
+             bool clamp_vertex_color,
+             struct lp_build_mask_context *bld_mask)
+ {
+-   const struct tgsi_token *tokens = llvm->draw->vs.vertex_shader->state.tokens;
++   const struct draw_vertex_shader *vs = &variant->shader->base;
++   const struct tgsi_token *tokens = vs->state.tokens;
+    LLVMValueRef consts_ptr =
+       lp_jit_resources_constants(variant->gallivm, variant->resources_type, resources_ptr);
+    LLVMValueRef ssbos_ptr =
+@@ -640,14 +698,13 @@
+    params.resources_type = variant->resources_type;
+    params.resources_ptr = resources_ptr;
+    params.sampler = draw_sampler;
+-   params.info = &llvm->draw->vs.vertex_shader->info;
++   params.info = &vs->info;
+    params.ssbo_ptr = ssbos_ptr;
+    params.image = draw_image;
+ 
+-   if (llvm->draw->vs.vertex_shader->state.ir.nir &&
+-       llvm->draw->vs.vertex_shader->state.type == PIPE_SHADER_IR_NIR) {
++   if (vs->state.ir.nir && vs->state.type == PIPE_SHADER_IR_NIR) {
+       lp_build_nir_soa(variant->gallivm,
+-                       llvm->draw->vs.vertex_shader->state.ir.nir,
++                       vs->state.ir.nir,
+                        &params,
+                        outputs);
+    } else {
+@@ -658,7 +715,7 @@
+    }
+ 
+    if (clamp_vertex_color) {
+-      const struct tgsi_shader_info *info = &llvm->draw->vs.vertex_shader->info;
++      const struct tgsi_shader_info *info = &vs->info;
+       do_clamp_vertex_color(variant->gallivm,
+                             vs_type, info,
+                             outputs);
+@@ -1098,8 +1155,7 @@
+  * Transforms the outputs for viewport mapping
+  */
+ static void
+-generate_viewport(struct draw_llvm *llvm,
+-                  struct draw_llvm_variant *variant,
++generate_viewport(struct draw_llvm_variant *variant,
+                   LLVMBuilderRef builder,
+                   struct lp_type vs_type,
+                   LLVMValueRef (*outputs)[TGSI_NUM_CHANNELS],
+@@ -1107,7 +1163,7 @@
+ {
+    struct gallivm_state *gallivm = variant->gallivm;
+    struct lp_type f32_type = vs_type;
+-   const unsigned pos = llvm->draw->vs.position_output;
++   const unsigned pos = variant->shader->base.position_output;
+    LLVMTypeRef vs_type_llvm = lp_build_vec_type(gallivm, vs_type);
+    LLVMValueRef out3 = LLVMBuildLoad2(builder, vs_type_llvm, outputs[pos][3], ""); /*w0 w1 .. wn*/
+    LLVMValueRef const1 = lp_build_const_vec(gallivm, f32_type, 1.0);       /*1.0 1.0 1.0 1.0*/
+@@ -1159,7 +1215,7 @@
+  * Returns clipmask as nxi32 bitmask for the n vertices
+  */
+ static LLVMValueRef
+-generate_clipmask(struct draw_llvm *llvm,
++generate_clipmask(const struct draw_vertex_shader *vs,
+                   struct gallivm_state *gallivm,
+                   struct lp_type vs_type,
+                   LLVMValueRef (*outputs)[TGSI_NUM_CHANNELS],
+@@ -1177,16 +1233,16 @@
+    LLVMValueRef plane1, planes, plane_ptr;
+    struct lp_type f32_type = vs_type;
+    struct lp_type i32_type = lp_int_type(vs_type);
+-   const unsigned pos = llvm->draw->vs.position_output;
+-   const unsigned cv = llvm->draw->vs.clipvertex_output;
+-   int num_written_clipdistance = llvm->draw->vs.vertex_shader->info.num_written_clipdistance;
++   const unsigned pos = vs->position_output;
++   const unsigned cv = vs->clipvertex_output;
++   int num_written_clipdistance = vs->info.num_written_clipdistance;
+    bool have_cd = false;
+    bool clip_user = key->clip_user;
+    unsigned ucp_enable = key->ucp_enable;
+    unsigned cd[2];
+ 
+-   cd[0] = llvm->draw->vs.ccdistance_output[0];
+-   cd[1] = llvm->draw->vs.ccdistance_output[1];
++   cd[0] = vs->ccdistance_output[0];
++   cd[1] = vs->ccdistance_output[1];
+ 
+    if (cd[0] != pos || cd[1] != pos)
+       have_cd = true;
+@@ -1345,7 +1401,7 @@
+        * This isn't really part of clipmask but stored the same in vertex
+        * header later, so do it here.
+        */
+-      unsigned edge_attr = llvm->draw->vs.edgeflag_output;
++      unsigned edge_attr = vs->edgeflag_output;
+       LLVMValueRef one = lp_build_const_vec(gallivm, f32_type, 1.0);
+       LLVMValueRef edgeflag = LLVMBuildLoad2(builder, vec_type, outputs[edge_attr][0], "");
+       test = lp_build_compare(gallivm, f32_type, PIPE_FUNC_EQUAL, one, edgeflag);
+@@ -1577,7 +1633,7 @@
+ 
+ 
+ static void
+-draw_llvm_generate(struct draw_llvm *llvm, struct draw_llvm_variant *variant)
++draw_llvm_generate(struct draw_llvm_variant *variant)
+ {
+    struct gallivm_state *gallivm = variant->gallivm;
+    LLVMContextRef context = gallivm->context;
+@@ -1602,8 +1658,8 @@
+    LLVMValueRef instance_index[PIPE_MAX_ATTRIBS];
+    LLVMValueRef fake_buf_ptr, fake_buf;
+ 
+-   struct draw_context *draw = llvm->draw;
+-   const struct tgsi_shader_info *vs_info = &draw->vs.vertex_shader->info;
++   const struct draw_vertex_shader *vs = &variant->shader->base;
++   const struct tgsi_shader_info *vs_info = &vs->info;
+    unsigned i, j;
+    struct lp_build_context bld, blduivec;
+    struct lp_build_loop_state lp_loop;
+@@ -1628,8 +1684,8 @@
+                                                     key->clip_user ||
+                                                     key->need_edgeflags);
+    LLVMValueRef variant_func;
+-   const unsigned pos = draw->vs.position_output;
+-   const unsigned cv = draw->vs.clipvertex_output;
++   const unsigned pos = vs->position_output;
++   const unsigned cv = vs->clipvertex_output;
+    bool have_clipdist = false;
+    struct lp_bld_tgsi_system_values system_values;
+ 
+@@ -1990,7 +2046,7 @@
+                                                     lp_build_broadcast_scalar(&blduivec, vertex_id_offset), "");
+ 
+       ptr_aos = (const LLVMValueRef (*)[TGSI_NUM_CHANNELS]) inputs;
+-      generate_vs(llvm, variant,
++      generate_vs(variant,
+                   builder,
+                   vs_type,
+                   outputs,
+@@ -2012,7 +2068,7 @@
+          if (enable_cliptest) {
+             LLVMValueRef temp = LLVMBuildLoad2(builder, blduivec.vec_type, clipmask_bool_ptr, "");
+             /* allocate clipmask, assign it integer type */
+-            clipmask = generate_clipmask(llvm,
++            clipmask = generate_clipmask(&variant->shader->base,
+                                          gallivm,
+                                          vs_type,
+                                          outputs,
+@@ -2028,7 +2084,7 @@
+ 
+          /* do viewport mapping */
+          if (!bypass_viewport) {
+-            generate_viewport(llvm, variant, builder, vs_type, outputs, context_ptr);
++            generate_viewport(variant, builder, vs_type, outputs, context_ptr);
+          }
+       } else {
+          clipmask = blduivec.zero;
+@@ -2276,6 +2332,8 @@
+    if (gallivm_debug & (GALLIVM_DEBUG_TGSI | GALLIVM_DEBUG_IR))
+       debug_printf("Deleting VS variant\n");
+ 
++   util_queue_fence_wait(&variant->ready);
++   util_queue_fence_destroy(&variant->ready);
+    gallivm_destroy(variant->gallivm);
+    FREE(variant->function_name);
+    FREE(variant);
+--- a/src/gallium/auxiliary/draw/draw_llvm.h
++++ b/src/gallium/auxiliary/draw/draw_llvm.h
+@@ -41,6 +41,7 @@
+ 
+ #include "pipe/p_context.h"
+ #include "util/list.h"
++#include "util/u_queue.h"
+ #include "util/u_shader_variant_cache.h"
+ 
+ 
+@@ -383,6 +384,7 @@
+    draw_jit_vert_func jit_func;
+ 
+    struct llvm_vertex_shader *shader;
++   struct util_queue_fence ready;
+ 
+    /* key is variable-sized, must be last */
+    struct draw_llvm_variant_key key;
+@@ -507,6 +509,9 @@
+    struct draw_context *draw;
+ 
+    lp_context_ref context;
++
++   /** Builds vertex variants while looking ahead, NULL otherwise. */
++   struct util_queue *ahead;
+ 
+    struct draw_vs_jit_context vs_jit_context;
+    struct draw_gs_jit_context gs_jit_context;
+--- a/src/gallium/auxiliary/draw/draw_pt_fetch_shade_pipeline_llvm.c
++++ b/src/gallium/auxiliary/draw/draw_pt_fetch_shade_pipeline_llvm.c
+@@ -217,6 +217,8 @@
+       fpme->current_variant = fpme->vs_variant_pin
+          ? container_of(fpme->vs_variant_pin, struct draw_llvm_variant, base)
+          : NULL;
++      if (fpme->current_variant)
++         util_queue_fence_wait(&fpme->current_variant->ready);
+    }
+ 
+    if (gs) {
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -6283,8 +6283,12 @@
+                       const struct lp_build_tgsi_params *params,
+                       LLVMValueRef (*outputs)[4])
+ {
++   /* Other variants of this shader may be read or built on other threads,
++    * and its cache key must not depend on what was built before. */
++   shader = nir_shader_clone(NULL, shader);
+    lp_build_nir_soa_prepasses(shader);
+    lp_build_nir_soa_func(gallivm, shader,
+                          nir_shader_get_entrypoint(shader),
+                          params, outputs);
+-}
++   ralloc_free(shader);
++}
+--- a/src/gallium/drivers/llvmpipe/lp_context.c
++++ b/src/gallium/drivers/llvmpipe/lp_context.c
+@@ -61,6 +61,12 @@
+    if (llvmpipe->setup)
+       llvmpipe_finish(pipe, __func__);
+ 
++   /* Its jobs read the draw module and the shaders. */
++   if (util_queue_is_initialized(&llvmpipe->compile_queue)) {
++      util_queue_finish(&llvmpipe->compile_queue);
++      util_queue_destroy(&llvmpipe->compile_queue);
++   }
++
+    mtx_lock(&lp_screen->ctx_mutex);
+    if (list_is_linked(&llvmpipe->list))
+       list_del(&llvmpipe->list);
+--- a/src/gallium/drivers/llvmpipe/lp_context.h
++++ b/src/gallium/drivers/llvmpipe/lp_context.h
+@@ -169,7 +169,8 @@
+ 
+    /** Currently bound FS variant; pinned via the screen's FS variant cache. */
+    struct util_shader_variant *fs_variant_pin;
+-   struct util_queue fs_queue;
++   struct util_queue compile_queue;
++   bool compile_ahead; /* draws only start the code they need */
+ 
+    bool permit_linear_rasterizer;
+    bool single_vp;
+--- a/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
++++ b/src/gallium/drivers/llvmpipe/lp_draw_arrays.c
+@@ -38,6 +38,7 @@
+ 
+ #include "lp_context.h"
+ #include "lp_state.h"
++#include "lp_state_fs.h"
+ #include "lp_query.h"
+ 
+ #include "draw/draw_context.h"
+@@ -64,6 +65,17 @@
+    struct draw_context *draw = lp->draw;
+    const void *mapped_indices = NULL;
+    unsigned i;
++
++   if (lp->compile_ahead) {
++      struct util_queue *queue = llvmpipe_compile_queue(lp);
++      const bool new_samples = lp->dirty & (LP_NEW_FS | LP_NEW_FS_CONSTANTS);
++      if (lp->dirty)
++         llvmpipe_update_derived(lp);
++      draw_compile_ahead(draw, queue);
++      if (new_samples && lp->fs)
++         llvmpipe_compile_samples_ahead(lp, queue);
++      return;
++   }
+ 
+    if (!llvmpipe_check_render_cond(lp))
+       return;
+@@ -173,6 +185,35 @@
+ }
+ 
+ 
++/**
++ * Whether draws start building the shader code they need instead of drawing.
++ * Returns false when there are no threads for that.
++ */
++bool
++llvmpipe_set_compile_ahead(struct pipe_context *pipe, bool enable)
++{
++   struct llvmpipe_context *lp = llvmpipe_context(pipe);
++
++   lp->compile_ahead = enable && llvmpipe_compile_queue(lp);
++   return lp->compile_ahead;
++}
++
++
++/**
++ * End all but one of the threads that build shader code when they have
++ * nothing left to do, with the memory they work in.
++ */
++void
++llvmpipe_end_compile_threads(struct pipe_context *pipe)
++{
++   struct util_queue *queue = &llvmpipe_context(pipe)->compile_queue;
++
++   if (util_queue_is_initialized(queue) && queue->num_threads > 1 &&
++       !p_atomic_read(&queue->num_queued))
++      util_queue_adjust_num_threads(queue, 1);
++}
++
++
+ void
+ llvmpipe_init_draw_funcs(struct llvmpipe_context *llvmpipe)
+ {
+--- a/src/gallium/drivers/llvmpipe/lp_limits.h
++++ b/src/gallium/drivers/llvmpipe/lp_limits.h
+@@ -87,4 +87,10 @@
+  * Max point size reported. Cap vertex shader point sizes to this.
+  */
+ #define LP_MAX_POINT_WIDTH 256.0f
++
++/**
++ * Max threads that build shader code for one context.
++ */
++#define LP_COMPILE_THREADS 6
++
+ #endif /* LP_LIMITS_H */
+--- a/src/gallium/drivers/llvmpipe/lp_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup.c
+@@ -1284,6 +1284,7 @@
+       }
+ 
+       assert(setup->setup.variant);
++      util_queue_fence_wait((struct util_queue_fence *)&setup->setup.variant->ready);
+ 
+       /* Will probably need to move this somewhere else, just need
+        * to know about vertex shader point size attribute.
+--- a/src/gallium/drivers/llvmpipe/lp_state.h
++++ b/src/gallium/drivers/llvmpipe/lp_state.h
+@@ -184,6 +184,12 @@
+ void
+ llvmpipe_set_tess_ccw_flip(struct pipe_context *pipe, bool enable);
+ 
++bool
++llvmpipe_set_compile_ahead(struct pipe_context *pipe, bool enable);
++
++void
++llvmpipe_end_compile_threads(struct pipe_context *pipe);
++
+ void
+ llvmpipe_init_task_funcs(struct llvmpipe_context *llvmpipe);
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -3201,8 +3201,7 @@
+  * 2x2 pixels.
+  */
+ static void
+-generate_fragment(struct llvmpipe_context *lp,
+-                  struct lp_fragment_shader *shader,
++generate_fragment(struct lp_fragment_shader *shader,
+                   struct lp_fragment_shader_variant *variant,
+                   struct lp_fragment_shader_variant_jit *jit,
+                   unsigned partial_mask)
+@@ -3872,17 +3871,47 @@
+ }
+ 
+ 
++/**
++ * Threads that build shader variants. NULL when everything is built inline.
++ */
++struct util_queue *
++llvmpipe_compile_queue(struct llvmpipe_context *lp)
++{
++   struct llvmpipe_screen *screen = llvmpipe_screen(lp->pipe.screen);
++
++   if (screen->num_threads <= 1 || gallivm_debug)
++      return NULL;
++   /* A waiting job is no more than its key. Shader code in the making takes
++    * memory only on the threads that work on it. */
++   if (!util_queue_is_initialized(&lp->compile_queue) &&
++       !util_queue_init(&lp->compile_queue, "lp_compile", 64,
++                        MIN2(LP_COMPILE_THREADS, screen->num_threads),
++                        UTIL_QUEUE_INIT_RESIZE_IF_FULL, screen))
++      return NULL;
++   return &lp->compile_queue;
++}
++
++
+ struct fs_job {
+    struct lp_fragment_shader_variant *variant;
+-   struct lp_fragment_shader_variant_jit jit;
+-   struct lp_cached_code cached;
+-   lp_context_ref context;
+-   unsigned char key[BLAKE3_KEY_LEN];
+-   bool needs_caching;
+    bool linear_pipeline;
++   bool linear_fastpath;
+ };
+ 
+-static void compile_fs(void *data, void *global, int thread_index);
++static void
++build_fs(const struct fs_job *job, struct llvmpipe_screen *screen,
++         lp_context_ref *context);
++
++static void
++build_fs_queued(void *data, void *global, int thread_index)
++{
++   lp_context_ref context = { 0 };
++
++   lp_context_create(&context);
++   build_fs(data, global, &context);
++   lp_context_destroy(&context);
++   FREE(data);
++}
+ 
+ /**
+  * Generate a new fragment shader variant from the shader code and
+@@ -3905,42 +3934,6 @@
+ 
+    memcpy(&variant->key, key, shader->variant_key_size);
+ 
+-   struct llvmpipe_screen *screen = llvmpipe_screen(lp->pipe.screen);
+-   struct lp_cached_code cached = { 0 };
+-   unsigned char ir_blake3_cache_key[BLAKE3_KEY_LEN];
+-   bool needs_caching = false;
+-   if (shader->base.ir.nir) {
+-      lp_fs_get_ir_cache_key(variant, ir_blake3_cache_key);
+-
+-      lp_disk_cache_find_shader(screen, &cached, ir_blake3_cache_key);
+-      if (!cached.data_size)
+-         needs_caching = true;
+-   }
+-
+-   struct lp_fragment_shader_variant_jit jit = { 0 };
+-
+-   char module_name[64];
+-   snprintf(module_name, sizeof(module_name), "fs%u_variant%u",
+-            shader->no, shader->variants_created);
+-   /* Each pending module owns its LLVM context. Load cache hits inline
+-    * on the existing context, and bound both workers and pending IR. */
+-   lp_context_ref async_context = { 0 };
+-   if (needs_caching && screen->num_threads > 1 && !gallivm_debug &&
+-       (util_queue_is_initialized(&lp->fs_queue) ||
+-        util_queue_init(&lp->fs_queue, "lp_fs", 4, MIN2(3, screen->num_threads - 1),
+-                        0, screen)))
+-      lp_context_create(&async_context);
+-
+-   lp_context_ref *context = async_context.ref ? &async_context : &lp->context;
+-   variant->gallivm = gallivm_create(module_name, context, &cached);
+-   if (!variant->gallivm) {
+-      if (async_context.ref)
+-         lp_context_destroy(&async_context);
+-      lp_fs_reference(lp, &variant->shader, NULL);
+-      FREE(variant);
+-      return NULL;
+-   }
+-
+    variant->no = shader->variants_created++;
+ 
+    /*
+@@ -4034,28 +4027,71 @@
+ 
+    llvmpipe_fs_variant_fastpath(variant);
+ 
++   const struct fs_job job = {
++      .variant = variant,
++      .linear_pipeline = linear_pipeline,
++      .linear_fastpath = fullcolormask &&
++                         !key->alpha.enabled &&
++                         !key->blend.alpha_to_coverage,
++   };
++   util_queue_fence_init(&variant->ready);
++
++   /* The setup thread needs only the key and flags. The rasterizer is the
++    * first user of the code and waits for it in lp_scene_begin_rasterization. */
++   struct util_queue *queue = llvmpipe_compile_queue(lp);
++   struct fs_job *queued = queue ? mem_dup(&job, sizeof(job)) : NULL;
++   if (queued)
++      util_queue_add_job(queue, queued, &variant->ready, build_fs_queued, NULL, 0);
++   else
++      build_fs(&job, llvmpipe_screen(lp->pipe.screen), &lp->context);
++   return variant;
++}
++
++
++static void
++build_fs(const struct fs_job *job, struct llvmpipe_screen *screen,
++         lp_context_ref *context)
++{
++   struct lp_fragment_shader_variant *variant = job->variant;
++   struct lp_fragment_shader *shader = variant->shader;
++   struct lp_fragment_shader_variant_jit jit = { 0 };
++   struct lp_cached_code cached = { 0 };
++   unsigned char ir_blake3_cache_key[BLAKE3_KEY_LEN];
++   bool needs_caching = false;
++
++   if (shader->base.ir.nir) {
++      lp_fs_get_ir_cache_key(variant, ir_blake3_cache_key);
++
++      lp_disk_cache_find_shader(screen, &cached, ir_blake3_cache_key);
++      if (!cached.data_size)
++         needs_caching = true;
++   }
++
++   char module_name[64];
++   snprintf(module_name, sizeof(module_name), "fs%u_variant%u",
++            shader->no, variant->no);
++   variant->gallivm = gallivm_create(module_name, context, &cached);
++
+    lp_jit_init_types(variant->gallivm, &jit);
+ 
+    if (variant->jit_function[RAST_EDGE_TEST] == NULL)
+-      generate_fragment(lp, shader, variant, &jit, RAST_EDGE_TEST);
++      generate_fragment(shader, variant, &jit, RAST_EDGE_TEST);
+ 
+    if (variant->jit_function[RAST_WHOLE] == NULL) {
+       if (variant->opaque) {
+          /* Specialized shader, which doesn't need to read the color buffer. */
+-         generate_fragment(lp, shader, variant, &jit, RAST_WHOLE);
+-      }
+-   }
+-
+-   if (linear_pipeline) {
++         generate_fragment(shader, variant, &jit, RAST_WHOLE);
++      }
++   }
++
++   if (job->linear_pipeline) {
+       /* Currently keeping both the old fastpaths and new linear path
+        * active.  The older code is still somewhat faster for the cases
+        * it covers.
+        *
+        * XXX: consider restricting this to aero-mode only.
+        */
+-      if (fullcolormask &&
+-          !key->alpha.enabled &&
+-          !key->blend.alpha_to_coverage) {
++      if (job->linear_fastpath) {
+          llvmpipe_fs_variant_linear_fastpath(variant);
+       }
+ 
+@@ -4066,7 +4102,7 @@
+          if (shader->kind == LP_FS_KIND_BLIT_RGBA ||
+              shader->kind == LP_FS_KIND_BLIT_RGB1 ||
+              shader->kind == LP_FS_KIND_LLVM_LINEAR) {
+-            llvmpipe_fs_variant_linear_llvm(lp, shader, variant, &jit);
++            llvmpipe_fs_variant_linear_llvm(shader, variant, &jit);
+          }
+       }
+    } else {
+@@ -4075,39 +4111,6 @@
+          debug_printf("    ----> no linear path for this variant\n");
+       }
+    }
+-
+-   struct fs_job job = {
+-      .variant = variant,
+-      .jit = jit,
+-      .cached = cached,
+-      .context = async_context,
+-      .needs_caching = needs_caching,
+-      .linear_pipeline = linear_pipeline,
+-   };
+-   if (needs_caching)
+-      memcpy(job.key, ir_blake3_cache_key, sizeof(job.key));
+-   util_queue_fence_init(&variant->ready);
+-   if (async_context.ref) {
+-      struct fs_job *copy = mem_dup(&job, sizeof(job));
+-      if (copy) {
+-         util_queue_add_job(&lp->fs_queue, copy, &variant->ready, compile_fs, NULL, 0);
+-         return variant;
+-      }
+-   }
+-   compile_fs(&job, screen, -1);
+-   return variant;
+-}
+-
+-
+-static void
+-compile_fs(void *data, void *global, int thread_index)
+-{
+-   struct fs_job *job = data;
+-   struct llvmpipe_screen *screen = global;
+-   struct lp_fragment_shader_variant *variant = job->variant;
+-   struct lp_fragment_shader_variant_jit jit = job->jit;
+-   /* gallivm_create stored a pointer into the caller's stack. */
+-   variant->gallivm->cache = &job->cached;
+ 
+    /*
+     * Compile everything
+@@ -4155,8 +4158,8 @@
+       lp_linear_check_variant(variant, &jit);
+    }
+ 
+-   if (job->needs_caching) {
+-      lp_disk_cache_insert_shader(screen, &job->cached, job->key);
++   if (needs_caching) {
++      lp_disk_cache_insert_shader(screen, &cached, ir_blake3_cache_key);
+    }
+ 
+    FREE(jit.function_name[RAST_EDGE_TEST]);
+@@ -4164,11 +4167,6 @@
+    FREE(jit.linear_function_name);
+ 
+    gallivm_free_ir(variant->gallivm);
+-
+-   if (job->context.ref)
+-      lp_context_destroy(&job->context);
+-   if (thread_index >= 0)
+-      FREE(job);
+ }
+ 
+ 
+@@ -4270,6 +4268,9 @@
+    }
+ 
+    llvmpipe_fs_analyse_nir(shader);
++
++   shader->sample_uses = UTIL_DYNARRAY_INIT;
++   llvmpipe_find_sample_uses(nir, &shader->sample_uses);
+ 
+    return shader;
+ }
+@@ -4356,6 +4357,7 @@
+    draw_delete_fragment_shader(llvmpipe ? llvmpipe->draw : NULL,
+                                shader->draw_data);
+ 
++   util_dynarray_fini(&shader->sample_uses);
+    ralloc_free(shader->base.ir.nir);
+    assert(shader->variants.count == 0);
+    FREE(shader);
+@@ -4895,11 +4897,6 @@
+ void
+ llvmpipe_destroy_fs_funcs(struct llvmpipe_context *llvmpipe)
+ {
+-   if (util_queue_is_initialized(&llvmpipe->fs_queue)) {
+-      util_queue_finish(&llvmpipe->fs_queue);
+-      util_queue_destroy(&llvmpipe->fs_queue);
+-   }
+-
+    struct llvmpipe_screen *screen = llvmpipe_screen(llvmpipe->pipe.screen);
+    util_shader_variant_reference(&screen->fs_variant_opts,
+                                  &llvmpipe->fs_variant_pin, NULL);
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.h
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.h
+@@ -33,6 +33,7 @@
+ #include "util/list.h"
+ #include "util/compiler.h"
+ #include "util/u_shader_variant_cache.h"
++#include "util/u_dynarray.h"
+ #include "util/u_queue.h"
+ #include "pipe/p_state.h"
+ #include "gallivm/lp_bld_sample.h" /* for struct lp_sampler_static_state */
+@@ -187,6 +188,8 @@
+ 
+    struct draw_fragment_shader *draw_data;
+ 
++   struct util_dynarray sample_uses;   /* struct lp_sample_use */
++
+    /* For debugging/profiling purposes */
+    unsigned variant_key_size;
+    unsigned no;
+@@ -207,8 +210,7 @@
+ llvmpipe_fs_variant_linear_fastpath(struct lp_fragment_shader_variant *variant);
+ 
+ void
+-llvmpipe_fs_variant_linear_llvm(struct llvmpipe_context *lp,
+-                                struct lp_fragment_shader *shader,
++llvmpipe_fs_variant_linear_llvm(struct lp_fragment_shader *shader,
+                                 struct lp_fragment_shader_variant *variant,
+                                 struct lp_fragment_shader_variant_jit *jit);
+ 
+@@ -221,6 +223,9 @@
+ void
+ lp_linear_check_variant(struct lp_fragment_shader_variant *variant,
+                         const struct lp_fragment_shader_variant_jit *jit);
++
++struct util_queue *
++llvmpipe_compile_queue(struct llvmpipe_context *lp);
+ 
+ void
+ llvmpipe_destroy_fs(struct llvmpipe_context *llvmpipe,
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c
+@@ -236,8 +236,7 @@
+  * See lp_state_fs_analysis for the "linear" conditions.
+  */
+ void
+-llvmpipe_fs_variant_linear_llvm(struct llvmpipe_context *lp,
+-                                struct lp_fragment_shader *shader,
++llvmpipe_fs_variant_linear_llvm(struct lp_fragment_shader *shader,
+                                 struct lp_fragment_shader_variant *variant,
+                                 struct lp_fragment_shader_variant_jit *jit)
+ {
+--- a/src/gallium/drivers/llvmpipe/lp_state_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_setup.c
+@@ -632,39 +632,24 @@
+  * Generate the runtime callable function for the coefficient calculation.
+  *
+  */
+-static struct lp_setup_variant *
+-generate_setup_variant(const struct lp_setup_variant_key *key,
+-                       struct llvmpipe_context *lp)
+-{
++static void
++build_setup_variant(struct lp_setup_variant *variant,
++                    struct llvmpipe_screen *screen, lp_context_ref *context)
++{
++   const struct lp_setup_variant_key *key = &variant->key;
+    int64_t t0 = 0, t1;
+-
+-   if (0)
+-      goto fail;
+-
+-   struct lp_setup_variant *variant = CALLOC_STRUCT(lp_setup_variant);
+-   if (!variant)
+-      goto fail;
+-
+-   variant->no = p_atomic_fetch_add(&setup_no, 1);
+-
+-   struct llvmpipe_screen *screen = llvmpipe_screen(lp->pipe.screen);
+    struct lp_cached_code cached = { 0 };
+    /* Cached objects must export the same name regardless of draw order. */
+    const char *func_name = "setup_variant";
+    struct gallivm_state *gallivm;
+-   variant->gallivm = gallivm = gallivm_create(func_name, &lp->context,
++   variant->gallivm = gallivm = gallivm_create(func_name, context,
+                                               screen->disk_shader_cache ? &cached : NULL);
+-   if (!variant->gallivm) {
+-      goto fail;
+-   }
+ 
+    LLVMBuilderRef builder = gallivm->builder;
+ 
+    if (LP_DEBUG & DEBUG_COUNTERS) {
+       t0 = os_time_get();
+    }
+-
+-   memcpy(&variant->key, key, key->size);
+ 
+    /* Currently always deal with full 4-wide vertex attributes from
+     * the vertices.
+@@ -688,8 +673,6 @@
+                        arg_types, ARRAY_SIZE(arg_types), 0);
+ 
+    LLVMValueRef function = LLVMAddFunction(gallivm->module, func_name, func_type);
+-   if (!function)
+-      goto fail;
+ 
+    LLVMSetFunctionCallConv(function, LLVMCCallConv);
+ 
+@@ -750,8 +733,6 @@
+ 
+    variant->jit_function = (lp_jit_setup_triangle)
+       gallivm_jit_function(gallivm, function, func_name);
+-   if (!variant->jit_function)
+-      goto fail;
+ 
+    if (needs_caching)
+       lp_disk_cache_insert_shader(screen, &cached, cache_key);
+@@ -766,21 +747,38 @@
+       LP_COUNT_ADD(llvm_compile_time, t1 - t0);
+       LP_COUNT_ADD(nr_llvm_compiles, 1);
+    }
+-
++}
++
++
++static void
++build_setup_variant_ahead(void *data, void *global, int thread_index)
++{
++   lp_context_ref context = { 0 };
++
++   lp_context_create(&context);
++   build_setup_variant(data, global, &context);
++   lp_context_destroy(&context);
++}
++
++
++static struct lp_setup_variant *
++generate_setup_variant(const struct lp_setup_variant_key *key,
++                       struct llvmpipe_context *lp)
++{
++   struct lp_setup_variant *variant = CALLOC_STRUCT(lp_setup_variant);
++   if (!variant)
++      return NULL;
++
++   variant->no = p_atomic_fetch_add(&setup_no, 1);
++   memcpy(&variant->key, key, key->size);
++   util_queue_fence_init(&variant->ready);
++
++   if (lp->compile_ahead)
++      util_queue_add_job(llvmpipe_compile_queue(lp), variant, &variant->ready,
++                         build_setup_variant_ahead, NULL, 0);
++   else
++      build_setup_variant(variant, llvmpipe_screen(lp->pipe.screen), &lp->context);
+    return variant;
+-
+-fail:
+-   if (variant) {
+-      if (variant->gallivm) {
+-         /* Runs under the compile lock (setup_compile_cb); the plain
+-          * gallivm_destroy would re-take that lock and deadlock.
+-          */
+-         gallivm_destroy_locked(variant->gallivm);
+-      }
+-      FREE(variant);
+-   }
+-
+-   return NULL;
+ }
+ 
+ 
+@@ -856,8 +854,9 @@
+       debug_printf("llvmpipe: del setup_variant #%u\n", variant->no);
+    }
+ 
+-   if (variant->gallivm)
+-      gallivm_destroy(variant->gallivm);
++   util_queue_fence_wait(&variant->ready);
++   util_queue_fence_destroy(&variant->ready);
++   gallivm_destroy(variant->gallivm);
+    FREE(variant);
+ }
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_state_setup.h
++++ b/src/gallium/drivers/llvmpipe/lp_state_setup.h
+@@ -58,6 +58,8 @@
+     */
+    lp_jit_setup_triangle jit_function;
+ 
++   struct util_queue_fence ready;   /* jit_function is there */
++
+    unsigned no;
+ };
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include "lp_context.h"
++#include "lp_state_fs.h"
+ #include "lp_texture_handle.h"
+ #include "lp_screen.h"
+ 
+@@ -31,12 +32,15 @@
+ 
+ #include "nir.h"
+ #include "nir_builder.h"
++#include "nir_constant_expressions.h"
+ 
+ #include "pipe/p_context.h"
+ #include "pipe/p_screen.h"
+ #include "util/mesa-blake3.h"
+ #include "util/os_mman.h"
+ #include "util/ralloc.h"
++#include "util/set.h"
++#include "util/u_queue.h"
+ 
+ static const char *image_function_base_hash = "8ca89d7a4ab5830be6a1ba1140844081235b01164a8fce8316ca6a2f81f1a899";
+ static const char *sample_function_base_hash = "0789b032c4a1ddba086e07496fe2a992b1ee08f78c0884a2923564b1ed52b9cc";
+@@ -212,6 +216,20 @@
+ 
+ DERIVE_HASH_TABLE(sampler_code_key)
+ 
++/* Views with different layouts use the same code. Keep one module per
++ * disk key for the life of this matrix, even with the disk cache off.
++ */
++struct lp_sampler_code {
++   struct sampler_code_key key;
++   struct util_queue_fence ready;   /* function is there */
++   void *function;
++   struct gallivm_state *gallivm;
++
++   struct lp_static_texture_state texture;
++   struct lp_static_sampler_state sampler;
++   uint32_t sample_key;
++};
++
+ static struct hash_table *
+ acquire_latest_function_cache(struct lp_function_cache *cache)
+ {
+@@ -338,6 +356,7 @@
+ 
+    matrix->screen = screen;
+    matrix->compiled_samplers = sampler_code_key_table_create(NULL);
++   matrix->known_textures = _mesa_pointer_set_create(NULL);
+ 
+    matrix->compile_sample_function = get_sample_function;
+    matrix->compile_fetch_function = get_fetch_function;
+@@ -372,7 +391,14 @@
+       _mesa_hash_table_destroy(cache, NULL);
+    }
+ 
++   hash_table_foreach (matrix->compiled_samplers, entry) {
++      struct lp_sampler_code *code = entry->data;
++      util_queue_fence_destroy(&code->ready);
++      if (code->gallivm)
++         gallivm_destroy(code->gallivm);
++   }
+    _mesa_hash_table_destroy(matrix->compiled_samplers, NULL);
++   _mesa_set_destroy(matrix->known_textures, NULL);
+    free(matrix->samplers);
+ 
+    for (uint32_t texture_index = 0; texture_index < matrix->texture_count; texture_index++) {
+@@ -588,35 +614,70 @@
+    return compile_function(matrix, gallivm, function, "image", needs_caching, cache_key);
+ }
+ 
+-static void *
+-compile_sampler(struct lp_sampler_matrix *matrix, struct gallivm_state *gallivm, LLVMValueRef function,
+-                const char *func_name, bool needs_caching, uint8_t cache_key[BLAKE3_KEY_LEN])
+-{
+-   /* Views with different layouts use the same code. Keep one module per
+-    * disk key for the life of this matrix, even with the disk cache off.
+-    */
++static struct lp_sampler_code *
++add_sampler_code_locked(struct lp_sampler_matrix *matrix, const uint8_t cache_key[BLAKE3_KEY_LEN])
++{
+    simple_mtx_assert_locked(&matrix->lock);
+-   void *ptr = compile_function(matrix, gallivm, function, func_name, needs_caching, cache_key);
+-   _mesa_hash_table_insert(matrix->compiled_samplers,
+-                           ralloc_memdup(matrix->compiled_samplers, cache_key, BLAKE3_KEY_LEN), ptr);
+-   return ptr;
+-}
+-
+-static void *
+-compile_sample_function(struct lp_sampler_matrix *matrix, struct lp_texture_handle_state *texture,
+-                        struct lp_static_sampler_state *sampler, uint32_t sample_key)
+-{
++
++   struct lp_sampler_code *code = rzalloc(matrix->compiled_samplers, struct lp_sampler_code);
++   memcpy(&code->key, cache_key, sizeof(code->key));
++   util_queue_fence_init(&code->ready);
++   _mesa_hash_table_insert(matrix->compiled_samplers, &code->key, code);
++   return code;
++}
++
++/* Find the code for a combination. *build is set for the first caller of each: it has to call
++ * build_sample_code, which needs no lock, and the others wait for it. */
++static struct lp_sampler_code *
++get_sample_code_locked(struct lp_sampler_matrix *matrix, const struct lp_static_texture_state *texture,
++                       const struct lp_static_sampler_state *sampler, uint32_t sample_key, bool *build)
++{
++   *build = false;
++
++   if (util_format_get_num_planes(texture->format) > 1)
++      return NULL;
++
++   uint8_t cache_key[BLAKE3_KEY_LEN];
++   blake3_hasher hash_ctx;
++   _mesa_blake3_init(&hash_ctx);
++   _mesa_blake3_update(&hash_ctx, sample_function_base_hash, strlen(sample_function_base_hash));
++   _mesa_blake3_update(&hash_ctx, texture, sizeof(*texture));
++   _mesa_blake3_update(&hash_ctx, sampler, sizeof(*sampler));
++   _mesa_blake3_update(&hash_ctx, &sample_key, sizeof(sample_key));
++   _mesa_blake3_final(&hash_ctx, cache_key);
++
++   struct hash_entry *entry = _mesa_hash_table_search(matrix->compiled_samplers, cache_key);
++   if (entry)
++      return entry->data;
++
++   struct lp_sampler_code *code = add_sampler_code_locked(matrix, cache_key);
++   code->texture = *texture;
++   code->sampler = *sampler;
++   code->sample_key = sample_key;
++   util_queue_fence_reset(&code->ready);
++   *build = true;
++   return code;
++}
++
++static void
++build_sample_code(void *data, void *global, int thread_index)
++{
++   struct lp_sampler_code *code = data;
++   struct llvmpipe_screen *screen = global;
++   const struct lp_static_texture_state *texture = &code->texture;
++   const struct lp_static_sampler_state *sampler = &code->sampler;
++   const uint32_t sample_key = code->sample_key;
+    enum lp_sampler_lod_control lod_control = (sample_key & LP_SAMPLER_LOD_CONTROL_MASK) >> LP_SAMPLER_LOD_CONTROL_SHIFT;
+ 
+    bool supported = true;
+-   if (texture->static_state.format != PIPE_FORMAT_NONE) {
++   if (texture->format != PIPE_FORMAT_NONE) {
+       enum lp_sampler_op_type op_type = (sample_key & LP_SAMPLER_OP_TYPE_MASK) >> LP_SAMPLER_OP_TYPE_SHIFT;
+       if (op_type != LP_SAMPLER_OP_LODQ)
+          if ((sampler->compare_mode == PIPE_TEX_COMPARE_NONE) == !!(sample_key & LP_SAMPLER_SHADOW))
+             supported = false;
+ 
+       /* Skip integer formats which would cause a type mismatch in the compare function. */
+-      const struct util_format_description *desc = util_format_description(texture->static_state.format);
++      const struct util_format_description *desc = util_format_description(texture->format);
+       struct lp_type texel_type = {
+          .floating = true,
+          .width = 32,
+@@ -626,58 +687,44 @@
+       if ((sample_key & LP_SAMPLER_SHADOW) && !texel_type.floating)
+          supported = false;
+ 
+-      if (texture_dims(texture->static_state.target) != 2 && op_type == LP_SAMPLER_OP_GATHER)
++      if (texture_dims(texture->target) != 2 && op_type == LP_SAMPLER_OP_GATHER)
+          supported = false;
+ 
+       if (op_type != LP_SAMPLER_OP_FETCH) {
+          if (!sampler->normalized_coords) {
+-            if (texture->static_state.target != PIPE_TEXTURE_1D && texture->static_state.target != PIPE_TEXTURE_2D &&
+-                texture->static_state.target != PIPE_TEXTURE_1D_ARRAY && texture->static_state.target != PIPE_TEXTURE_2D_ARRAY)
++            if (texture->target != PIPE_TEXTURE_1D && texture->target != PIPE_TEXTURE_2D &&
++                texture->target != PIPE_TEXTURE_1D_ARRAY && texture->target != PIPE_TEXTURE_2D_ARRAY)
+                supported = false;
+ 
+-            if (!texture->static_state.level_zero_only)
++            if (!texture->level_zero_only)
+                supported = false;
+          }
+       }
+ 
+-      if (util_format_is_pure_integer(texture->static_state.format) &&
++      if (util_format_is_pure_integer(texture->format) &&
+           (sampler->min_img_filter == PIPE_TEX_FILTER_LINEAR ||
+            sampler->min_mip_filter == PIPE_TEX_MIPFILTER_LINEAR ||
+            sampler->mag_img_filter == PIPE_TEX_FILTER_LINEAR))
+          supported = false;
+ 
+       if (sampler->aniso) {
+-         if (util_format_is_pure_integer(texture->static_state.format))
++         if (util_format_is_pure_integer(texture->format))
+             supported = false;
+       }
+ 
+-      if (util_format_get_num_planes(texture->static_state.format) > 1)
+-         return NULL;
+-
+       uint32_t bind = op_type == LP_SAMPLER_OP_FETCH ? PIPE_BIND_CONSTANT_BUFFER : PIPE_BIND_SAMPLER_VIEW;
+-      struct pipe_screen *pscreen = &matrix->screen->base;
+-      if (!pscreen->is_format_supported(pscreen, texture->static_state.format, texture->static_state.target, 0, 0, bind))
++      struct pipe_screen *pscreen = &screen->base;
++      if (!pscreen->is_format_supported(pscreen, texture->format, texture->target, 0, 0, bind))
+          supported = false;
+    }
+ 
+-   uint8_t cache_key[BLAKE3_KEY_LEN];
+-   blake3_hasher hash_ctx;
+-   _mesa_blake3_init(&hash_ctx);
+-   _mesa_blake3_update(&hash_ctx, sample_function_base_hash, strlen(sample_function_base_hash));
+-   _mesa_blake3_update(&hash_ctx, &texture->static_state, sizeof(texture->static_state));
+-   _mesa_blake3_update(&hash_ctx, sampler, sizeof(*sampler));
+-   _mesa_blake3_update(&hash_ctx, &sample_key, sizeof(sample_key));
+-   _mesa_blake3_final(&hash_ctx, cache_key);
+-
+-   struct hash_entry *entry = _mesa_hash_table_search(matrix->compiled_samplers, cache_key);
+-   if (entry)
+-      return entry->data;
+-
+    struct lp_cached_code cached = { 0 };
+-   lp_disk_cache_find_shader(matrix->screen, &cached, cache_key);
++   lp_disk_cache_find_shader(screen, &cached, code->key.bytes);
+    bool needs_caching = !cached.data_size;
+ 
+-   struct gallivm_state *gallivm = gallivm_create("sample_function", get_llvm_context(matrix), &cached);
++   lp_context_ref context = { 0 };
++   lp_context_create(&context);
++   struct gallivm_state *gallivm = gallivm_create("sample_function", &context, &cached);
+ 
+    LLVMTypeRef function_type = lp_build_sample_function_type(gallivm, sample_key);
+    LLVMValueRef function = LLVMAddFunction(gallivm->module, "sample", function_type);
+@@ -686,11 +733,11 @@
+ 
+    if (!needs_caching) {
+       gallivm_stub_func(gallivm, function);
+-      return compile_sampler(matrix, gallivm, function, "sample", false, cache_key);
++      goto compile;
+    }
+ 
+    struct lp_sampler_static_state state = {
+-      .texture_state = texture->static_state,
++      .texture_state = *texture,
+       .sampler_state = *sampler,
+    };
+    struct lp_build_sampler_soa *sampler_soa = lp_llvm_sampler_soa_create(&state, 1);
+@@ -755,11 +802,11 @@
+ 
+    LLVMValueRef texel_out[5] = { 0 };
+    if (supported) {
+-      lp_build_sample_soa_code(gallivm, &texture->static_state, sampler, lp_build_sampler_soa_dynamic_state(sampler_soa),
++      lp_build_sample_soa_code(gallivm, texture, sampler, lp_build_sampler_soa_dynamic_state(sampler_soa),
+                                type, sample_key, 0, 0, cs.jit_resources_type, NULL, cs.jit_cs_thread_data_type,
+                                NULL, coords, offsets, deriv_ptr, lod, min_lod, ms_index, texel_out);
+    } else {
+-      lp_build_sample_nop(gallivm, lp_build_texel_type(type, util_format_description(texture->static_state.format)), coords, texel_out);
++      lp_build_sample_nop(gallivm, lp_build_texel_type(type, util_format_description(texture->format)), coords, texel_out);
+    }
+ 
+    if (!texel_out[4]) {
+@@ -775,7 +822,41 @@
+ 
+    free(sampler_soa);
+ 
+-   return compile_sampler(matrix, gallivm, function, "sample", needs_caching, cache_key);
++compile:
++   gallivm_verify_function(gallivm, function);
++   gallivm_compile_module(gallivm);
++   code->function = func_to_pointer(gallivm_jit_function(gallivm, function, "sample"));
++
++   if (needs_caching)
++      lp_disk_cache_insert_shader(screen, &cached, code->key.bytes);
++
++   gallivm_free_ir(gallivm);
++   code->gallivm = gallivm;
++   lp_context_destroy(&context);
++   util_queue_fence_signal(&code->ready);
++}
++
++static void *
++finish_sample_code(struct lp_sampler_matrix *matrix, struct lp_sampler_code *code, bool build)
++{
++   if (!code)
++      return NULL;
++
++   if (build)
++      build_sample_code(code, matrix->screen, -1);
++   else
++      util_queue_fence_wait(&code->ready);
++   return code->function;
++}
++
++static void *
++compile_sample_function(struct lp_sampler_matrix *matrix, struct lp_texture_handle_state *texture,
++                        struct lp_static_sampler_state *sampler, uint32_t sample_key)
++{
++   bool build;
++   struct lp_sampler_code *code =
++      get_sample_code_locked(matrix, &texture->static_state, sampler, sample_key, &build);
++   return finish_sample_code(matrix, code, build);
+ }
+ 
+ static void *
+@@ -791,7 +872,7 @@
+ 
+    struct hash_entry *entry = _mesa_hash_table_search(matrix->compiled_samplers, cache_key);
+    if (entry)
+-      return entry->data;
++      return ((struct lp_sampler_code *)entry->data)->function;
+ 
+    struct lp_cached_code cached = { 0 };
+    lp_disk_cache_find_shader(matrix->screen, &cached, cache_key);
+@@ -865,7 +946,45 @@
+ 
+    free(sampler_soa);
+ 
+-   return compile_sampler(matrix, gallivm, function, "size", needs_caching, cache_key);
++   void *ptr = compile_function(matrix, gallivm, function, "size", needs_caching, cache_key);
++   add_sampler_code_locked(matrix, cache_key)->function = ptr;
++   return ptr;
++}
++
++static void *
++load_sample_function(struct lp_sampler_matrix *matrix, struct lp_function_cache *cache,
++                     const struct sample_function_cache_key *key,
++                     const struct lp_static_sampler_state *sampler)
++{
++   struct hash_entry *entry = _mesa_hash_table_search(acquire_latest_function_cache(cache), key);
++   if (entry && entry->data)
++      return entry->data;
++
++   simple_mtx_lock(&matrix->lock);
++   struct lp_static_sampler_state local_sampler = sampler ? *sampler : matrix->samplers[key->sampler_index];
++   bool build;
++   struct lp_sampler_code *code =
++      get_sample_code_locked(matrix, &key->texture_functions->state.static_state,
++                             &local_sampler, key->sample_key, &build);
++   simple_mtx_unlock(&matrix->lock);
++
++   /* Shaders that need another function don't have to wait for this one. */
++   void *result = finish_sample_code(matrix, code, build);
++
++   simple_mtx_lock(&matrix->lock);
++   struct hash_table *current_cache = acquire_latest_function_cache(cache);
++   if (!_mesa_hash_table_search(current_cache, key)) {
++      struct sample_function_cache_key *allocated_key = malloc(sizeof(struct sample_function_cache_key));
++      *allocated_key = *key;
++      /* RCU style update: swap in an updated copy of the cache.
++      /  Old caches are kept as trash to be safely deleted later. */
++      struct hash_table *new_cache = _mesa_hash_table_clone(current_cache, NULL);
++      _mesa_hash_table_insert(new_cache, allocated_key, result);
++      replace_function_cache_locked(matrix, cache, new_cache);
++   }
++   simple_mtx_unlock(&matrix->lock);
++
++   return result;
+ }
+ 
+ static uint64_t
+@@ -873,85 +992,28 @@
+ {
+    struct lp_sampler_matrix *matrix = (void *)(uintptr_t)_matrix;
+    struct lp_sampler_descriptor *sampler_desc = (void *)(uintptr_t)_sampler_desc;
+-   uint32_t sampler_index = sampler_desc->sampler_index;
+-
+-   struct lp_texture_functions *texture_functions = (void *)(uintptr_t)_texture_functions;
+    struct sample_function_cache_key key = {
+-      .texture_functions = texture_functions,
+-      .sampler_index = sampler_index,
++      .texture_functions = (void *)(uintptr_t)_texture_functions,
++      .sampler_index = sampler_desc->sampler_index,
+       .sample_key = sample_key,
+    };
+ 
+-   struct lp_function_cache *cache = &matrix->caches[LP_FUNCTION_CACHE_SAMPLE];
+-
+-   void *result;
+-   {
+-      struct hash_entry *entry = _mesa_hash_table_search(acquire_latest_function_cache(cache), &key);
+-      result = entry ? entry->data : NULL;
+-   }
+-
+-   if (!result) {
+-      simple_mtx_lock(&matrix->lock);
+-      /* Check once more in case the cache got modified between the first check and acquiring the lock. */
+-      struct hash_table *current_cache = acquire_latest_function_cache(cache);
+-      struct hash_entry *entry = _mesa_hash_table_search(current_cache, &key);
+-      result = entry ? entry->data : NULL;
+-      if (!result) {
+-         result = compile_sample_function(matrix, &texture_functions->state, matrix->samplers + sampler_index, sample_key);
+-         struct sample_function_cache_key *allocated_key = malloc(sizeof(struct sample_function_cache_key));
+-         *allocated_key = key;
+-         /* RCU style update: swap in an updated copy of the cache.
+-         /  Old caches are kept as trash to be safely deleted later. */
+-         struct hash_table *new_cache = _mesa_hash_table_clone(current_cache, NULL);
+-         _mesa_hash_table_insert(new_cache, allocated_key, result);
+-         replace_function_cache_locked(matrix, cache, new_cache);
+-      }
+-      simple_mtx_unlock(&matrix->lock);
+-   }
+-
+-   return (uint64_t)(uintptr_t)result;
++   return (uint64_t)(uintptr_t)load_sample_function(matrix, &matrix->caches[LP_FUNCTION_CACHE_SAMPLE],
++                                                    &key, NULL);
+ }
+ 
+ static uint64_t
+ get_fetch_function(uint64_t _matrix, uint64_t _texture_functions, uint32_t sample_key)
+ {
+    struct lp_sampler_matrix *matrix = (void *)(uintptr_t)_matrix;
+-
+-   struct lp_texture_functions *texture_functions = (void *)(uintptr_t)_texture_functions;
++   struct lp_static_sampler_state dummy_sampler = { 0 };
+    struct sample_function_cache_key key = {
+-      .texture_functions = texture_functions,
++      .texture_functions = (void *)(uintptr_t)_texture_functions,
+       .sample_key = sample_key,
+    };
+ 
+-   struct lp_function_cache *cache = &matrix->caches[LP_FUNCTION_CACHE_FETCH];
+-
+-   void *result;
+-   {
+-      struct hash_entry *entry = _mesa_hash_table_search(acquire_latest_function_cache(cache), &key);
+-      result = entry ? entry->data : NULL;
+-   }
+-
+-   if (!result) {
+-      simple_mtx_lock(&matrix->lock);
+-      /* Check once more in case the cache got modified between the first check and acquiring the lock. */
+-      struct hash_table *current_cache = acquire_latest_function_cache(cache);
+-      struct hash_entry *entry = _mesa_hash_table_search(current_cache, &key);
+-      result = entry ? entry->data : NULL;
+-      if (!result) {
+-         struct lp_static_sampler_state dummy_sampler = { 0 };
+-         result = compile_sample_function(matrix, &texture_functions->state, &dummy_sampler, sample_key);
+-         struct sample_function_cache_key *allocated_key = malloc(sizeof(struct sample_function_cache_key));
+-         *allocated_key = key;
+-         /* RCU style update: swap in an updated copy of the cache.
+-         /  Old caches are kept as trash to be safely deleted later. */
+-         struct hash_table *new_cache = _mesa_hash_table_clone(current_cache, NULL);
+-         _mesa_hash_table_insert(new_cache, allocated_key, result);
+-         replace_function_cache_locked(matrix, cache, new_cache);
+-      }
+-      simple_mtx_unlock(&matrix->lock);
+-   }
+-
+-   return (uint64_t)(uintptr_t)result;
++   return (uint64_t)(uintptr_t)load_sample_function(matrix, &matrix->caches[LP_FUNCTION_CACHE_FETCH],
++                                                    &key, &dummy_sampler);
+ }
+ 
+ static uint64_t
+@@ -1421,6 +1483,7 @@
+ 
+       entry = calloc(1, sizeof(struct lp_texture_functions));
+       matrix->textures[dst_index] = entry;
++      _mesa_set_add(matrix->known_textures, entry);
+ 
+       entry->state = *state;
+       entry->image_functions = calloc(LP_TOTAL_IMAGE_OP_COUNT, sizeof(void **));
+@@ -1607,6 +1670,173 @@
+                                    &llvmpipe_screen(ctx->screen)->sampler_matrix);
+ }
+ 
++void
++llvmpipe_find_sample_uses(nir_shader *nir, struct util_dynarray *uses)
++{
++   nir_foreach_function_impl (impl, nir) {
++      nir_foreach_block (block, impl) {
++         nir_foreach_instr (instr, block) {
++            if (instr->type != nir_instr_type_tex)
++               continue;
++
++            nir_tex_instr *tex = nir_instr_as_tex(instr);
++            nir_def *texture = nir_get_tex_src(tex, nir_tex_src_texture_handle);
++            if (!texture || nir_tex_instr_is_query(tex))
++               continue;
++
++            struct lp_sample_use use = {
++               .texture = texture,
++               .sample_key = lp_build_nir_sample_key(nir->info.stage, tex),
++            };
++            if ((use.sample_key & LP_SAMPLER_OP_TYPE_MASK) >> LP_SAMPLER_OP_TYPE_SHIFT != LP_SAMPLER_OP_FETCH) {
++               use.sampler = nir_get_tex_src(tex, nir_tex_src_sampler_handle);
++               if (!use.sampler)
++                  use.sampler = texture;
++            }
++            util_dynarray_append(uses, use);
++         }
++      }
++   }
++}
++
++static const void *
++constant_data(const struct pipe_constant_buffer *constants, uint64_t index)
++{
++   if (index >= LP_MAX_TGSI_CONST_BUFFERS || !constants[index].buffer)
++      return NULL;
++   return (const uint8_t *)llvmpipe_resource_data(constants[index].buffer) + constants[index].buffer_offset;
++}
++
++/* Compute a value that doesn't change within a draw. Gives up on everything else and after a
++ * number of instructions. */
++static bool
++eval_def(const struct pipe_constant_buffer *constants, nir_def *def, unsigned *budget,
++         nir_const_value *value)
++{
++   if (!*budget)
++      return false;
++   --*budget;
++
++   nir_instr *instr = nir_def_instr(def);
++   switch (instr->type) {
++   case nir_instr_type_load_const:
++      memcpy(value, nir_instr_as_load_const(instr)->value, def->num_components * sizeof(*value));
++      return true;
++
++   case nir_instr_type_alu: {
++      nir_alu_instr *alu = nir_instr_as_alu(instr);
++      const nir_op_info *info = &nir_op_infos[alu->op];
++      if (info->num_inputs > 4)
++         return false;
++
++      nir_const_value src[4][NIR_MAX_VEC_COMPONENTS];
++      nir_const_value *srcs[4];
++      unsigned bit_size = nir_alu_type_get_type_size(info->output_type) ? 0 : def->bit_size;
++      for (unsigned i = 0; i < info->num_inputs; i++) {
++         nir_const_value all[NIR_MAX_VEC_COMPONENTS];
++         if (!eval_def(constants, alu->src[i].src.ssa, budget, all))
++            return false;
++         for (unsigned c = 0; c < nir_ssa_alu_instr_src_components(alu, i); c++)
++            src[i][c] = all[alu->src[i].swizzle[c]];
++         srcs[i] = src[i];
++         if (!bit_size && !nir_alu_type_get_type_size(info->input_types[i]))
++            bit_size = nir_src_bit_size(alu->src[i].src);
++      }
++      memset(value, 0, def->num_components * sizeof(*value));
++      nir_eval_const_opcode(alu->op, value, NULL, def->num_components, bit_size ? bit_size : 32, srcs, 0);
++      return true;
++   }
++
++   case nir_instr_type_intrinsic: {
++      nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
++      const bool address = intrin->intrinsic == nir_intrinsic_load_const_buf_base_addr_lvp;
++      if (!address && (intrin->intrinsic != nir_intrinsic_load_ubo ||
++                       nir_src_bit_size(intrin->src[0]) != 32 || def->bit_size < 8))
++         return false;
++
++      nir_const_value src[NIR_MAX_VEC_COMPONENTS];
++      if (!eval_def(constants, intrin->src[0].ssa, budget, src))
++         return false;
++      const uint32_t index = src[0].u32;
++      const uint8_t *data = constant_data(constants, index);
++      if (!data)
++         return false;
++      if (address) {
++         value[0].u64 = (uintptr_t)data;
++         return true;
++      }
++
++      if (!eval_def(constants, intrin->src[1].ssa, budget, src))
++         return false;
++      const unsigned size = def->bit_size / 8;
++      if ((uint64_t)src[0].u32 + def->num_components * size > constants[index].buffer_size)
++         return false;
++      memset(value, 0, def->num_components * sizeof(*value));
++      for (unsigned c = 0; c < def->num_components; c++)
++         memcpy(&value[c], data + src[0].u32 + c * size, size);
++      return true;
++   }
++
++   default:
++      return false;
++   }
++}
++
++static const void *
++eval_descriptor(const struct pipe_constant_buffer *constants, nir_def *handle, size_t size)
++{
++   nir_const_value value[NIR_MAX_VEC_COMPONENTS];
++   unsigned budget = 64;
++   if (handle->bit_size != 64 || !eval_def(constants, handle, &budget, value))
++      return NULL;
++
++   for (unsigned i = 0; i < LP_MAX_TGSI_CONST_BUFFERS; i++) {
++      const uint64_t base = (uintptr_t)constant_data(constants, i);
++      if (base && value[0].u64 >= base && value[0].u64 + size <= base + constants[i].buffer_size)
++         return (const void *)(uintptr_t)value[0].u64;
++   }
++   return NULL;
++}
++
++/* Start building the functions the fragment shader is going to sample its textures with. What
++ * can't be told from its constants is built when a shader calls it. */
++void
++llvmpipe_compile_samples_ahead(struct llvmpipe_context *ctx, struct util_queue *queue)
++{
++   struct lp_sampler_matrix *matrix = &llvmpipe_screen(ctx->pipe.screen)->sampler_matrix;
++   const struct pipe_constant_buffer *constants = ctx->constants[MESA_SHADER_FRAGMENT];
++
++   util_dynarray_foreach (&ctx->fs->sample_uses, struct lp_sample_use, use) {
++      const struct lp_image_descriptor *texture =
++         eval_descriptor(constants, use->texture, sizeof(*texture));
++      const struct lp_sampler_descriptor *sampler =
++         use->sampler ? eval_descriptor(constants, use->sampler, sizeof(*sampler)) : NULL;
++      if (!texture || (use->sampler && !sampler))
++         continue;
++
++      struct lp_texture_functions *functions = texture->functions;
++      const uint32_t sampler_index = sampler ? sampler->sampler_index : 0;
++      const struct lp_static_sampler_state dummy_sampler = { 0 };
++
++      simple_mtx_lock(&matrix->lock);
++      /* Descriptors no draw reads can hold anything. */
++      if (_mesa_set_search(matrix->known_textures, functions) && functions->sampled &&
++          (!sampler || sampler_index < functions->sampler_count)) {
++         const bool missing = sampler
++            ? functions->sample_functions[sampler_index][use->sample_key] == matrix->jit_sample_functions[use->sample_key]
++            : functions->fetch_functions[use->sample_key] == matrix->jit_fetch_functions[use->sample_key];
++         bool build = false;
++         struct lp_sampler_code *code = !missing ? NULL :
++            get_sample_code_locked(matrix, &functions->state.static_state,
++                                   sampler ? matrix->samplers + sampler_index : &dummy_sampler,
++                                   use->sample_key, &build);
++         if (build)
++            util_queue_add_job(queue, code, NULL, build_sample_code, NULL, 0);
++      }
++      simple_mtx_unlock(&matrix->lock);
++   }
++}
++
+ static void
+ promote_cache_entries_locked(struct lp_sampler_matrix *matrix)
+ {
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.h
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.h
+@@ -52,9 +52,21 @@
+ 
+ struct llvmpipe_context;
+ struct llvmpipe_screen;
++struct nir_def;
++struct nir_shader;
++struct set;
++struct util_queue;
++
++/* A texture instruction of a shader. */
++struct lp_sample_use {
++   struct nir_def *texture;
++   struct nir_def *sampler;   /* NULL for a fetch */
++   uint32_t sample_key;
++};
+ 
+ struct lp_sampler_matrix {
+    struct lp_texture_functions **textures;
++   struct set *known_textures;   /* the same pointers */
+    struct lp_static_sampler_state *samplers;
+ 
+    uint32_t texture_count;
+@@ -71,7 +83,7 @@
+    void *jit_size_functions[2];
+    void *compile_size_function;
+    struct lp_function_cache caches[LP_FUNCTION_CACHE_COUNT];
+-   struct hash_table *compiled_samplers;
++   struct hash_table *compiled_samplers;   /* struct lp_sampler_code */
+ 
+    simple_mtx_t lock;
+ 
+@@ -102,6 +114,10 @@
+ 
+ void llvmpipe_register_shader(struct pipe_context *ctx, const struct pipe_shader_state *shader);
+ 
++void llvmpipe_find_sample_uses(struct nir_shader *nir, struct util_dynarray *uses);
++
++void llvmpipe_compile_samples_ahead(struct llvmpipe_context *ctx, struct util_queue *queue);
++
+ void llvmpipe_clear_sample_functions_cache(struct llvmpipe_context *ctx, struct pipe_fence_handle **fence);
+ 
+ #endif /* LP_SAMPLER_MATRIX */
+--- a/src/gallium/frontends/lavapipe/lvp_execute.c
++++ b/src/gallium/frontends/lavapipe/lvp_execute.c
+@@ -119,6 +119,7 @@
+    bool min_samples_dirty;
+    bool sample_locations_dirty;
+    bool poison_mem;
++   bool compile_ahead; /* only start building the code of the draws */
+    bool noop_fs_bound;
+    struct pipe_draw_indirect_info indirect_info;
+    struct pipe_draw_info info;
+@@ -1254,6 +1255,7 @@
+                             struct rendering_state *state)
+ {
+    VK_FROM_HANDLE(lvp_pipeline, pipeline, cmd->u.bind_pipeline.pipeline);
++   pipeline->executed = true;
+    if (pipeline->type == LVP_PIPELINE_COMPUTE) {
+       handle_compute_pipeline(cmd, state);
+    } else if (pipeline->type == LVP_PIPELINE_RAY_TRACING) {
+@@ -1872,6 +1874,8 @@
+                     const struct lvp_image_view *imgv,
+                     VkAttachmentLoadOp load_op)
+ {
++   if (state->compile_ahead)
++      return false;
+    if (load_op == VK_ATTACHMENT_LOAD_OP_LOAD ||
+        load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
+       return true;
+@@ -2024,7 +2028,7 @@
+    state->pctx->set_framebuffer_state(state->pctx,
+                                       &state->framebuffer);
+ 
+-   if (!resuming && render_needs_clear(state))
++   if (!resuming && !state->compile_ahead && render_needs_clear(state))
+       render_clear_fast(state);
+ }
+ 
+@@ -5536,6 +5540,121 @@
+ #undef ENQUEUE_CMD
+ }
+ 
++/* The commands that decide which code a draw needs, and the draws. */
++static bool
++is_draw_state(enum vk_cmd_type type)
++{
++   switch (type) {
++   case VK_CMD_BIND_PIPELINE:
++   case VK_CMD_SET_VIEWPORT:
++   case VK_CMD_SET_VIEWPORT_WITH_COUNT:
++   case VK_CMD_SET_SCISSOR:
++   case VK_CMD_SET_SCISSOR_WITH_COUNT:
++   case VK_CMD_SET_LINE_WIDTH:
++   case VK_CMD_SET_DEPTH_BIAS:
++   case VK_CMD_SET_BLEND_CONSTANTS:
++   case VK_CMD_SET_DEPTH_BOUNDS:
++   case VK_CMD_SET_STENCIL_COMPARE_MASK:
++   case VK_CMD_SET_STENCIL_WRITE_MASK:
++   case VK_CMD_SET_STENCIL_REFERENCE:
++   case VK_CMD_BIND_DESCRIPTOR_SETS2:
++   case VK_CMD_BIND_INDEX_BUFFER:
++   case VK_CMD_BIND_INDEX_BUFFER2:
++   case VK_CMD_BIND_VERTEX_BUFFERS2:
++   case VK_CMD_DRAW:
++   case VK_CMD_DRAW_MULTI_EXT:
++   case VK_CMD_DRAW_INDEXED:
++   case VK_CMD_DRAW_INDIRECT:
++   case VK_CMD_DRAW_INDEXED_INDIRECT:
++   case VK_CMD_DRAW_MULTI_INDEXED_EXT:
++   case VK_CMD_PUSH_CONSTANTS2:
++   case VK_CMD_EXECUTE_COMMANDS:
++   case VK_CMD_DRAW_INDIRECT_COUNT:
++   case VK_CMD_DRAW_INDEXED_INDIRECT_COUNT:
++   case VK_CMD_PUSH_DESCRIPTOR_SET2:
++   case VK_CMD_PUSH_DESCRIPTOR_SET_WITH_TEMPLATE2:
++   case VK_CMD_SET_VERTEX_INPUT_EXT:
++   case VK_CMD_SET_CULL_MODE:
++   case VK_CMD_SET_FRONT_FACE:
++   case VK_CMD_SET_PRIMITIVE_TOPOLOGY:
++   case VK_CMD_SET_DEPTH_TEST_ENABLE:
++   case VK_CMD_SET_DEPTH_WRITE_ENABLE:
++   case VK_CMD_SET_DEPTH_COMPARE_OP:
++   case VK_CMD_SET_DEPTH_BOUNDS_TEST_ENABLE:
++   case VK_CMD_SET_STENCIL_TEST_ENABLE:
++   case VK_CMD_SET_STENCIL_OP:
++   case VK_CMD_SET_LINE_STIPPLE:
++   case VK_CMD_SET_DEPTH_BIAS_ENABLE:
++   case VK_CMD_SET_LOGIC_OP_EXT:
++   case VK_CMD_SET_PATCH_CONTROL_POINTS_EXT:
++   case VK_CMD_SET_PRIMITIVE_RESTART_ENABLE:
++   case VK_CMD_SET_RASTERIZER_DISCARD_ENABLE:
++   case VK_CMD_SET_COLOR_WRITE_ENABLE_EXT:
++   case VK_CMD_BEGIN_RENDERING:
++   case VK_CMD_BIND_INDEX_BUFFER3_KHR:
++   case VK_CMD_BIND_VERTEX_BUFFERS3_KHR:
++   case VK_CMD_DRAW_INDIRECT2_KHR:
++   case VK_CMD_DRAW_INDEXED_INDIRECT2_KHR:
++   case VK_CMD_DRAW_INDIRECT_COUNT2_KHR:
++   case VK_CMD_DRAW_INDEXED_INDIRECT_COUNT2_KHR:
++   case VK_CMD_SET_POLYGON_MODE_EXT:
++   case VK_CMD_SET_TESSELLATION_DOMAIN_ORIGIN_EXT:
++   case VK_CMD_SET_DEPTH_CLAMP_ENABLE_EXT:
++   case VK_CMD_SET_DEPTH_CLIP_ENABLE_EXT:
++   case VK_CMD_SET_LOGIC_OP_ENABLE_EXT:
++   case VK_CMD_SET_SAMPLE_MASK_EXT:
++   case VK_CMD_SET_RASTERIZATION_SAMPLES_EXT:
++   case VK_CMD_SET_ALPHA_TO_COVERAGE_ENABLE_EXT:
++   case VK_CMD_SET_ALPHA_TO_ONE_ENABLE_EXT:
++   case VK_CMD_SET_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT:
++   case VK_CMD_SET_LINE_RASTERIZATION_MODE_EXT:
++   case VK_CMD_SET_LINE_STIPPLE_ENABLE_EXT:
++   case VK_CMD_SET_PROVOKING_VERTEX_MODE_EXT:
++   case VK_CMD_SET_COLOR_BLEND_ENABLE_EXT:
++   case VK_CMD_SET_COLOR_WRITE_MASK_EXT:
++   case VK_CMD_SET_COLOR_BLEND_EQUATION_EXT:
++   case VK_CMD_BIND_SHADERS_EXT:
++   case VK_CMD_SET_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT:
++   case VK_CMD_BIND_DESCRIPTOR_BUFFERS_EXT:
++   case VK_CMD_SET_DESCRIPTOR_BUFFER_OFFSETS2_EXT:
++   case VK_CMD_BIND_DESCRIPTOR_BUFFER_EMBEDDED_SAMPLERS2_EXT:
++   case VK_CMD_BIND_SAMPLER_HEAP_EXT:
++   case VK_CMD_BIND_RESOURCE_HEAP_EXT:
++   case VK_CMD_PUSH_DATA_EXT:
++   case VK_CMD_SET_RENDERING_ATTACHMENT_LOCATIONS:
++   case VK_CMD_SET_RENDERING_INPUT_ATTACHMENT_INDICES:
++   case VK_CMD_SET_DEPTH_BIAS2_EXT:
++   case VK_CMD_SET_SAMPLE_LOCATIONS_ENABLE_EXT:
++   case VK_CMD_SET_SAMPLE_LOCATIONS_EXT:
++   case VK_CMD_SET_COLOR_BLEND_ADVANCED_EXT:
++   case VK_CMD_SET_PRIMITIVE_RESTART_INDEX_EXT:
++      return true;
++   default:
++      return false;
++   }
++}
++
++static bool
++has_new_pipeline(struct list_head *cmds)
++{
++   struct vk_cmd_queue_entry *cmd;
++
++   LIST_FOR_EACH_ENTRY(cmd, cmds, cmd_link) {
++      if (cmd->type == VK_CMD_BIND_PIPELINE) {
++         VK_FROM_HANDLE(lvp_pipeline, pipeline, cmd->u.bind_pipeline.pipeline);
++         if (pipeline->type == LVP_PIPELINE_GRAPHICS && !pipeline->executed)
++            return true;
++      } else if (cmd->type == VK_CMD_EXECUTE_COMMANDS) {
++         for (unsigned i = 0; i < cmd->u.execute_commands.command_buffer_count; i++) {
++            VK_FROM_HANDLE(lvp_cmd_buffer, secondary, cmd->u.execute_commands.command_buffers[i]);
++            if (has_new_pipeline(&secondary->vk.cmd_queue.cmds))
++               return true;
++         }
++      }
++   }
++   return false;
++}
++
+ static void lvp_execute_cmd_buffer(struct list_head *cmds,
+                                    struct rendering_state *state, bool print_cmds)
+ {
+@@ -5543,6 +5662,8 @@
+    bool did_flush = false;
+ 
+    LIST_FOR_EACH_ENTRY(cmd, cmds, cmd_link) {
++      if (state->compile_ahead && !is_draw_state(cmd->type))
++         continue;
+       if (cmd->type >= VK_CMD_TYPE_COUNT) {
+          uint32_t type = cmd->type;
+          if (type == LVP_CMD_WRITE_BUFFER_CP) {
+@@ -6047,12 +6168,15 @@
+    }
+ }
+ 
+-VkResult lvp_execute_cmds(struct lvp_device *device,
+-                          struct lvp_queue *queue,
+-                          struct lvp_cmd_buffer *cmd_buffer)
++static void
++execute(struct lvp_device *device,
++        struct lvp_queue *queue,
++        struct lvp_cmd_buffer *cmd_buffer,
++        bool compile_ahead)
+ {
+    struct rendering_state *state = queue->state;
+    memset(state, 0, sizeof(*state));
++   state->compile_ahead = compile_ahead;
+    state->pctx = queue->ctx;
+    state->drv_pctx = trace_get_possibly_threaded_context(queue->ctx);
+    state->device = device;
+@@ -6092,7 +6216,8 @@
+    state->index_buffer = state->device->zero_buffer;
+ 
+    /* create a gallium context */
+-   lvp_execute_cmd_buffer(&cmd_buffer->vk.cmd_queue.cmds, state, device->print_cmds);
++   lvp_execute_cmd_buffer(&cmd_buffer->vk.cmd_queue.cmds, state,
++                          device->print_cmds && !compile_ahead);
+ 
+    state->start_vb = -1;
+    state->num_vb = 0;
+@@ -6104,7 +6229,8 @@
+       }
+    }
+ 
+-   finish_fence(state);
++   if (!compile_ahead)
++      finish_fence(state);
+ 
+    util_dynarray_foreach (&state->push_desc_sets, struct lvp_descriptor_set *, set)
+       lvp_descriptor_set_destroy(device, *set);
+@@ -6124,7 +6250,22 @@
+ 
+    if (state->advanced_blend_fs_variant)
+       state->pctx->delete_fs_state(state->pctx, state->advanced_blend_fs_variant);
+-
++}
++
++VkResult lvp_execute_cmds(struct lvp_device *device,
++                          struct lvp_queue *queue,
++                          struct lvp_cmd_buffer *cmd_buffer)
++{
++   /* Building shader code takes far longer than going through the commands.
++    * Start all of it side by side before the first draw waits for its own. */
++   struct pipe_context *pctx = trace_get_possibly_threaded_context(queue->ctx);
++   if (has_new_pipeline(&cmd_buffer->vk.cmd_queue.cmds) &&
++       llvmpipe_set_compile_ahead(pctx, true)) {
++      execute(device, queue, cmd_buffer, true);
++      llvmpipe_set_compile_ahead(pctx, false);
++   }
++   execute(device, queue, cmd_buffer, false);
++   llvmpipe_end_compile_threads(pctx);
+    return VK_SUCCESS;
+ }
+ 
+--- a/src/gallium/frontends/lavapipe/lvp_private.h
++++ b/src/gallium/frontends/lavapipe/lvp_private.h
+@@ -547,6 +547,7 @@
+    bool line_rectangular;
+    bool library;
+    bool heaps;
++   bool executed; /* only for the queue */
+    util_once_flag compile_once;
+ 
+    struct {

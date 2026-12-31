@@ -1,0 +1,161 @@
+ntdll: Spawn the preloader before detaching a new 64-bit process.
+
+Forking twice from a large editor copies its page tables twice and makes
+its heap copy-on-write. Let posix_spawn exec the static preloader, then
+fork there before loading Wine. The parent still reaps an intermediate
+process, and the final child still starts its own session when requested.
+Keep the original path for other machines and when spawn is unavailable.
+
+The caller now builds argv in the parent, so keep its temporary string
+in the same allocation. Do not change the parent's environment or fds.
+
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -29,4 +29,5 @@
+ #include <fcntl.h>
+ #include <signal.h>
++#include <spawn.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+@@ -84,11 +85,11 @@
+     int argc, in_quotes = 0, bcount = 0, len = cmdline->Length / sizeof(WCHAR);
+
+-    if (!(src = malloc( len * 3 + 1 ))) return NULL;
++    /* Unquoting only shortens the string. Keep it in the argv allocation. */
++    argc = reserved + 2 + (len * 3 + 1) / 2;
++    if (!(argv = malloc( argc * sizeof(*argv) + len * 3 + 1 ))) return NULL;
++    src = arg = dst = (char *)(argv + argc);
+     len = ntdll_wcstoumbs( cmdline->Buffer, len, src, len * 3, FALSE );
+-    src[len++] = 0;
++    src[len] = 0;
+
+-    argc = reserved + 2 + len / 2;
+-    argv = malloc( argc * sizeof(*argv) + len );
+-    arg = dst = (char *)(argv + argc);
+     argc = reserved;
+     while (*src)
+@@ -397,4 +398,66 @@
+
+
++static int spawn_stdio( posix_spawn_file_actions_t *actions, int fd, int dest, BOOL detached )
++{
++    if (detached || fd == -1)
++    {
++        if (posix_spawn_file_actions_addopen( actions, dest, "/dev/null", O_RDWR, 0 )) return -1;
++    }
++    else if (fd != dest && posix_spawn_file_actions_adddup2( actions, fd, dest )) return -1;
++    return fd != -1 && fd != dest && posix_spawn_file_actions_addclose( actions, fd );
++}
++
++/* Spawn the small preloader first. It forks before loading Wine, so the parent's
++ * page tables and writable heap are untouched. */
++static pid_t spawn_preloader( const UNICODE_STRING *cmdline, int socketfd, int unixdir,
++                              char *winedebug, int stdin_fd, int stdout_fd, BOOL detached )
++{
++    static char spawn[] = "wine-spawn", session[] = "wine-spawn-session";
++    static char noexec[] = "WINELOADERNOEXEC=1";
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t attr;
++    char socket_env[64], **env, **argv, *path;
++    sigset_t def;
++    pid_t pid = -1;
++    size_t i, count, n;
++
++    if (posix_spawn_file_actions_init( &actions )) return -1;
++    if (spawn_stdio( &actions, stdin_fd, 0, detached ) ||
++        spawn_stdio( &actions, stdout_fd, 1, detached ) ||
++        (unixdir != -1 && (posix_spawn_file_actions_addfchdir_np( &actions, unixdir ) ||
++                           posix_spawn_file_actions_addclose( &actions, unixdir )))) goto done;
++
++    for (count = 0; environ[count]; count++);
++    if (!(env = malloc( (count + 4) * sizeof(*env) ))) goto done;
++    snprintf( socket_env, sizeof(socket_env), "WINESERVERSOCKET=%u", socketfd );
++    n = 0;
++    for (i = 0; i < count && environ[i]; i++)
++        if (!winedebug || strncmp( environ[i], "WINEDEBUG=", 10 )) env[n++] = environ[i];
++    if (winedebug) env[n++] = winedebug;
++    env[n++] = socket_env;
++    env[n++] = noexec;
++    env[n] = NULL;
++
++    if ((argv = build_argv( cmdline, 2 )) && asprintf( &path, "%s-preloader", wineloader ) >= 0)
++    {
++        argv[0] = detached ? session : spawn;
++        argv[1] = (char *)wineloader;
++        sigemptyset( &def );
++        sigaddset( &def, SIGPIPE );
++        posix_spawnattr_init( &attr );
++        posix_spawnattr_setsigdefault( &attr, &def );
++        posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETSIGDEF );
++        if (posix_spawn( &pid, path, &actions, &attr, argv, env )) pid = -1;
++        posix_spawnattr_destroy( &attr );
++        free( path );
++    }
++    free( argv );
++    free( env );
++done:
++    posix_spawn_file_actions_destroy( &actions );
++    return pid;
++}
++
++
+ /***********************************************************************
+  *           spawn_process
+@@ -405,6 +468,11 @@
+     NTSTATUS status = STATUS_SUCCESS;
+     int stdin_fd = -1, stdout_fd = -1;
+-    pid_t pid;
++    pid_t pid = -1;
+     char **argv;
++    BOOL detached = (peb && peb->ProcessParameters &&
++                     params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
++                    params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
++                    params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
++                    params->ConsoleHandle == NULL;
+
+     if (wine_server_handle_to_fd( params->hStdInput, FILE_READ_DATA, &stdin_fd, NULL ) &&
+@@ -416,13 +484,12 @@
+         stdout_fd = 1;
+
+-    if (!(pid = fork()))  /* child */
++    if (pe_info->machine == IMAGE_FILE_MACHINE_AMD64)
++        pid = spawn_preloader( &params->CommandLine, socketfd, unixdir, winedebug, stdin_fd, stdout_fd, detached );
++
++    if (pid == -1 && !(pid = fork()))  /* child */
+     {
+         if (!(pid = fork()))  /* grandchild */
+         {
+-            if ((peb && peb->ProcessParameters &&
+-                 params->ProcessGroupId != peb->ProcessParameters->ProcessGroupId) ||
+-                params->ConsoleHandle == CONSOLE_HANDLE_ALLOC ||
+-                params->ConsoleHandle == CONSOLE_HANDLE_ALLOC_NO_WINDOW ||
+-                params->ConsoleHandle == NULL)
++            if (detached)
+             {
+                 setsid();
+--- a/loader/preloader.c
++++ b/loader/preloader.c
+@@ -389,4 +389,10 @@
+ SYSCALL_NOERR( wld_exit, 60 /* SYS_exit */ );
+
++int wld_fork(void);
++SYSCALL_FUNC( wld_fork, 57 /* SYS_fork */ );
++
++int wld_setsid(void);
++SYSCALL_FUNC( wld_setsid, 112 /* SYS_setsid */ );
++
+ ssize_t wld_read( int fd, void *buffer, size_t len );
+ SYSCALL_FUNC( wld_read, 0 /* SYS_read */ );
+@@ -1410,4 +1416,12 @@
+     if (*pargc < 2) fatal_error( "Usage: %s wine_binary [args]\n", argv[0] );
+
++    /* Leave the new process orphaned, just as Wine's double fork does. */
++    if (!wld_strcmp( argv[0], "wine-spawn" ) || !wld_strcmp( argv[0], "wine-spawn-session" ))
++    {
++        int pid = wld_fork();
++        if (pid) wld_exit( pid == -1 );
++        if (!wld_strcmp( argv[0], "wine-spawn-session" )) wld_setsid();
++    }
++
+     /* skip over the parameters */
+     p = argv + *pargc + 1;

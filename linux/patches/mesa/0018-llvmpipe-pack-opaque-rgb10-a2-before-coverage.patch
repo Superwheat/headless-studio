@@ -1,0 +1,59 @@
+llvmpipe: Pack RGB10_A2 before applying coverage
+
+For a full color write without logic or blending, the only destination
+values needed are whole pixels outside the coverage mask. Keep the shader
+channels separate through conversion and use the same intermediate
+precision and rounding as the general blend path. Interleave complete
+pixels into rows and select the covered pixels in one operation.
+
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -2672,4 +2672,48 @@
+       }
+    }
++   /* Pack whole RGB10_A2 pixels before the coverage test. Keep the
++    * normal 16-bit intermediate precision without unpacking the target. */
++   if (!is_1d && fs_type.length <= 8 &&
++       (out_format == PIPE_FORMAT_R10G10B10A2_UNORM ||
++        out_format == PIPE_FORMAT_B10G10R10A2_UNORM) &&
++       !variant->key.blend.logicop_enable &&
++       !variant->key.blend.rt[rt].blend_enable &&
++       util_format_colormask_full(out_format_desc, variant->key.blend.rt[rt].colormask)) {
++      struct lp_build_context bld;
++      lp_build_context_init(&bld, gallivm, fs_type);
++      struct lp_type bits = lp_uint_type(fs_type);
++      unsigned quads = fs_type.length / 4;
++      for (unsigned i = 0; i < num_fs; ++i) {
++         LLVMValueRef pixel = lp_build_zero(gallivm, bits);
++         for (unsigned j = 0; j < 4; ++j) {
++            LLVMValueRef v = lp_build_max(&bld, fs_src[i][j], bld.zero);
++            v = lp_build_min(&bld, v, bld.one);
++            v = lp_build_clamped_float_to_unsigned_norm(gallivm, fs_type, 16, v);
++            v = scale_bits(gallivm, 16, out_format_desc->channel[j].size, v, bits);
++            v = LLVMBuildShl(builder, v, lp_build_const_int_vec(gallivm, bits,
++                             out_format_desc->channel[j].shift), "");
++            pixel = LLVMBuildOr(builder, pixel, v, "");
++         }
++         for (unsigned q = 0; q < quads; ++q)
++            src[i * quads + q] = lp_build_extract_range(gallivm, pixel, 4 * q, 4);
++      }
++
++      struct lp_type row = lp_int32_vec4_type();
++      lp_bld_quad_twiddle(gallivm, row, src, block_height, src);
++      if (partial_mask) {
++         lp_bld_quad_twiddle(gallivm, row, src_mask, block_height, src_mask);
++         load_unswizzled_block(gallivm, color_type, color_ptr, stride,
++                               block_width, block_height, dst, row, block_height, 4);
++         lp_build_context_init(&bld, gallivm, row);
++         for (unsigned i = 0; i < block_height; ++i)
++            src[i] = lp_build_select(&bld, src_mask[i], src[i], dst[i]);
++      }
++      store_unswizzled_block(gallivm, color_type, color_ptr, stride,
++                             block_width, block_height, src, row, block_height, 4);
++      if (do_branch)
++         lp_build_mask_end(&mask_ctx);
++      return;
++   }
++
+    if (dual_source_blend) {
+       /* same as above except different src/dst, skip masks and comments... */

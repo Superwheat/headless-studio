@@ -1,0 +1,32 @@
+[package]
+name = "renium-prep"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["desktop"]
+# The standalone starter fetches Studio itself and has no Renium windows to prepare.
+desktop = [
+    "dep:image", "dep:renium-fetch", "dep:roxmltree",
+    "dep:ttf-parser", "dep:tiny-skia",
+]
+
+[dependencies]
+aho-corasick = "1"
+anyhow = "1"
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["bmp", "png"] }
+memchr = "2"
+memmap2 = "0.9"
+miniz_oxide = "0.8"
+pelite = { version = "0.10", default-features = false, features = ["std"] }
+rayon = "1"
+roxmltree = { version = "0.21", optional = true, default-features = false, features = ["std"] }
+rustc-hash = "2"
+renium-fetch = { path = "../renium-fetch", optional = true }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+serde.workspace = true
+serde_json = "1"
+sha2 = "0.10"
+ttf-parser = { version = "0.25", optional = true }
+tiny-skia = { version = "0.12", optional = true }

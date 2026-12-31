@@ -1,0 +1,98 @@
+win32u, winex11: Programs without a display leave the screens of the others alone, and a screen without a rate has 60 Hz.
+
+All programs of a Wine folder share one description of the screens in the registry, and whoever comes
+first writes it. After an engine without a display that was Wine's own 1024x768, also for a window that
+opened later on a real screen; and an engine without a display that looked for a graphics card wrote it
+again while such a window was open. The description also outlived the screens as long as any program
+ran. Now the desktop's process looks at the screens itself when it starts, and a program without a
+display writes only where none with one has.
+
+Xvfb and some virtual screens name no rate. That gave 0 Hz: WaitForVBlank did not wait at all, and
+DXVK 2.7 ended every program with a division by zero. linux/tests/rate
+
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -2732,7 +2732,7 @@
+     struct source *source;
+ 
+     add_gpu( NULL, &pci_id, NULL, ctx );
+-    add_source( "Default", source_flags, system_dpi, ctx );
++    add_source( no_display() ? "Headless" : "Default", source_flags, system_dpi, ctx );
+ 
+     assert( !list_empty( &sources ) );
+     source = LIST_ENTRY( list_tail( &sources ), struct source, entry );
+@@ -2906,8 +2906,31 @@
+     pthread_mutex_unlock( &display_lock );
+ }
+ 
++/* the desktop's process looks at the screens itself when it starts: what the registry has may be from a
++ * program without a display, or from the screens there were when the last such process ended */
++static BOOL is_new_desktop_process(void)
++{
++    static BOOL checked;
++    HWND desktop = get_user_thread_info()->top_window;
++    DWORD pid = 0;
++
++    if (checked || !desktop || no_display()) return FALSE;
++    checked = TRUE;
++    return NtUserGetWindowThread( desktop, &pid ) && pid == GetCurrentProcessId();
++}
++
++static BOOL has_real_screen(void)
++{
++    struct source *source;
++
++    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
++        if (!strstr( source->path, "\\Sources\\Headless" )) return TRUE;
++    return FALSE;
++}
++
+ static BOOL lock_display_devices( BOOL force )
+ {
++    HANDLE mutex = NULL;
+     BOOL list_gpus = force || !no_display();
+     static const WCHAR wine_service_station_name[] =
+         {'_','_','w','i','n','e','s','e','r','v','i','c','e','_','w','i','n','s','t','a','t','i','o','n',0};
+@@ -2922,6 +2945,7 @@
+     BOOL ret = TRUE;
+ 
+     init_display_driver(); /* make sure to load the driver before anything else */
++    if (is_new_desktop_process()) force = TRUE;
+ 
+     pthread_mutex_lock( &display_lock );
+ 
+@@ -2939,6 +2963,12 @@
+     }
+ 
+     if (!force && !update_display_cache_from_registry( serial )) force = TRUE;
++    if (force && no_display())
++    {
++        /* the registry is for all programs: leave it to those with a display */
++        mutex = get_display_device_init_mutex();
++        if (update_display_cache_from_registry( serial ) && has_real_screen()) force = FALSE;
++    }
+     if (force)
+     {
+         /* without a display the cards count only when something draws, see get_gpu_info_from_uuid */
+@@ -2951,6 +2981,7 @@
+ 
+         ret = update_display_cache_from_registry( serial );
+     }
++    if (mutex) release_display_device_init_mutex( mutex );
+ 
+     if (!ret)
+     {
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -564,8 +564,9 @@
+ {
+     unsigned int dots = mode->hTotal * mode->vTotal;
+ 
+-    if (!dots)
+-        return 0;
++    /* Xvfb and some virtual screens name no rate; programs divide by it */
++    if (!dots || !mode->dotClock)
++        return 60;
+ 
+     if (mode->modeFlags & RR_DoubleScan)
+         dots *= 2;

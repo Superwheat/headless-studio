@@ -1,0 +1,16 @@
+win32u: A dialog has the icon of the window it belongs to.
+
+The file box and Wine's own messages carried Wine's glass in their title.
+
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2346,6 +2346,9 @@
+     if ((icon = get_icon_info( (HICON)get_class_long_ptr( hwnd, GCLP_HICON, FALSE ), ret ))) return icon;
+     if (type == ICON_BIG)
+     {
++        /* A dialog has the icon of the window it belongs to. */
++        HWND owner = get_window_relative( hwnd, GW_OWNER );
++        if (owner) return get_window_icon_info( owner, type, 0, ret );
+         icon = LoadImageW( 0, (const WCHAR *)IDI_WINLOGO, IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE );
+         return get_icon_info( icon, ret );
+     }

@@ -1,0 +1,34 @@
+Keep the same adapter ID across processes
+
+Wine can have a screen on a different Vulkan driver, or no screen at all.
+When it has no LUID for our adapter, allocating one in each process gives
+the shell and the engine different IDs for the same device. The engine
+then cannot open the adapter the shell chose for sharing textures.
+
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -11,4 +11,5 @@
+ #include "dxgi_output.h"
+
++#include "../util/sha1/sha1_util.h"
+ #include "../util/util_luid.h"
+ #include "../util/util_win32_compat.h"
+@@ -514,8 +515,16 @@
+     desc.ComputePreemptionGranularity   = DXGI_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY;
+
+-    if (adapterInfo.luidIsValid)
++    static const uint8_t emptyUuid[VK_UUID_SIZE] = {};
++    if (adapterInfo.luidIsValid) {
+       std::memcpy(&desc.AdapterLuid, adapterInfo.deviceLuid, VK_LUID_SIZE);
+-    else
++    } else if (std::memcmp(adapterInfo.deviceUuid, emptyUuid, VK_UUID_SIZE)) {
++      // Wine's display list can omit a headless device. Use its Vulkan UUID
++      // so applications sharing textures agree on the adapter across processes.
++      const auto hash = Sha1Hash::compute(adapterInfo.deviceUuid);
++      // Wine allocates LUIDs with a zero high part.
++      desc.AdapterLuid = LUID { hash.dword(0), LONG(hash.dword(1) | 1u) };
++    } else {
+       desc.AdapterLuid = GetAdapterLUID(m_index);
++    }
+
+     return desc;

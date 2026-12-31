@@ -1,0 +1,58 @@
+#!/bin/bash
+set -eu
+umask 077
+# Studio goes down a tree of instances by calls in calls, on the first thread too.
+ulimit -Ss hard
+copy=$(cd "$(dirname "$0")" && pwd -P)
+# A newer copy of Studio lies in the folder of the first one, whose home it uses.
+root=$(cd "${RENIUM_ROOT:-$copy}" && pwd -P)
+app="$copy/Studio.app/Contents"
+home="$root/${RENIUM_SESSION:-home}"
+libraries="$copy/studio.dylib"
+settings=("RENIUM_SIZE=${RENIUM_SIZE:-800x600}")
+if [[ -n ${RENIUM_SESSION:-} ]]; then settings+=("RENIUM_SEGMENTS=$copy"); fi
+if [[ -z ${RENIUM_PLUGINS:-} ]]; then settings+=("RENIUM_NO_PLUGINS=1"); fi
+if [[ -f "$home/native/helper.dylib" ]]; then
+    libraries="$libraries:$home/native/helper.dylib"
+    settings+=("RENIUM_NATIVE_DIR=${RENIUM_NATIVE_DIR:-$home/native}")
+fi
+if [[ ${RENIUM_SIGN_IN:-} == 1 ]]; then
+    exec 3>&1 1>&2
+    settings+=("RENIUM_SIGN_IN=1")
+    libraries="$libraries:$copy/browser.dylib"
+fi
+cd "$root"
+# env -S expands these names inside env. Proxy credentials stay out of argv.
+proxies=
+for name in {http,https,all,no}_proxy {HTTP,HTTPS,ALL,NO}_PROXY; do
+    if [[ -n ${!name:-} ]]; then proxies+=" $name=\${$name}"; fi
+done
+# The driver's plugin proves with it that it is ours.
+if [[ -n ${RENIUM_TOKEN:-} ]]; then proxies+=' RENIUM_TOKEN=${RENIUM_TOKEN}'; fi
+for name in RENIUM_RENEWALS RENIUM_PROXY_LOGIN RENIUM_CERTIFICATES; do
+    if [[ -n ${!name:-} ]]; then proxies+=" $name=\${$name}"; fi
+done
+# Leave partly used pages available to the next thread that allocates.
+# The worker freeing a block on Stop may not run in the next test.
+# A second shared heap gives a busy worker another try before it uses its own.
+# pages.py enables on-demand commit only with a matching fix for macOS
+# counting live blocks as reusable.
+# Offscreen Qt says 100 dots to the inch. At 96 Studio draws a plugin's panel in the size it has.
+# The driver links the settings of plugins to those of ordinary Studio.
+kept="$(cd "$home/Library/Roblox/rbx-storage/p36" 2>/dev/null && pwd -P)" || kept="$root"
+preferences="$HOME/Library/Preferences/.GlobalPreferences.plist"
+# Whoever starts this can have another HOME. Studio finds the account's own folder all the same.
+account=$(unset HOME; cd ~ && pwd -P) || account=$HOME
+exec /usr/bin/sandbox-exec -D ROOT="$root" -D USERHOME="$HOME" -D ACCOUNT="$account" -D STUDIO="$app/MacOS/ReniumEngine" \
+    -D CRASH="$app/MacOS/RobloxCrashHandler" -D PLUGINS="${RENIUM_PLUGINS:-$root}" \
+    -D SETTINGS="$kept" -D PREFERENCES="$preferences" -f "$copy/studio.sb" /usr/bin/env -i -S "$proxies" \
+    RENIUM_PREFERENCES="$preferences" \
+    PATH=/usr/bin:/bin HOME="$home" CFFIXED_USER_HOME="$home" RENIUM_EDIT_HOME="$home" TMPDIR="$root/home/tmp/" \
+    "${settings[@]}" \
+    MIMALLOC_MEDIUM_SHARED_HEAPS=2 MIMALLOC_SHARED_HEAP_MIN_SIZE=1024 \
+    MIMALLOC_PURGE_DELAY=0 MIMALLOC_PAGE_RETIRE_CYCLES=1 MIMALLOC_PAGE_RECLAIM_ON_FREE=-1 \
+    MIMALLOC_ABANDONED_PAGE_PURGE=1 MIMALLOC_PAGE_COMMIT_ON_DEMAND=0 \
+    MIMALLOC_GENERIC_COLLECT=500 MIMALLOC_PAGE_FULL_RETAIN=0 \
+    NSUnbufferedIO=YES QT_PLUGIN_PATH="$app/Plugins/Qt5" QT_QPA_PLATFORM=offscreen QT_FONT_DPI=96 \
+    DYLD_INSERT_LIBRARIES="$libraries" \
+    "$app/MacOS/ReniumEngine" "$@"

@@ -1,0 +1,112 @@
+ntdll: A group of small blocks that was full is used again when some of its blocks are free.
+
+The heap keeps small blocks in groups of 31. A full group belongs to nobody, and only the free of its last used block
+brought it back: one block that stays for long locked away the 30 around it, and Renium's window grew by about 4 MB for
+every round of ordinary work. Now the thread whose free makes 16 blocks free takes such a group back to its bin, in one
+exchange with that free, so no other thread touches the group afterwards.
+
+A group in the bin is not given back to the system when it becomes empty. So the frees that empty one are counted, and
+once half of the bin may be empty, one thread takes the whole list, releases the empty groups and puts the others back.
+
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -259,6 +259,8 @@
+     LONG count_alloc;
+     LONG count_freed;
+     LONG enabled;
++    /* how many of the groups below may have become empty while they were waiting */
++    LONG count_empty;
+ 
+     /* list of groups with free blocks */
+     SLIST_HEADER groups;
+@@ -1749,6 +1751,18 @@
+ 
+ #define GROUP_BLOCK_COUNT     (sizeof(((struct group *)0)->free_bits) * 8 - 1)
+ #define GROUP_FLAG_FREE       (1u << GROUP_BLOCK_COUNT)
++/* a group which was full is used again once it has this many free blocks */
++#define GROUP_REUSE_COUNT     16
++/* as many groups may wait in a bin for this; a list can count to 65535 */
++#define GROUP_REUSE_DEPTH     0x4000
++
++/* whether enough blocks are free for the group to be used again */
++static inline BOOL group_worth_reuse( ULONG free_bits )
++{
++    ULONG count;
++    for (count = 0; free_bits; count++) free_bits &= free_bits - 1;
++    return count >= GROUP_REUSE_COUNT;
++}
+ 
+ static inline UINT block_get_group_index( const struct block *block )
+ {
+@@ -1893,6 +1907,26 @@
+     return group_release( heap, flags, bin, group );
+ }
+ 
++/* give back the memory of groups which became empty while they were waiting in the bin */
++static NTSTATUS heap_release_empty_groups( struct heap *heap, ULONG flags, struct bin *bin )
++{
++    NTSTATUS status = STATUS_SUCCESS;
++    SLIST_ENTRY *entry, *next;
++
++    WriteNoFence( &bin->count_empty, 0 );
++
++    /* thread now owns all the groups of the list */
++    for (entry = RtlInterlockedFlushSList( &bin->groups ); entry; entry = next)
++    {
++        struct group *group = CONTAINING_RECORD( entry, struct group, entry );
++        next = entry->Next;
++        if (ReadNoFence( &group->free_bits ) != ~GROUP_FLAG_FREE) RtlInterlockedPushEntrySList( &bin->groups, entry );
++        else if (heap_release_bin_group( heap, flags, bin, group )) status = STATUS_UNSUCCESSFUL;
++    }
++
++    return status;
++}
++
+ static struct block *find_free_bin_block( struct heap *heap, ULONG flags, SIZE_T block_size, struct bin *bin )
+ {
+     ULONG affinity = heap_current_thread_affinity();
+@@ -1951,6 +1985,8 @@
+     SIZE_T i, block_size = block_get_size( block );
+     struct group *group = block_get_group( block );
+     NTSTATUS status = STATUS_SUCCESS;
++    LONG old_bits, free_bits;
++    BOOL waiting;
+ 
+     if (!(block_get_flags( block ) & BLOCK_FLAG_LFH)) return STATUS_UNSUCCESSFUL;
+ 
+@@ -1963,13 +1999,31 @@
+     block_set_flags( block, (BYTE)~BLOCK_FLAG_LFH, BLOCK_FLAG_FREE );
+     mark_block_free( block + 1, (char *)block + block_size - (char *)(block + 1), flags );
+ 
+-    /* if this was the last used block in a group and GROUP_FLAG_FREE was set */
+-    if (InterlockedOr( &group->free_bits, 1 << i ) == ~(1 << i))
++    waiting = ReadPointerNoFence( (void **)bin_get_affinity_group( bin, group->affinity ) ) != group;
++
++    /* If GROUP_FLAG_FREE was set nobody owns the group. The thread which clears it together with
++     * its free bit does, any other thread may not touch the group anymore after its exchange. */
++    do
++    {
++        old_bits = ReadNoFence( &group->free_bits );
++        free_bits = old_bits | (1 << i);
++        if ((old_bits & GROUP_FLAG_FREE) &&
++            (free_bits == ~0 || (group_worth_reuse( free_bits & ~GROUP_FLAG_FREE ) &&
++                                 RtlQueryDepthSList( &bin->groups ) < GROUP_REUSE_DEPTH)))
++            free_bits &= ~GROUP_FLAG_FREE;
++    } while (InterlockedCompareExchange( &group->free_bits, free_bits, old_bits ) != old_bits);
++
++    if (free_bits & GROUP_FLAG_FREE) return status;
++
++    if (old_bits & GROUP_FLAG_FREE)
+     {
+         /* thread now owns the group, and can release it to its bin */
+-        group->free_bits = ~GROUP_FLAG_FREE;
+-        status = heap_release_bin_group( heap, flags, bin, group );
++        if (free_bits == ~GROUP_FLAG_FREE) status = heap_release_bin_group( heap, flags, bin, group );
++        else RtlInterlockedPushEntrySList( &bin->groups, &group->entry );
+     }
++    else if (free_bits == ~GROUP_FLAG_FREE && waiting &&
++             InterlockedIncrement( &bin->count_empty ) * 2 > RtlQueryDepthSList( &bin->groups ) + ARRAY_SIZE(affinity_mapping))
++        status = heap_release_empty_groups( heap, flags, bin );
+ 
+     return status;
+ }

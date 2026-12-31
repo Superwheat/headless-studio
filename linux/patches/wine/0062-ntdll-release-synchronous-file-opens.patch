@@ -1,0 +1,12 @@
+ntdll: Free the request when a file open completes synchronously.
+
+As for reads and writes, only STATUS_PENDING transfers ownership to
+irp_completion. A synchronous open can still return a wait handle.
+
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -5485,3 +5485,4 @@
++    if (status != STATUS_PENDING) free( async );
+     if (wait_handle) status = wait_async( wait_handle, FALSE );
+     if (status) NtClose( handle );
+     else *ret_handle = handle;

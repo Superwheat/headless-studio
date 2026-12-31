@@ -1,0 +1,46 @@
+shell32: A person's own folder that was renamed or deleted comes back.
+
+Desktop, Documents and the like are links into the person's home. When the desktop changes its language it renames them,
+and some people delete them. The link then led nowhere, the desktop object of shell32 was not made, and comdlg32 used it
+without a look: every "Open from File" ended the program. Now the link is set anew, to where the desktop has the folder,
+and without one it is an ordinary folder.
+
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2846,7 +2846,8 @@
+     {
+         if (link_folder( mgr, &nt_name, target )) goto done;
+     }
+-    link_folder( mgr, &nt_name, default_name );
++    /* with neither of them it is an ordinary folder, not an old link that leads nowhere */
++    if (!link_folder( mgr, &nt_name, default_name )) link_folder( mgr, &nt_name, "" );
+ 
+ done:
+     RtlFreeUnicodeString( &nt_name );
+@@ -3071,6 +3072,14 @@
+ 
+     if (PathFileExistsW(szBuildPath)) goto end;
+ 
++    /* a person's own folder comes back, also when nobody asks for it: the desktop renames them with
++     * its language, and shell32 itself needs the one of the desktop */
++    if (!pszSubPath)
++    {
++        _SHCreateSymbolicLink(folder, szBuildPath);
++        if (PathFileExistsW(szBuildPath)) goto end;
++    }
++
+     /* not existing but we are not allowed to create it.  The return value
+      * is verified against shell32 version 6.0.
+      */
+@@ -3080,11 +3089,6 @@
+         goto end;
+     }
+ 
+-    /* create symbolic links rather than directories for specific
+-     * user shell folders */
+-    if (!pszSubPath)
+-        _SHCreateSymbolicLink(folder, szBuildPath);
+-
+     /* create directory/directories */
+     ret = SHCreateDirectoryExW(hwndOwner, szBuildPath, NULL);
+     if (ret && ret != ERROR_ALREADY_EXISTS)

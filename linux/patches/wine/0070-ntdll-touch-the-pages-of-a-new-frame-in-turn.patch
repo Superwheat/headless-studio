@@ -1,0 +1,42 @@
+ntdll: Touch the pages of a new frame in turn.
+
+A stack that grows as it is used has one guard page, and moves it down by a page when that is touched. A function that
+needs more than a page therefore has __chkstk touch each of them first. Wine's own stacks have no such guard, so it
+left that out. But Renium gives the main loop of Studio a stack that grows, and the tasks of Studio have such stacks.
+There a function of Wine with a large frame wrote behind the guard page, and the program was gone without a word: at
+every start of somebody who was not signed in, as Studio lists the fonts for its sign-in page.
+
+--- a/dlls/ntdll/signal_x86_64.c
++++ b/dlls/ntdll/signal_x86_64.c
+@@ -50,9 +50,29 @@ ALL_SYSCALLS
+ /**************************************************************************
+  *		__chkstk (NTDLL.@)
+  *
+- * Supposed to touch all the stack pages, but we shouldn't need that.
++ * Touch the pages from the thread's stack limit down to the end of a frame of %rax bytes. A stack that
++ * the TEB doesn't know is below that limit as a whole; it is left alone.
+  */
+-__ASM_GLOBAL_FUNC( __chkstk, "ret" );
++__ASM_GLOBAL_FUNC( __chkstk,
++                   "subq $0x10,%rsp\n\t"
++                   __ASM_SEH(".seh_stackalloc 0x10\n\t")
++                   __ASM_SEH(".seh_endprologue\n\t")
++                   "movq %r10,(%rsp)\n\t"
++                   "movq %r11,8(%rsp)\n\t"
++                   "movq %gs:0x10,%r11\n\t"         /* NtCurrentTeb()->Tib.StackLimit */
++                   "cmpq %r11,%rsp\n\t"
++                   "jb 2f\n\t"
++                   "leaq 0x18(%rsp),%r10\n\t"
++                   "subq %rax,%r10\n"
++                   "1:\tcmpq %r11,%r10\n\t"
++                   "jae 2f\n\t"
++                   "subq $0x1000,%r11\n\t"
++                   "orb $0,(%r11)\n\t"
++                   "jmp 1b\n"
++                   "2:\tmovq (%rsp),%r10\n\t"
++                   "movq 8(%rsp),%r11\n\t"
++                   "addq $0x10,%rsp\n\t"
++                   "ret" )
+ 
+ 
+ __ASM_GLOBAL_FUNC( relay_call,

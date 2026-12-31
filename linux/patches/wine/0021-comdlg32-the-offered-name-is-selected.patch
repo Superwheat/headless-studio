@@ -1,0 +1,17 @@
+comdlg32: The offered name is selected.
+
+What a person types in a save box replaces the offered name, as on Windows. It was put in front of it.
+
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -2192,7 +2192,10 @@
+         events_OnTypeChange(This);
+ 
+     if ((hitem = GetDlgItem(This->dlg_hwnd, IDC_FILENAME)))
++    {
+         SetFocus(hitem);
++        SendMessageW(hitem, EM_SETSEL, 0, -1);
++    }
+ 
+     return FALSE;
+ }

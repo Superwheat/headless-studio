@@ -1,0 +1,88 @@
+Build the Studio host alongside the desktop boot program.
+
+The standalone package uses one process for the two kernel drivers and the
+COM endpoints. Reuse Wine's driver loader, profile setup and RPC endpoints,
+without booting a desktop or starting a service control manager.
+
+--- a/configure
++++ b/configure
+@@ -23247,2 +23247,3 @@
+ wine_fn_config_makefile programs/robocopy enable_robocopy
++wine_fn_config_makefile programs/reniumhost enable_reniumhost
+ wine_fn_config_makefile programs/rpcss enable_rpcss
+--- a/configure.ac
++++ b/configure.ac
+@@ -3597,2 +3597,3 @@
+ WINE_CONFIG_MAKEFILE(programs/robocopy)
++WINE_CONFIG_MAKEFILE(programs/reniumhost)
+ WINE_CONFIG_MAKEFILE(programs/rpcss)
+--- a/dlls/ntoskrnl.exe/ntoskrnl.exe.spec
++++ b/dlls/ntoskrnl.exe/ntoskrnl.exe.spec
+@@ -1726,2 +1726,3 @@
+ @ cdecl wine_ntoskrnl_main_loop(long)
++@ cdecl wine_load_driver(wstr)
+ @ cdecl wine_enumerate_root_devices(wstr)
+--- a/dlls/ntoskrnl.exe/ntoskrnl.c
++++ b/dlls/ntoskrnl.exe/ntoskrnl.c
+@@ -4463,1 +4463,9 @@
++/* The standalone host owns both drivers for its entire lifetime. */
++NTSTATUS CDECL wine_load_driver( const WCHAR *name )
++{
++    UNICODE_STRING driver;
++    RtlInitUnicodeString( &driver, name );
++    return IoCreateDriver( &driver, init_driver );
++}
++
+ static BOOLEAN get_drv_name( UNICODE_STRING *drv_name, const UNICODE_STRING *service_name )
+--- a/programs/rpcss/rpcss_main.c
++++ b/programs/rpcss/rpcss_main.c
+@@ -38,1 +38,2 @@
++#ifndef RENIUM_HOST
+ static WCHAR rpcssW[] = L"RpcSs";
+@@ -40,1 +41,2 @@
+ static SERVICE_STATUS_HANDLE service_handle;
++#endif
+@@ -147,2 +149,2 @@
+-static RPC_STATUS RPCSS_Initialize(void)
++RPC_STATUS RPCSS_Initialize(void)
+ {
+@@ -207,1 +209,2 @@
++#ifndef RENIUM_HOST
+ static DWORD WINAPI service_handler( DWORD ctrl, DWORD event_type, LPVOID event_data, LPVOID context )
+@@ -284,1 +287,2 @@
+ }
++#endif
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1109,1 +1109,2 @@
++#ifndef RENIUM_HOST
+ /* Performs the rename operations dictated in %SystemRoot%\Wininit.ini.
+@@ -1576,1 +1577,3 @@
++#endif
++
+ static void update_user_profile(void)
+@@ -1612,1 +1615,2 @@
++#ifndef RENIUM_HOST
+ /* Install our 64-bit wine.inf without a desktop or another process. */
+@@ -1875,1 +1879,2 @@
+ }
++#endif
+--- /dev/null
++++ b/programs/reniumhost/Makefile.in
+@@ -0,0 +1,16 @@
++MODULE       = reniumhost.exe
++PARENTSRC    = ../rpcss
++IMPORTS      = ntoskrnl rpcrt4 advapi32 ws2_32 kernelbase
++DELAYIMPORTS = shell32 setupapi wininet
++EXTRADEFS    = -DRENIUM_HOST
++EXTRADLLFLAGS = -mwindows
++ENABLE_ARCHS = $(HOST_ARCH)
++
++SOURCES = \
++	epm.idl \
++	epmp.c \
++	host.c \
++	irot.idl \
++	irotp.c \
++	irpcss.idl \
++	rpcss_main.c

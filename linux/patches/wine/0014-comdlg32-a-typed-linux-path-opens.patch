@@ -1,0 +1,24 @@
+comdlg32: A typed or pasted Linux path opens.
+
+/home/... was refused in the file box: "Invalid character(s) in path".
+
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -637,7 +637,16 @@
+         WCHAR canon_filename[MAX_PATH];
+         psf_parent = NULL;
+ 
+-        COMDLG32_GetCanonicalPath(current_folder, fn_iter, canon_filename);
++        if(fn_iter[0] == '/')
++        {
++            /* A path of the system that Wine runs on, typed or pasted. */
++            WCHAR path[MAX_PATH] = L"Z:", *c;
++
++            lstrcpynW(path + 2, fn_iter, MAX_PATH - 2);
++            for(c = path; *c; c++) if(*c == '/') *c = '\\';
++            COMDLG32_GetCanonicalPath(current_folder, path, canon_filename);
++        }
++        else COMDLG32_GetCanonicalPath(current_folder, fn_iter, canon_filename);
+ 
+         if( (This->options & FOS_NOVALIDATE) &&
+             !(This->options & FOS_FILEMUSTEXIST) )

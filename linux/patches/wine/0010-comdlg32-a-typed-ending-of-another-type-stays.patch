@@ -1,0 +1,22 @@
+comdlg32: An ending of another file type of the save box stays.
+
+"name.rbxlx" became "name.rbxlx.rbxl" when the type shown was .rbxl.
+
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -671,8 +671,14 @@
+             {
+                 if(newext)
+                 {
++                    /* An ending of another file type of this dialog stays, as it does on Windows. */
+                     WCHAR *ext = PathFindExtensionW(canon_filename);
+-                    if(lstrcmpiW(ext, newext))
++                    BOOL known = !lstrcmpiW(ext, newext);
++                    UINT i;
++
++                    for(i = 0; i < This->filterspec_count; i++)
++                        known |= lstrcmpW(This->filterspecs[i].pszSpec, L"*.*") && PathMatchSpecW(canon_filename, This->filterspecs[i].pszSpec);
++                    if(!known)
+                         lstrcatW(canon_filename, newext);
+                 }
+             }

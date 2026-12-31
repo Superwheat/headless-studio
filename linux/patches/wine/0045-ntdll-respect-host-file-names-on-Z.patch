@@ -1,0 +1,88 @@
+ntdll: Preserve Linux file names on the host drive.
+
+A Save As to world.rbxlx could overwrite World.rbxlx. The same applied
+to a listener's port file, which was then deleted on exit. Use Wine's
+Unix lookup on Z: and keep trailing dots and spaces in its components.
+Keep Windows lookup for DLL imports. Studio imports MSVCP140.dll and
+ships the file as msvcp140.dll. Keep it in the running program's own
+folder, too. Studio asks for textures/TerrainTools/mtrl_Asphalt.png and
+has mtrl_asphalt.png, and games name Studio's files as they like.
+
+--- a/dlls/ntdll/unixlib.h
++++ b/dlls/ntdll/unixlib.h
+@@ -23,2 +23,4 @@
+
++#define OBJ_WINE_DLL 0x40000000
++
+ #include "wine/unixlib.h"
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -2693,3 +2693,3 @@ static NTSTATUS open_dll_file( UNICODE_STRING *nt_name, WINE_MODREF **pwm, HANDLE *mapping,
+
+-    InitializeObjectAttributes( &attr, nt_name, OBJ_CASE_INSENSITIVE, 0, NULL );
++    InitializeObjectAttributes( &attr, nt_name, OBJ_CASE_INSENSITIVE | OBJ_WINE_DLL, 0, NULL );
+     if ((status = NtOpenFile( &handle, GENERIC_READ | SYNCHRONIZE, &attr, &io,
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -3389,2 +3389,20 @@
+ 
++/* A program finds the files that came with it in upper and lower case, also on the host drive. */
++static BOOL in_program_folder( const WCHAR *name, int len )
++{
++    const WCHAR *path;
++    int count;
++
++    if (!peb || !peb->ProcessParameters || !(path = peb->ProcessParameters->ImagePathName.Buffer)) return FALSE;
++    count = peb->ProcessParameters->ImagePathName.Length / sizeof(WCHAR);
++    if (count > 4 && path[0] == '\\' && path[1] == '\\' && path[2] == '?' && path[3] == '\\')
++    {
++        path += 4;
++        count -= 4;
++    }
++    while (count && path[count - 1] != '\\') count--;
++    return count > 3 && len >= count && !wcsnicmp( name, path, count );
++}
++
++
+ /******************************************************************************
+@@ -3437,2 +3455,5 @@
+     }
++    if (pos == 2 && prefix[0] == 'z' && prefix[1] == ':' && !(attr->Attributes & OBJ_WINE_DLL) &&
++        !in_program_folder( name, name_len ))
++        is_unix = TRUE;
+     prefix_len = pos;
+@@ -3570,2 +3591,4 @@
+ {
++    BOOL unix_path = ((path[4] == 'Z' || path[4] == 'z') && path[5] == ':') ||
++                     !wcsncmp( path, unix_prefixW, ARRAY_SIZE(unix_prefixW) );
+     WCHAR *p, *start, *next;
+@@ -3630,3 +3653,3 @@
+             /* remove last dot in previous dir name */
+-            if (p > start && p[-1] == '.') memmove( p-1, p, (wcslen(p) + 1) * sizeof(WCHAR) );
++            if (!unix_path && p > start && p[-1] == '.') memmove( p-1, p, (wcslen(p) + 1) * sizeof(WCHAR) );
+             else p++;
+@@ -3636,3 +3659,3 @@
+     /* remove trailing spaces and dots (yes, Windows really does that, don't ask) */
+-    while (p > start && (p[-1] == ' ' || p[-1] == '.')) p--;
++    while (!unix_path && p > start && (p[-1] == ' ' || p[-1] == '.')) p--;
+     *p = 0;
+@@ -4353,2 +4376,3 @@
+                                          options & FILE_OPEN_REPARSE_POINT );
++    new_attr.Attributes &= ~OBJ_WINE_DLL;
+ 
+--- a/dlls/ntdll/path.c
++++ b/dlls/ntdll/path.c
+@@ -420,2 +420,3 @@ static inline void collapse_path( WCHAR *path, UINT mark )
+ {
++    BOOL unix_path = (path[0] == 'Z' || path[0] == 'z') && path[1] == ':';
+     WCHAR *p, *next;
+@@ -476,3 +477,3 @@
+             /* remove last dot in previous dir name */
+-            if (p > path + mark && p[-1] == '.') memmove( p-1, p, (wcslen(p) + 1) * sizeof(WCHAR) );
++            if (!unix_path && p > path + mark && p[-1] == '.') memmove( p-1, p, (wcslen(p) + 1) * sizeof(WCHAR) );
+             else p++;
+@@ -482,3 +483,3 @@
+     /* remove trailing spaces and dots (yes, Windows really does that, don't ask) */
+-    while (p > path + mark && (p[-1] == ' ' || p[-1] == '.')) p--;
++    while (!unix_path && p > path + mark && (p[-1] == ' ' || p[-1] == '.')) p--;
+     *p = 0;

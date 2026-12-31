@@ -1,0 +1,452 @@
+ntdll: Give back pages of zeros when the process rests.
+
+Programs clear large tables and buffers and use little of them, and a page of
+zeros takes as much memory as any other. Studio has 20 MiB of them after its
+start and 35 in Play. Linux makes such a page by itself at its next use, so give
+them back along with what the C library has freed. A page of an image has what is
+in its file then and is cleared again where that isn't zeros.
+
+Nobody may write to a page between the look at it and its return. Let all
+threads stand still in a signal handler for that moment, about a millisecond.
+They take no system APC there either, so no read ends in such a page. When one
+doesn't come within 10 ms or can't be asked, all go on and the pages stay until
+the next time.
+
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -126,6 +126,10 @@
+     void        *start;             /* thread entry point */
+     void        *param;             /* thread entry point parameter */
+     struct list  entry;             /* entry in TEB list */
++    struct list  thread_entry;      /* entry in the list of all threads */
++    int          unix_tid;          /* kernel thread id, -1 while the thread starts */
++    int          stopping;          /* last round in which the thread was asked to stand still, */
++    int          stopped;           /* and in which it did */
+     char         debug_info[0x800]; /* debug_info structure */
+     char         signal_stack[];    /* signal stack */
+     /* char kernel_stack[] */
+@@ -231,6 +235,9 @@
+ extern int inproc_device_fd;
+ extern timeout_t server_start_time;
+ extern sigset_t server_block_set;
++#ifdef __linux__
++#define SIGSTOPTHREAD (SIGRTMIN + 6)  /* makes a thread stand still, see virtual_trim_zeros */
++#endif
+ extern pthread_mutex_t fd_cache_mutex;
+ extern struct _KUSER_SHARED_DATA *user_shared_data;
+ extern ULONG process_cookie;
+@@ -341,6 +348,7 @@
+ extern SIZE_T virtual_uninterrupted_read_memory( const void *addr, void *buffer, SIZE_T size );
+ extern NTSTATUS virtual_uninterrupted_write_memory( void *addr, const void *buffer, SIZE_T size );
+ extern void virtual_trim_copies(void);
++extern void virtual_trim_zeros(void);
+ extern void virtual_set_force_exec( BOOL enable );
+ extern void virtual_enable_write_exceptions( BOOL enable );
+ extern void virtual_fill_image_information( const struct pe_image_info *pe_info,
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1728,6 +1728,9 @@
+     sigaddset( &server_block_set, SIGUSR1 );
+     sigaddset( &server_block_set, SIGUSR2 );
+     sigaddset( &server_block_set, SIGCHLD );
++#ifdef __linux__
++    sigaddset( &server_block_set, SIGSTOPTHREAD );
++#endif
+     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
+ 
+     /* receive the first thread request fd on the main socket */
+@@ -1765,7 +1768,7 @@
+     SERVER_START_REQ( init_first_thread )
+     {
+         req->unix_pid    = getpid();
+-        req->unix_tid    = get_unix_tid();
++        req->unix_tid    = data->unix_tid = get_unix_tid();
+         req->reply_fd    = reply_pipe;
+         req->wait_fd     = data->wait_fd[1];
+         req->debug_level = (TRACE_ON(server) != 0);
+@@ -1875,7 +1878,7 @@
+ 
+     SERVER_START_REQ( init_thread )
+     {
+-        req->unix_tid  = get_unix_tid();
++        req->unix_tid  = data->unix_tid = get_unix_tid();
+         req->teb       = wine_server_client_ptr( teb64 ? (void *)teb64 : (void *)data->teb );
+         req->reply_fd  = reply_pipe;
+         req->wait_fd   = data->wait_fd[1];
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1357,6 +1357,7 @@
+     pthread_attr_setguardsize( &attr, 0 );
+     pthread_attr_setscope( &attr, PTHREAD_SCOPE_SYSTEM ); /* force creating a kernel thread */
+     InterlockedIncrement( &nb_threads );
++    data->unix_tid = -1;  /* until the new thread sets it */
+     if (pthread_create( &pthread_id, &attr, (void * (*)(void *))server_init_thread, data ))
+     {
+         InterlockedDecrement( &nb_threads );
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2817,6 +2817,9 @@
+     signal_alloc_thread( teb );
+ 
+     sig_act.sa_mask = server_block_set;
++#ifdef __linux__
++    sigdelset( &sig_act.sa_mask, SIGSTOPTHREAD );  /* a suspended thread waits in its handler */
++#endif
+     sig_act.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+ 
+     sig_act.sa_sigaction = int_handler;
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -1032,6 +1032,7 @@
+     virtual_trim_copies();
+     malloc_trim( 0 );
+ #endif
++    virtual_trim_zeros();
+     return STATUS_SUCCESS;
+ }
+ 
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -27,6 +27,7 @@
+ #include <assert.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <limits.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -36,7 +37,9 @@
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/mman.h>
++#include <time.h>
+ #ifdef __linux__
++# include <linux/futex.h>
+ # include <sys/sendfile.h>
+ #endif
+ #include <sys/ioctl.h>
+@@ -202,6 +205,7 @@
+ static int teb_block_pos;
+ static size_t teb_block_size;
+ static struct list teb_list = LIST_INIT( teb_list );
++static struct list thread_list = LIST_INIT( thread_list );
+ 
+ #define ROUND_ADDR(addr,mask) ((void *)((UINT_PTR)(addr) & ~(UINT_PTR)(mask)))
+ #define ROUND_SIZE(addr,size,mask) (((SIZE_T)(size) + ((UINT_PTR)(addr) & (mask)) + (mask)) & ~(UINT_PTR)(mask))
+@@ -4038,6 +4042,7 @@
+     data->wait_fd[0] = -1;
+     data->wait_fd[1] = -1;
+     data->alert_fd   = -1;
++    list_add_head( &thread_list, &data->thread_entry );
+ #ifdef VALGRIND_STACK_REGISTER
+     VALGRIND_STACK_REGISTER( (char *)data + signal_stack_mask + 1, (char *)data + kernel_stack_size );
+ #endif
+@@ -4336,6 +4341,9 @@
+     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+ 
+  done:
++    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++    list_remove( &data->thread_entry );
++    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+     size = 0;
+     ptr = data;
+     NtFreeVirtualMemory( GetCurrentProcess(), &ptr, &size, MEM_RELEASE );
+@@ -6098,6 +6106,298 @@
+ }
+ #endif
+ 
++#ifdef __linux__
++
++static int stop_round;      /* odd while the threads have to stand still, a futex */
++static int stop_arrived;    /* how many do, a futex */
++static int stop_expected;
++
++static int futex( int *addr, int op, int val, const struct timespec *timeout )
++{
++    return syscall( __NR_futex, addr, op, val, timeout, NULL, 0 );
++}
++
++/* From its arrival to the end of the round a thread writes to nothing but its signal stack. */
++static void stop_handler( int signal )
++{
++    int round = __atomic_load_n( &stop_round, __ATOMIC_SEQ_CST ), err = errno;
++    struct thread_data *data = get_thread_data();
++
++    if (data && (round & 1))
++    {
++        __atomic_store_n( &data->stopped, round, __ATOMIC_SEQ_CST );
++        if (__atomic_add_fetch( &stop_arrived, 1, __ATOMIC_SEQ_CST ) == __atomic_load_n( &stop_expected, __ATOMIC_SEQ_CST ))
++            futex( &stop_arrived, FUTEX_WAKE_PRIVATE, 1, NULL );
++        while (__atomic_load_n( &stop_round, __ATOMIC_SEQ_CST ) == round)
++            futex( &stop_round, FUTEX_WAIT_PRIVATE, round, NULL );
++    }
++    errno = err;
++}
++
++static UINT64 get_monotonic_time(void)
++{
++    struct timespec now;
++    clock_gettime( CLOCK_MONOTONIC, &now );
++    return now.tv_sec * (UINT64)1000000000 + now.tv_nsec;
++}
++
++/***********************************************************************
++ *           stop_threads
++ *
++ * Let all other threads stand still until resume_threads. Returns with virtual_mutex if they do.
++ * Signals must be blocked.
++ */
++static BOOL stop_threads( struct thread_data *self )
++{
++    int arrived, expected = 0, round, running;
++    struct timespec timeout = { 0, 1000000 };
++    struct thread_data *data;
++    UINT64 end = get_monotonic_time() + 10000000;
++
++    stop_arrived = 0;
++    stop_expected = INT_MAX;
++    round = __atomic_add_fetch( &stop_round, 1, __ATOMIC_SEQ_CST );
++    do
++    {
++        /* who holds the mutex now doesn't stand still */
++        if (!pthread_mutex_trylock( &virtual_mutex ))
++        {
++            running = 0;
++            LIST_FOR_EACH_ENTRY( data, &thread_list, struct thread_data, thread_entry )
++            {
++                BOOL asked = data->stopping == round;
++
++                if (data == self || __atomic_load_n( &data->stopped, __ATOMIC_SEQ_CST ) == round) continue;
++                if (!data->unix_tid) continue;  /* nobody runs on it yet, and who makes it is another thread */
++                if (data->unix_tid == -1) running++;
++                else if (!syscall( __NR_tgkill, getpid(), data->unix_tid, asked ? 0 : SIGSTOPTHREAD ))
++                {
++                    running++;
++                    if (!asked) expected++;
++                    data->stopping = round;
++                }
++                else if (errno != ESRCH)  /* too many signals wait already, so it goes on */
++                {
++                    mutex_unlock( &virtual_mutex );
++                    return FALSE;
++                }
++            }
++            if (!running) return TRUE;
++            mutex_unlock( &virtual_mutex );
++        }
++        __atomic_store_n( &stop_expected, expected, __ATOMIC_SEQ_CST );
++        if ((arrived = __atomic_load_n( &stop_arrived, __ATOMIC_SEQ_CST )) < expected)
++            futex( &stop_arrived, FUTEX_WAIT_PRIVATE, arrived, &timeout );
++    }
++    while (get_monotonic_time() < end);
++    return FALSE;
++}
++
++static void resume_threads(void)
++{
++    __atomic_add_fetch( &stop_round, 1, __ATOMIC_SEQ_CST );
++    futex( &stop_round, FUTEX_WAKE_PRIVATE, INT_MAX, NULL );
++}
++
++struct zero_scan
++{
++    struct thread_data *self;
++    int pagemap;
++    char *next;                 /* where to go on */
++    unsigned int count;
++    unsigned int pages;
++    struct
++    {
++        char *base;
++        size_t size;
++    } runs[512];
++};
++
++/* The part of a view in which pages of zeros can go, and the protection they have there: private memory
++ * without the stacks on which this thread and the signal handlers run, and the data of an image. */
++static BYTE get_zero_range( const struct zero_scan *scan, const struct file_view *view, char **start, char **end )
++{
++    const struct thread_data *data;
++
++    if (view->protect & (VPROT_SYSTEM | VPROT_WRITEWATCH)) return 0;
++    *start = view->base;
++    *end = *start + view->size;
++    if (view->protect & SEC_IMAGE) return VPROT_COMMITTED | VPROT_READ | VPROT_WRITECOPY;
++    if (!is_view_valloc( view )) return 0;
++    if (view->size == signal_stack_mask + 1 + kernel_stack_size)
++    {
++        LIST_FOR_EACH_ENTRY( data, &thread_list, struct thread_data, thread_entry )
++        {
++            if (data != view->base) continue;
++            *start += signal_stack_mask + 1;
++            if (data == scan->self) return 0;
++            break;
++        }
++    }
++    return VPROT_COMMITTED | VPROT_READ | VPROT_WRITE;
++}
++
++static BOOL is_zero_page( const char *page )
++{
++    return !*(const UINT64 *)page && !memcmp( page, page + sizeof(UINT64), host_page_size - sizeof(UINT64) );
++}
++
++/* Look for pages of zeros, no more than 64 MiB further at a time. virtual_mutex must be held. */
++static void find_zero_pages( struct zero_scan *scan )
++{
++    struct wine_rb_entry *ptr = views_tree.root, *first = NULL;
++    unsigned int budget = 0x4000;
++    UINT64 pagemap[256];
++    BYTE vprot, wanted;
++
++    while (ptr)
++    {
++        struct file_view *view = WINE_RB_ENTRY_VALUE( ptr, struct file_view, entry );
++
++        if ((char *)view->base + view->size > scan->next)
++        {
++            first = ptr;
++            ptr = ptr->left;
++        }
++        else ptr = ptr->right;
++    }
++
++    for (ptr = first; ptr; ptr = rb_next( ptr ))
++    {
++        struct file_view *view = WINE_RB_ENTRY_VALUE( ptr, struct file_view, entry );
++        char *base, *end, *range_end;
++
++        if (!(wanted = get_zero_range( scan, view, &base, &end ))) continue;
++        for (base = max( base, scan->next ); base < end; base = range_end)
++        {
++            range_end = base + get_vprot_range_size( base, end - base, 0xff, &vprot );
++            if (vprot != wanted) continue;
++            while (base < range_end)
++            {
++                size_t i, count = min( ARRAY_SIZE(pagemap), (range_end - base) / host_page_size );
++                ssize_t len = pread( scan->pagemap, pagemap, count * sizeof(*pagemap),
++                                     (UINT_PTR)base / host_page_size * sizeof(*pagemap) );
++
++                if (len != count * sizeof(*pagemap)) break;
++                for (i = 0; i < count; i++, base += host_page_size)
++                {
++                    /* present, not of a file or shared, and nobody else's as the system's own page of zeros is */
++                    if (pagemap[i] >> 61 != 4 || !(pagemap[i] >> 56 & 1) || !is_zero_page( base )) continue;
++                    if (!scan->count || scan->runs[scan->count - 1].base + scan->runs[scan->count - 1].size != base)
++                    {
++                        if (scan->count == ARRAY_SIZE(scan->runs)) goto done;
++                        scan->runs[scan->count].base = base;
++                        scan->runs[scan->count++].size = 0;
++                    }
++                    scan->runs[scan->count - 1].size += host_page_size;
++                    if (++scan->pages < 2048) continue;
++                    base += host_page_size;
++                    goto done;
++                }
++                if (budget > count) budget -= count;
++                else goto done;
++            }
++        }
++        continue;
++    done:
++        scan->next = base;
++        return;
++    }
++    scan->next = NULL;
++}
++
++/* All threads stand still and virtual_mutex is held. */
++static void release_zero_pages( const struct zero_scan *scan )
++{
++    unsigned int i;
++
++    for (i = 0; i < scan->count; i++)
++    {
++        const struct file_view *view;
++        char *base = scan->runs[i].base, *end = base + scan->runs[i].size, *view_start, *view_end, *start;
++        BYTE vprot, wanted;
++
++        if (!(view = find_view( base, end - base ))) continue;
++        if (!(wanted = get_zero_range( scan, view, &view_start, &view_end ))) continue;
++        if (base < view_start || get_vprot_range_size( base, end - base, 0xff, &vprot ) < end - base) continue;
++        if (vprot != wanted) continue;
++        while (base < end)
++        {
++            if (!is_zero_page( base ))
++            {
++                base += host_page_size;
++                continue;
++            }
++            for (start = base; base < end && is_zero_page( base ); base += host_page_size) /* nothing */;
++            madvise( start, base - start, MADV_DONTNEED );
++            if (!(view->protect & SEC_IMAGE)) continue;
++            /* what is in the image's file is there again */
++            for (; start < base; start += host_page_size) if (!is_zero_page( start )) memset( start, 0, host_page_size );
++        }
++    }
++}
++
++/***********************************************************************
++ *           virtual_trim_zeros
++ *
++ * Give pages of zeros back to the system, which makes them again at their next use.
++ */
++void virtual_trim_zeros(void)
++{
++    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
++    static BOOL ready;
++    static UINT64 next_time;
++    struct zero_scan scan = { get_thread_data(), -1 };
++    sigset_t sigset;
++    UINT64 start;
++
++    if (is_wow64() || process_exiting || pthread_mutex_trylock( &mutex )) return;
++
++    /* a program can call this very often: spend at most a twentieth of the time on it */
++    if ((start = get_monotonic_time()) < next_time) goto done;
++    if (!ready)
++    {
++        struct sigaction act = { .sa_handler = stop_handler, .sa_mask = server_block_set, .sa_flags = SA_RESTART | SA_ONSTACK };
++        if (sigaction( SIGSTOPTHREAD, &act, NULL )) goto done;
++        ready = TRUE;
++    }
++    if ((scan.pagemap = open( "/proc/self/pagemap", O_RDONLY | O_CLOEXEC )) == -1) goto done;
++    do
++    {
++        scan.count = scan.pages = 0;
++        do
++        {
++            server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++            find_zero_pages( &scan );
++            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++        }
++        while (scan.next && scan.pages < 2048 && scan.count < ARRAY_SIZE(scan.runs));
++        if (!scan.count) break;
++
++        pthread_sigmask( SIG_BLOCK, &server_block_set, &sigset );
++        if (stop_threads( scan.self ))
++        {
++            release_zero_pages( &scan );
++            mutex_unlock( &virtual_mutex );
++        }
++        else scan.next = NULL;
++        resume_threads();
++        pthread_sigmask( SIG_SETMASK, &sigset, NULL );
++    }
++    while (scan.next);
++    close( scan.pagemap );
++    next_time = get_monotonic_time();
++    next_time += (next_time - start) * 20;
++done:
++    pthread_mutex_unlock( &mutex );
++}
++
++#else
++
++void virtual_trim_zeros(void) { }
++
++#endif
++
+ static int compare_working_set_info_ref( const void *a, const void *b )
+ {
+     const struct working_set_info_ref *r1 = a, *r2 = b;

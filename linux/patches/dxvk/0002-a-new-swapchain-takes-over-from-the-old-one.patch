@@ -1,0 +1,54 @@
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index efb0e41..ea1faca 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -922,7 +922,13 @@ namespace dxvk {
+     if (m_timingMode.presentStage)
+       Logger::info(str::format("Presenter: Using present stage ", VkPresentStageFlagBitsEXT(m_timingMode.presentStage)));
+ 
+-    if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain))) {
++    // Nvidia needs about 40 ms for a swap chain on a window that has none,
++    // and 6 ms for one that takes over from another: a window being resized.
++    swapInfo.oldSwapchain = m_oldSwapchain;
++    status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain);
++    m_vkd->vkDestroySwapchainKHR(m_vkd->device(), std::exchange(m_oldSwapchain, VK_NULL_HANDLE), nullptr);
++
++    if (status) {
+       Logger::err(str::format("Presenter: Failed to create Vulkan swapchain: ", status));
+       return status;
+     }
+@@ -2042,8 +2048,11 @@ namespace dxvk {
+     }
+ 
+     // The conditional is here because some third party layers don't properly handle null swapchains
++    if (m_oldSwapchain && m_swapchain)
++      m_vkd->vkDestroySwapchainKHR(m_vkd->device(), m_oldSwapchain, nullptr);
++
+     if (m_swapchain)
+-      m_vkd->vkDestroySwapchainKHR(m_vkd->device(), m_swapchain, nullptr);
++      m_oldSwapchain = m_swapchain;
+ 
+     m_images.clear();
+     m_semaphores.clear();
+@@ -2074,6 +2083,9 @@ namespace dxvk {
+ 
+ 
+   void Presenter::destroySurface() {
++    if (m_oldSwapchain)
++      m_vkd->vkDestroySwapchainKHR(m_vkd->device(), std::exchange(m_oldSwapchain, VK_NULL_HANDLE), nullptr);
++
+     m_vki->vkDestroySurfaceKHR(m_vki->instance(), m_surface, nullptr);
+ 
+     m_surface = VK_NULL_HANDLE;
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index 008e4c3..7a7a66a 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -364,6 +364,7 @@ namespace dxvk {
+ 
+     VkSurfaceKHR                m_surface     = VK_NULL_HANDLE;
+     VkSwapchainKHR              m_swapchain   = VK_NULL_HANDLE;
++    VkSwapchainKHR              m_oldSwapchain = VK_NULL_HANDLE;
+ 
+     VkFullScreenExclusiveEXT    m_fullscreenMode = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+ 

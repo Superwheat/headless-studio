@@ -1,0 +1,18 @@
+Start on a system without libfontconfig
+
+A bare server or CI image has no libfontconfig. The search for a stand-in
+for a missing font used it without looking whether it was there, called a
+null pointer while the window part of a process started, and left that
+process without a desktop.
+
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -1185,7 +1185,7 @@
+ {
+     FcPattern *ret = NULL, *tmp, *pattern;
+     FcResult result;
+-    if (*cached) return *cached;
++    if (*cached || !fontconfig_enabled) return *cached;
+     pattern = pFcPatternCreate();
+     pFcPatternAddString( pattern, FC_FAMILY, (const FcChar8 *)name );
+     pFcPatternAddString( pattern, FC_NAMELANG, (const FcChar8 *)"en-us" );

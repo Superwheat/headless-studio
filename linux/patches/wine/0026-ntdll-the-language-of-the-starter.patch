@@ -1,0 +1,24 @@
+ntdll: The person's language as Renium's starter found it.
+
+setlocale() knows only languages the system has made files for, and then everything is English. The desktop can name the
+language without them, in LANGUAGE too, and the starter reads both (linux/launcher/src/main.rs). It is the system's
+language as well, because GetUserDefaultLocaleName() answers with that one.
+
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -734,8 +734,13 @@
+     char *p;
+ 
+     setlocale( LC_ALL, "" );
+-    if (!unix_to_win_locale( setlocale( LC_CTYPE, NULL ), system_locale )) system_locale[0] = 0;
+-    if (!unix_to_win_locale( setlocale( LC_MESSAGES, NULL ), user_locale )) user_locale[0] = 0;
++    if (getenv( "RENIUM_LANGUAGE" ) && unix_to_win_locale( getenv( "RENIUM_LANGUAGE" ), user_locale ))
++        strcpy( system_locale, user_locale );
++    else
++    {
++        if (!unix_to_win_locale( setlocale( LC_CTYPE, NULL ), system_locale )) system_locale[0] = 0;
++        if (!unix_to_win_locale( setlocale( LC_MESSAGES, NULL ), user_locale )) user_locale[0] = 0;
++    }
+ 
+ #ifdef __APPLE__
+     if (!system_locale[0])

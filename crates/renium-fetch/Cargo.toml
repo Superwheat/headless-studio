@@ -1,0 +1,23 @@
+[package]
+name = "renium-fetch"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Fetches Roblox Studio from Roblox's own server; for Windows, and for the starters on Linux and the Mac."
+
+[dependencies]
+anyhow = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+md-5 = "0.10"
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+
+[target.'cfg(windows)'.dependencies]
+percent-encoding = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(not(windows))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "socks-proxy"] }

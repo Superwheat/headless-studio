@@ -1,0 +1,38 @@
+server: Ask Linux for the resolved name of an open file.
+
+realpath checks every part of the name on each open. Linux already did
+that work. Use the resulting name when it still refers to this device
+and inode, falling back to realpath if it changed or proc is unavailable.
+
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -1894,2 +1894,22 @@
++/* Linux already resolved the name when it opened the file. */
++static char *resolved_fd_name( int fd, const struct stat *st, const char *path )
++{
++#ifdef __linux__
++    char link[32], name[PATH_MAX];
++    struct stat check;
++    ssize_t len;
++
++    snprintf( link, sizeof(link), "/proc/self/fd/%d", fd );
++    len = readlink( link, name, sizeof(name) );
++    if (len > 0 && len < sizeof(name) && name[0] == '/')
++    {
++        name[len] = 0;
++        if (!lstat( name, &check ) && check.st_dev == st->st_dev && check.st_ino == st->st_ino)
++            return strdup( name );
++    }
++#endif
++    return realpath( path, NULL );
++}
++
+ /* open() wrapper that returns a struct fd with no fd user set */
+ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_name,
+@@ -2003,5 +2023,5 @@
+         if ((path = dup_fd_name( root, name )))
+         {
+-            fd->unix_name = realpath( path, NULL );
++            fd->unix_name = resolved_fd_name( fd->unix_fd, &st, path );
+             free( path );
+         }

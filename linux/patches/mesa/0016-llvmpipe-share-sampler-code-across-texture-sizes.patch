@@ -1,0 +1,275 @@
+llvmpipe: Share sampler code across texture sizes
+
+A scene with many mip layouts used to compile and load the same sampling
+operation once per layout. Read dimensions, strides and mip offsets from
+the texture state already selected by the descriptor. Keep the data
+pointer on the view, as before. Format, target, filtering and sample
+operations still specialize the generated code. Keep the first mip a
+constant for views starting at level zero.
+
+Use the same key for the disk cache and the compiled functions owned by
+the sampler matrix. The existing matrix lock protects compilation. Only
+the keys and lookup table need freeing here, since the matrix already
+owns the JIT modules.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init.h
+@@ -52,5 +52,4 @@
+
+ struct lp_cached_code;
+-struct lp_jit_texture;
+ struct lp_context_ref;
+
+@@ -92,5 +91,5 @@
+
+    LLVMValueRef texture_descriptor;
+-   struct lp_jit_texture *texture_dynamic_state;
++   LLVMValueRef texture_dynamic_state;
+    LLVMValueRef sampler_descriptor;
+ };
+--- a/src/gallium/auxiliary/gallivm/lp_bld_jit_sample.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_jit_sample.c
+@@ -96,4 +96,12 @@
+ }
+
++LLVMValueRef
++lp_bld_llvm_texture_state(struct gallivm_state *gallivm)
++{
++   return load_texture_functions_ptr(gallivm, gallivm->texture_descriptor,
++                                     offsetof(struct lp_image_descriptor, functions),
++                                     offsetof(struct lp_texture_functions, state.dynamic_state));
++}
++
+ static LLVMValueRef
+ widen_to_simd_width(struct gallivm_state *gallivm, LLVMValueRef value)
+--- a/src/gallium/auxiliary/gallivm/lp_bld_jit_sample.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_jit_sample.h
+@@ -48,4 +48,7 @@
+ };
+
++LLVMValueRef
++lp_bld_llvm_texture_state(struct gallivm_state *gallivm);
++
+ struct lp_build_sampler_soa *
+ lp_bld_llvm_sampler_soa_create(const struct lp_sampler_static_state *static_state,
+--- a/src/gallium/auxiliary/gallivm/lp_bld_jit_types.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_jit_types.c
+@@ -321,58 +321,12 @@
+
+    LLVMValueRef ptr;
+-   if (gallivm->texture_dynamic_state && member_index != LP_JIT_TEXTURE_BASE) {
+-      LLVMTypeRef int32 = LLVMInt32TypeInContext(gallivm->context);
+-      LLVMTypeRef int16 = LLVMInt16TypeInContext(gallivm->context);
+-      LLVMTypeRef int8 = LLVMInt8TypeInContext(gallivm->context);
+-
+-      ptr = lp_build_alloca_undef(gallivm, res_type, "");
+-
+-      switch (member_index) {
+-      case LP_JIT_SAMPLER_INDEX_DUMMY:
+-         LLVMBuildStore(builder, LLVMConstInt(int32, gallivm->texture_dynamic_state->sampler_index, false), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_VIEW_MIN_LOD:
+-         LLVMBuildStore(builder, LLVMConstReal(LLVMFloatTypeInContext(gallivm->context), gallivm->texture_dynamic_state->view_min_lod), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_WIDTH:
+-         LLVMBuildStore(builder, LLVMConstInt(int32, gallivm->texture_dynamic_state->width, false), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_HEIGHT:
+-         LLVMBuildStore(builder, LLVMConstInt(int16, gallivm->texture_dynamic_state->height, false), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_DEPTH:
+-         LLVMBuildStore(builder, LLVMConstInt(int16, gallivm->texture_dynamic_state->depth, false), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_FIRST_LEVEL:
+-         LLVMBuildStore(builder, LLVMConstInt(int8, gallivm->texture_dynamic_state->first_level, false), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_LAST_LEVEL:
+-         LLVMBuildStore(builder, LLVMConstInt(int8, gallivm->texture_dynamic_state->last_level, false), ptr);
+-         break;
+-      case LP_JIT_TEXTURE_ROW_STRIDE: {
+-         LLVMValueRef row_stride[PIPE_MAX_TEXTURE_LEVELS];
+-         for (uint32_t i = 0; i < ARRAY_SIZE(row_stride); i++)
+-            row_stride[i] = LLVMConstInt(int32, gallivm->texture_dynamic_state->row_stride[i], false);
+-         LLVMBuildStore(builder, LLVMConstArray(int32, row_stride, ARRAY_SIZE(row_stride)), ptr);
+-         break;
+-      }
+-      case LP_JIT_TEXTURE_IMG_STRIDE: {
+-         LLVMValueRef img_stride[PIPE_MAX_TEXTURE_LEVELS];
+-         for (uint32_t i = 0; i < ARRAY_SIZE(img_stride); i++)
+-            img_stride[i] = LLVMConstInt(int32, gallivm->texture_dynamic_state->img_stride[i], false);
+-         LLVMBuildStore(builder, LLVMConstArray(int32, img_stride, ARRAY_SIZE(img_stride)), ptr);
+-         break;
+-      }
+-      case LP_JIT_TEXTURE_MIP_OFFSETS: {
+-         LLVMValueRef mip_offsets[PIPE_MAX_TEXTURE_LEVELS];
+-         for (uint32_t i = 0; i < ARRAY_SIZE(mip_offsets); i++)
+-            mip_offsets[i] = LLVMConstInt(int32, gallivm->texture_dynamic_state->mip_offsets[i], false);
+-         LLVMBuildStore(builder, LLVMConstArray(int32, mip_offsets, ARRAY_SIZE(mip_offsets)), ptr);
+-         break;
+-      }
+-      }
+-   } else if (gallivm->texture_descriptor) {
++   if (gallivm->texture_descriptor) {
+       static_assert(offsetof(struct lp_image_descriptor, texture) == 0, "Invalid texture offset!");
++      /* The base belongs to the view. The sampler's other fields live
++       * in the immutable texture state selected by its descriptor.
++       */
+       LLVMValueRef texture_ptr = gallivm->texture_descriptor;
++      if (gallivm->texture_dynamic_state && member_index != LP_JIT_TEXTURE_BASE)
++         texture_ptr = gallivm->texture_dynamic_state;
+
+       LLVMTypeRef texture_ptr_type = LLVMStructGetTypeAtIndex(resources_type, LP_JIT_RES_TEXTURES);
+@@ -436,7 +390,5 @@
+                                    LLVMValueRef texture_unit_offset)
+ {
+-   if (gallivm->texture_dynamic_state) {
+-      return lp_build_const_float(gallivm, gallivm->texture_dynamic_state->view_min_lod);
+-   } else if (gallivm->texture_descriptor) {
++   if (gallivm->texture_descriptor && !gallivm->texture_dynamic_state) {
+       LLVMBuilderRef builder = gallivm->builder;
+       LLVMTypeRef float_type = LLVMFloatTypeInContext(gallivm->context);
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample.h
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample.h
+@@ -220,4 +220,5 @@
+    unsigned pot_depth:1;
+    unsigned level_zero_only:1;
++   unsigned first_level_zero:1;
+    unsigned tiled:1;
+    unsigned tiled_samples:5;
+--- a/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_sample_soa.c
+@@ -311,5 +311,5 @@
+                 struct lp_sampler_dynamic_state *dynamic_state)
+ {
+-   if (static_state->level_zero_only)
++   if (static_state->level_zero_only || static_state->first_level_zero)
+       return lp_build_const_int32(gallivm, 0);
+    else {
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.c
+@@ -37,4 +37,5 @@
+ #include "util/mesa-blake3.h"
+ #include "util/os_mman.h"
++#include "util/ralloc.h"
+
+ static const char *image_function_base_hash = "8ca89d7a4ab5830be6a1ba1140844081235b01164a8fce8316ca6a2f81f1a899";
+@@ -67,4 +68,6 @@
+          assert(view->format == PIPE_FORMAT_NONE);
+
++      /* Most views start at mip zero even when they have more levels. */
++      state.static_state.first_level_zero = !state.dynamic_state.first_level;
+       state.dynamic_state.base = NULL;
+       if (state.static_state.tiled)
+@@ -204,4 +207,10 @@
+ DERIVE_HASH_TABLE(size_function_cache_key)
+
++struct sampler_code_key {
++   uint8_t bytes[BLAKE3_KEY_LEN];
++};
++
++DERIVE_HASH_TABLE(sampler_code_key)
++
+ static struct hash_table *
+ acquire_latest_function_cache(struct lp_function_cache *cache)
+@@ -329,4 +338,5 @@
+
+    matrix->screen = screen;
++   matrix->compiled_samplers = sampler_code_key_table_create(NULL);
+
+    matrix->compile_sample_function = get_sample_function;
+@@ -363,4 +373,5 @@
+    }
+
++   _mesa_hash_table_destroy(matrix->compiled_samplers, NULL);
+    free(matrix->samplers);
+
+@@ -579,4 +590,18 @@
+
+ static void *
++compile_sampler(struct lp_sampler_matrix *matrix, struct gallivm_state *gallivm, LLVMValueRef function,
++                const char *func_name, bool needs_caching, uint8_t cache_key[BLAKE3_KEY_LEN])
++{
++   /* Views with different layouts use the same code. Keep one module per
++    * disk key for the life of this matrix, even with the disk cache off.
++    */
++   simple_mtx_assert_locked(&matrix->lock);
++   void *ptr = compile_function(matrix, gallivm, function, func_name, needs_caching, cache_key);
++   _mesa_hash_table_insert(matrix->compiled_samplers,
++                           ralloc_memdup(matrix->compiled_samplers, cache_key, BLAKE3_KEY_LEN), ptr);
++   return ptr;
++}
++
++static void *
+ compile_sample_function(struct lp_sampler_matrix *matrix, struct lp_texture_handle_state *texture,
+                         struct lp_static_sampler_state *sampler, uint32_t sample_key)
+@@ -640,9 +665,13 @@
+    _mesa_blake3_init(&hash_ctx);
+    _mesa_blake3_update(&hash_ctx, sample_function_base_hash, strlen(sample_function_base_hash));
+-   _mesa_blake3_update(&hash_ctx, texture, sizeof(*texture));
++   _mesa_blake3_update(&hash_ctx, &texture->static_state, sizeof(texture->static_state));
+    _mesa_blake3_update(&hash_ctx, sampler, sizeof(*sampler));
+    _mesa_blake3_update(&hash_ctx, &sample_key, sizeof(sample_key));
+    _mesa_blake3_final(&hash_ctx, cache_key);
+
++   struct hash_entry *entry = _mesa_hash_table_search(matrix->compiled_samplers, cache_key);
++   if (entry)
++      return entry->data;
++
+    struct lp_cached_code cached = { 0 };
+    lp_disk_cache_find_shader(matrix->screen, &cached, cache_key);
+@@ -658,5 +687,5 @@
+    if (!needs_caching) {
+       gallivm_stub_func(gallivm, function);
+-      return compile_function(matrix, gallivm, function, "sample", false, cache_key);
++      return compile_sampler(matrix, gallivm, function, "sample", false, cache_key);
+    }
+
+@@ -723,5 +752,5 @@
+    LLVMPositionBuilderAtEnd(gallivm->builder, block);
+
+-   gallivm->texture_dynamic_state = &texture->dynamic_state;
++   gallivm->texture_dynamic_state = lp_bld_llvm_texture_state(gallivm);
+
+    LLVMValueRef texel_out[5] = { 0 };
+@@ -747,5 +776,5 @@
+    free(sampler_soa);
+
+-   return compile_function(matrix, gallivm, function, "sample", needs_caching, cache_key);
++   return compile_sampler(matrix, gallivm, function, "sample", needs_caching, cache_key);
+ }
+
+@@ -757,7 +786,11 @@
+    _mesa_blake3_init(&hash_ctx);
+    _mesa_blake3_update(&hash_ctx, size_function_base_hash, strlen(size_function_base_hash));
+-   _mesa_blake3_update(&hash_ctx, texture, sizeof(*texture));
++   _mesa_blake3_update(&hash_ctx, &texture->static_state, sizeof(texture->static_state));
+    _mesa_blake3_update(&hash_ctx, &samples, sizeof(samples));
+    _mesa_blake3_final(&hash_ctx, cache_key);
++
++   struct hash_entry *entry = _mesa_hash_table_search(matrix->compiled_samplers, cache_key);
++   if (entry)
++      return entry->data;
+
+    struct lp_cached_code cached = { 0 };
+@@ -816,5 +849,5 @@
+    LLVMPositionBuilderAtEnd(gallivm->builder, block);
+
+-   gallivm->texture_dynamic_state = &texture->dynamic_state;
++   gallivm->texture_dynamic_state = lp_bld_llvm_texture_state(gallivm);
+
+    LLVMValueRef out_sizes[4] = { 0 };
+@@ -833,5 +866,5 @@
+    free(sampler_soa);
+
+-   return compile_function(matrix, gallivm, function, "size", needs_caching, cache_key);
++   return compile_sampler(matrix, gallivm, function, "size", needs_caching, cache_key);
+ }
+
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.h
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.h
+@@ -72,4 +72,5 @@
+    void *compile_size_function;
+    struct lp_function_cache caches[LP_FUNCTION_CACHE_COUNT];
++   struct hash_table *compiled_samplers;
+
+    simple_mtx_t lock;

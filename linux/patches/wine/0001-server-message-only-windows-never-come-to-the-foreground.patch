@@ -1,0 +1,23 @@
+server: Message-only windows never come to the foreground.
+
+Studio's engine keeps its main window under HWND_MESSAGE and shows it. Wine then gave that window
+the foreground, and the keyboard went away from the program the person was in. Windows never does.
+
+A pop-up window that moves into a child of such a window is as hidden. The engine does that with
+every message of its own.
+
+--- a/server/window.c
++++ b/server/window.c
+@@ -858,9 +858,11 @@
+ struct thread *make_window_foreground( struct desktop *desktop, user_handle_t window,
+                                        int *is_desktop, int *set_foreground )
+ {
+-    struct window *win = get_user_object( window, NTUSER_OBJ_WINDOW );
++    struct window *win = get_user_object( window, NTUSER_OBJ_WINDOW ), *parent;
+ 
+     if (!win || !win->thread || win->desktop != desktop || is_child( win )) return NULL;
++    for (parent = win->parent; parent; parent = parent->parent)
++        if (parent == desktop->msg_window) return NULL;  /* message-only windows never are, as on Windows */
+     *is_desktop = win == win->desktop->top_window;
+     *set_foreground = win->set_foreground;
+     win->set_foreground = 1;

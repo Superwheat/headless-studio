@@ -1,0 +1,24 @@
+;; Offscreen even if an update changes Qt's choice of platform. Neither Studio
+;; nor a helper can open a window or the user's browser, or use the real home.
+(version 1)
+(allow default)
+(deny file-read* (subpath (param "USERHOME")) (subpath (param "ACCOUNT")))
+(allow file-read-metadata (vnode-type DIRECTORY))
+;; The Mac's languages, region and dark mode, for testHome.
+(allow file-read* (literal (param "PREFERENCES")))
+(deny file-write*)
+(allow file-read* file-write* (subpath (param "ROOT")) (literal "/dev/null"))
+;; Files of the user that a plugin may work with. The host passes on the right to each.
+(allow file-read* file-write* (extension "com.renium.files"))
+(allow file-read* file-write* (require-all (extension "com.renium.beside") (regex #"/\.rbxfs-[^/]*$")))
+;; The user's plugins from the store, and the settings of all.
+(allow file-read* file-write* (subpath (param "SETTINGS")))
+(allow file-read* file-write* (require-all (subpath (param "PLUGINS")) (regex #"/[0-9]+/InstalledPlugins(/|$)")))
+(deny mach-lookup (global-name-regex #"^com\.apple\.(security|cfprefsd|lsd|launchservices|LaunchServices|WindowServer|windowserver|pasteboard|tccd|loginwindow)"))
+(deny appleevent-send ipc-posix-shm* process-exec)
+(allow process-exec (literal "/usr/bin/env") (literal (param "STUDIO")) (literal (param "CRASH")))
+(deny network-bind network-inbound)
+(allow network-bind network-inbound (local unix-socket (subpath (param "ROOT"))))
+;; Run and Solo each start a game server on an ephemeral UDP port.
+(allow network-bind (local udp))
+(allow network-inbound (local udp "localhost:*"))

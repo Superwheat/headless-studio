@@ -1,0 +1,175 @@
+llvmpipe: Compile new fragment shaders while setting up the scene.
+
+The setup thread needs the variant flags immediately, but the rasterizer
+is the first user of the machine code. Run LLVM on a bounded queue with
+an independent context per pending module. The scene already pins each
+of its shader variants. Wait on those fences before starting the tiles
+and on destruction for variants discarded before use.
+
+Keep the synchronous path for cache hits, single-threaded rendering and
+debugging. Drain the queue before destroying its owning pipe context.
+
+--- a/src/gallium/drivers/llvmpipe/lp_context.h
++++ b/src/gallium/drivers/llvmpipe/lp_context.h
+@@ -170,4 +170,5 @@
+    /** Currently bound FS variant; pinned via the screen's FS variant cache. */
+    struct util_shader_variant *fs_variant_pin;
++   struct util_queue fs_queue;
+
+    bool permit_linear_rasterizer;
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.h
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.h
+@@ -34,4 +34,5 @@
+ #include "util/compiler.h"
+ #include "util/u_shader_variant_cache.h"
++#include "util/u_queue.h"
+ #include "pipe/p_state.h"
+ #include "gallivm/lp_bld_sample.h" /* for struct lp_sampler_static_state */
+@@ -144,5 +145,6 @@
+    unsigned opaque:1;
+    unsigned blit:1;
+-   unsigned linear_input_mask:16;
++   uint16_t linear_input_mask; /* written independently of opaque and blit */
++   struct util_queue_fence ready;
+
+    struct gallivm_state *gallivm;
+--- a/src/gallium/drivers/llvmpipe/lp_scene.c
++++ b/src/gallium/drivers/llvmpipe/lp_scene.c
+@@ -192,4 +192,16 @@
+    //LP_DBG(DEBUG_RAST, "%s\n", __func__);
+
++   /* The setup stage needs only the key and flags. Join shader work here,
++    * before any rasterizer thread reads the generated functions. */
++   for (struct shader_ref *ref = scene->frag_shaders; ref; ref = ref->next) {
++      for (unsigned i = 0; i < ref->count; i++) {
++         if (!ref->variant[i])
++            continue;
++         struct lp_fragment_shader_variant *variant =
++            container_of(ref->variant[i], struct lp_fragment_shader_variant, base);
++         util_queue_fence_wait(&variant->ready);
++      }
++   }
++
+    for (unsigned i = 0; i < scene->fb.nr_cbufs; i++) {
+       struct pipe_surface *cbuf = &scene->fb.cbufs[i];
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -3829,4 +3829,16 @@
+
+
++struct fs_job {
++   struct lp_fragment_shader_variant *variant;
++   struct lp_fragment_shader_variant_jit jit;
++   struct lp_cached_code cached;
++   lp_context_ref context;
++   unsigned char key[BLAKE3_KEY_LEN];
++   bool needs_caching;
++   bool linear_pipeline;
++};
++
++static void compile_fs(void *data, void *global, int thread_index);
++
+ /**
+  * Generate a new fragment shader variant from the shader code and
+@@ -3867,6 +3879,19 @@
+    snprintf(module_name, sizeof(module_name), "fs%u_variant%u",
+             shader->no, shader->variants_created);
+-   variant->gallivm = gallivm_create(module_name, &lp->context, &cached);
++   /* Each pending module owns its LLVM context. Load cache hits inline
++    * on the existing context, and bound both workers and pending IR. */
++   lp_context_ref async_context = { 0 };
++   if (needs_caching && screen->num_threads > 1 && !gallivm_debug &&
++       (util_queue_is_initialized(&lp->fs_queue) ||
++        util_queue_init(&lp->fs_queue, "lp_fs", 4, MIN2(3, screen->num_threads - 1),
++                        0, screen)))
++      lp_context_create(&async_context);
++
++   lp_context_ref *context = async_context.ref ? &async_context : &lp->context;
++   variant->gallivm = gallivm_create(module_name, context, &cached);
+    if (!variant->gallivm) {
++      if (async_context.ref)
++         lp_context_destroy(&async_context);
++      lp_fs_reference(lp, &variant->shader, NULL);
+       FREE(variant);
+       return NULL;
+@@ -4008,4 +4033,37 @@
+    }
+
++   struct fs_job job = {
++      .variant = variant,
++      .jit = jit,
++      .cached = cached,
++      .context = async_context,
++      .needs_caching = needs_caching,
++      .linear_pipeline = linear_pipeline,
++   };
++   if (needs_caching)
++      memcpy(job.key, ir_blake3_cache_key, sizeof(job.key));
++   util_queue_fence_init(&variant->ready);
++   if (async_context.ref) {
++      struct fs_job *copy = mem_dup(&job, sizeof(job));
++      if (copy) {
++         util_queue_add_job(&lp->fs_queue, copy, &variant->ready, compile_fs, NULL, 0);
++         return variant;
++      }
++   }
++   compile_fs(&job, screen, -1);
++   return variant;
++}
++
++
++static void
++compile_fs(void *data, void *global, int thread_index)
++{
++   struct fs_job *job = data;
++   struct llvmpipe_screen *screen = global;
++   struct lp_fragment_shader_variant *variant = job->variant;
++   struct lp_fragment_shader_variant_jit jit = job->jit;
++   /* gallivm_create stored a pointer into the caller's stack. */
++   variant->gallivm->cache = &job->cached;
++
+    /*
+     * Compile everything
+@@ -4040,5 +4098,5 @@
+    }
+
+-   if (linear_pipeline) {
++   if (job->linear_pipeline) {
+       if (jit.linear_function) {
+          variant->jit_linear_llvm = (lp_jit_linear_llvm_func)
+@@ -4054,6 +4112,6 @@
+    }
+
+-   if (needs_caching) {
+-      lp_disk_cache_insert_shader(screen, &cached, ir_blake3_cache_key);
++   if (job->needs_caching) {
++      lp_disk_cache_insert_shader(screen, &job->cached, job->key);
+    }
+
+@@ -4064,5 +4122,8 @@
+    gallivm_free_ir(variant->gallivm);
+
+-   return variant;
++   if (job->context.ref)
++      lp_context_destroy(&job->context);
++   if (thread_index >= 0)
++      FREE(job);
+ }
+
+@@ -4195,4 +4256,6 @@
+    struct lp_fragment_shader_variant *variant =
+       container_of(base, struct lp_fragment_shader_variant, base);
++   util_queue_fence_wait(&variant->ready);
++   util_queue_fence_destroy(&variant->ready);
+
+    if ((LP_DEBUG & DEBUG_FS) || (gallivm_debug & GALLIVM_DEBUG_IR)) {
+@@ -4789,4 +4852,9 @@
+ llvmpipe_destroy_fs_funcs(struct llvmpipe_context *llvmpipe)
+ {
++   if (util_queue_is_initialized(&llvmpipe->fs_queue)) {
++      util_queue_finish(&llvmpipe->fs_queue);
++      util_queue_destroy(&llvmpipe->fs_queue);
++   }
++
+    struct llvmpipe_screen *screen = llvmpipe_screen(llvmpipe->pipe.screen);
+    util_shader_variant_reference(&screen->fs_variant_opts,

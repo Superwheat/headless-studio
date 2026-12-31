@@ -1,0 +1,25 @@
+gallivm: Gather varying constant buffer reads on AVX2
+
+When each lane reads a different 32-bit constant, LLVM otherwise compiles
+a separate extract, load and insert for every lane. Use the same masked
+gather as other buffers. Its zero passthrough supplies the required value
+outside the bound buffer.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_soa.c
+@@ -4207,4 +4207,15 @@
+          LLVMValueRef this_offset = lp_build_add(uint_bld, offset, lp_build_const_int_vec(gallivm, uint_bld->type, c));
+
++         if (num_consts && instr->def.bit_size == 32 && util_get_cpu_caps()->has_avx2) {
++            /* Use the same offset for the bounds check and the masked load,
++             * also for lanes left undefined by control flow. */
++            this_offset = LLVMBuildFreeze(builder, this_offset, "");
++            LLVMValueRef ptr = LLVMBuildGEP2(builder, uint_bld->elem_type,
++                                             consts_ptr, &this_offset, 1, "");
++            LLVMValueRef mask = LLVMBuildICmp(builder, LLVMIntULT, this_offset, num_consts, "");
++            result[c] = lp_build_masked_gather(gallivm, uint_bld->type.length, 32,
++                                               uint_bld->vec_type, ptr, mask);
++            continue;
++         }
+          LLVMValueRef overflow_mask = NULL;
+          if (num_consts) {

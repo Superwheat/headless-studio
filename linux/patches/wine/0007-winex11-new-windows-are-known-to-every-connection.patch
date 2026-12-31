@@ -1,0 +1,27 @@
+winex11: Wait for the server to know a new window before another connection uses it.
+
+The outer window is made on the thread's connection, the inner one, which Vulkan and OpenGL draw to,
+on another. XFlush only sends the request; a loaded X server may take the other connection's first.
+Then the inner window has no parent, its BadWindow is ignored, and vkCreateWin32SurfaceKHR fails with
+VK_ERROR_OUT_OF_HOST_MEMORY (Mesa finds no such window). So ended 1 of about 350 starts of Renium.
+
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2424,7 +2424,7 @@
+         XMapWindow( gdi_display, data->client_window );
+         if (data->whole_window)
+         {
+-            XFlush( gdi_display ); /* make sure client_window is created for XSelectInput */
++            XSync( gdi_display, False ); /* make sure client_window is created for XSelectInput */
+             client_window_events_enable( data, data->client_window );
+         }
+         TRACE( "%p xwin %lx/%lx\n", data->hwnd, data->whole_window, data->client_window );
+@@ -2500,7 +2500,7 @@
+     sync_window_opacity( data->display, data->whole_window, alpha, layered_flags );
+     sync_window_input_shape( data );
+ 
+-    XFlush( data->display );  /* make sure the window exists before we start painting to it */
++    XSync( data->display, False );  /* make sure the window exists, for gdi_display too, before we start painting to it */
+ 
+ done:
+     if (win_rgn) NtGdiDeleteObjectApp( win_rgn );

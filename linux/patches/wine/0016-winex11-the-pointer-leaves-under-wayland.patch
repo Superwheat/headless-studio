@@ -1,0 +1,23 @@
+winex11: Under Wayland the pointer can leave.
+
+Wine learns that the pointer has left a window by asking where it is now. When it is on another program's window or on the
+desktop, Xwayland goes on answering with the last place in ours, so what was highlighted there stayed highlighted. But it
+then names no window at that place, and that tells the two apart.
+
+--- a/dlls/winex11.drv/mouse.c
++++ b/dlls/winex11.drv/mouse.c
+@@ -1478,6 +1478,14 @@
+     {
+         POINT old = *pos;
+         *pos = root_to_virtual_screen( winX, winY );
++        /* Xwayland still names the last place when the pointer is on something else, but no window there. Off the screen, then,
++         * so that the program learns that it has left. */
++        if (!child && getenv( "WAYLAND_DISPLAY" ))
++        {
++            RECT screen = NtUserGetVirtualScreenRect( MDT_DEFAULT );
++            pos->x = screen.left - 1;
++            pos->y = screen.top - 1;
++        }
+         TRACE( "pointer at %s server pos %s\n", wine_dbgstr_point(pos), wine_dbgstr_point(&old) );
+     }
+     return ret;

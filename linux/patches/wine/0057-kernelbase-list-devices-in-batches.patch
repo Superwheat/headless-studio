@@ -1,0 +1,33 @@
+kernelbase: Read more than one device at a time in GetLogicalDrives.
+
+The call looks through every DOS device for drive letters. Ask for a
+bufferful of names at once, continuing where the directory query left
+off. An entry that cannot fit even on its own still ends the scan.
+
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -506,12 +506,16 @@
+     if (!status)
+     {
+-        char data[1024];
+-        DIRECTORY_BASIC_INFORMATION *info = (DIRECTORY_BASIC_INFORMATION *)data;
+-        ULONG ctx = 0, len;
+-
+-        while (!NtQueryDirectoryObject( handle, info, sizeof(data), 1, 0, &ctx, &len ))
+-            if(info->ObjectName.Length == 2*sizeof(WCHAR) && info->ObjectName.Buffer[1] == ':')
+-                bitmask |= 1 << (info->ObjectName.Buffer[0] - 'A');
+-
++        DIRECTORY_BASIC_INFORMATION data[32], *info;
++        ULONG ctx = 0;
++
++        do
++        {
++            status = NtQueryDirectoryObject( handle, data, sizeof(data), FALSE, FALSE, &ctx, NULL );
++            if ((status && status != STATUS_MORE_ENTRIES) || !data[0].ObjectName.Buffer) break;
++            for (info = data; info->ObjectName.Buffer; info++)
++                if (info->ObjectName.Length == 2*sizeof(WCHAR) && info->ObjectName.Buffer[1] == ':')
++                    bitmask |= 1 << (info->ObjectName.Buffer[0] - 'A');
++        } while (status == STATUS_MORE_ENTRIES);
++
+         NtClose( handle );
+     }

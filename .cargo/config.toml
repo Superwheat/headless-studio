@@ -1,0 +1,4 @@
+# The C++ runtime goes into our programs: a clean Windows does not have Microsoft's vcruntime140.dll, vcruntime140_1.dll
+# and msvcp140.dll, and without them nothing starts and nothing is said.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]

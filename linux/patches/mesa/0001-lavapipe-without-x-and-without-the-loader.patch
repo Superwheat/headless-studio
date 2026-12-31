@@ -1,0 +1,49 @@
+lavapipe: Runs without X's libraries and without Vulkan's loader
+
+The desktop package can also run headless. build.sh takes X's two libraries
+out of its dependencies. The standalone driver has no X code at all.
+
+--- a/src/gallium/targets/lavapipe/lavapipe_target.c
++++ b/src/gallium/targets/lavapipe/lavapipe_target.c
+@@ -1,3 +1,31 @@
+ #include "target-helpers/drm_helper.h"
+ #include "target-helpers/sw_helper.h"
+ 
++#include <vulkan/vulkan_core.h>
++
++#ifdef HAVE_X11_PLATFORM
++#include <dlfcn.h>
++/* X is not linked: a container has none, and a program with a window has loaded it before. */
++__attribute__((constructor)) static void
++look_for_x(void)
++{
++   dlopen("libxcb.so.1", RTLD_LAZY | RTLD_GLOBAL);
++   dlopen("libX11-xcb.so.1", RTLD_LAZY | RTLD_GLOBAL);
++}
++#endif
++
++/* The two calls of Vulkan's loader, for a computer without it */
++PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
++PFN_vkVoidFunction vk_common_GetDeviceProcAddr(VkDevice device, const char *name);
++
++__attribute__((visibility("default"))) PFN_vkVoidFunction
++vkGetInstanceProcAddr(VkInstance instance, const char *name)
++{
++   return vk_icdGetInstanceProcAddr(instance, name);
++}
++
++__attribute__((visibility("default"))) PFN_vkVoidFunction
++vkGetDeviceProcAddr(VkDevice device, const char *name)
++{
++   return vk_common_GetDeviceProcAddr(device, name);
++}
+--- a/src/vulkan/vulkan.sym
++++ b/src/vulkan/vulkan.sym
+@@ -1,5 +1,7 @@
+ {
+ 	global:
++		vkGetInstanceProcAddr;
++		vkGetDeviceProcAddr;
+ 		vk_icdGetInstanceProcAddr;
+ 		vk_icdGetPhysicalDeviceProcAddr;
+ 		vk_icdNegotiateLoaderICDInterfaceVersion;

@@ -1,0 +1,79 @@
+explorer, shell32, ntdll: Folders open in the person's file manager.
+
+"Plugins Folder" and "Show in Folder" opened Wine's own explorer. It now hands the folder, or the file to select, to the
+program named by RENIUM_SETUP (linux/launcher/src/files.rs), and opens its own window only when the desktop has none.
+A browser or file manager that Wine starts gets none of our open files: it may outlive Renium, and with the starter's
+lock in its hands Renium counted as open until it ended. linux/tests/files.cpp
+
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -483,8 +483,8 @@
+ 
+     if (!(pid = fork()))
+     {
+-        /* in child */
+-        close( fd[0] );
++        /* in child: a browser or file manager may outlive us and must not hold a lock of whoever started Wine */
++        for (err = 3; err < 32; err++) if (err != fd[1]) close( err );
+         signal( SIGPIPE, SIG_DFL );
+         if (!wait)
+         {
+--- a/dlls/shell32/shlfolder.c
++++ b/dlls/shell32/shlfolder.c
+@@ -663,6 +663,20 @@
+     if (flags & OFASI_EDIT && cidl > 1)
+         flags &= ~OFASI_EDIT;
+ 
++    /* The person's own file manager, which explorer.exe asks for. */
++    if (GetEnvironmentVariableW( L"RENIUM_SETUP", NULL, 0 ))
++    {
++        WCHAR path[MAX_PATH], args[MAX_PATH + 16];
++
++        pidl_tmp = cidl ? ILCombine( pidlFolder, ILFindLastID( apidl[0] ) ) : ILClone( pidlFolder );
++        ret = SHGetPathFromIDListW( pidl_tmp, path );
++        ILFree( pidl_tmp );
++        pidl_tmp = NULL;
++        swprintf( args, ARRAY_SIZE(args), L"/select,\"%s\"", path );
++        if (ret && ShellExecuteW( NULL, NULL, L"explorer.exe", args, NULL, SW_SHOWNORMAL ) > (HINSTANCE)32) return S_OK;
++        ret = FALSE;
++    }
++
+     hr = CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER, &IID_IShellWindows,
+                           (void **)&sw);
+     if (FAILED(hr))
+--- a/programs/explorer/explorer.c
++++ b/programs/explorer/explorer.c
+@@ -28,6 +28,7 @@
+ 
+ #include <initguid.h>
+ #include <windows.h>
++#include <winternl.h>
+ #include <shellapi.h>
+ #include <shobjidl.h>
+ #include <shlobj.h>
+@@ -911,6 +912,17 @@
+     }
+ }
+ 
++/* The person's own file manager. RENIUM_SETUP names the program that asks for it. */
++static BOOL show_in_desktop(const parameters_struct *params)
++{
++    const WCHAR *path = params->selection[0] ? params->selection : params->root;
++    char setup[MAX_PATH], *argv[] = { setup, (char *)"show", NULL, NULL };
++
++    if(!path[0] || !GetEnvironmentVariableA("RENIUM_SETUP", setup, ARRAY_SIZE(setup))) return FALSE;
++    argv[2] = wine_get_unix_file_name(path);
++    return argv[2] && !__wine_unix_spawnvp(argv, TRUE);
++}
++
+ int WINAPI wWinMain(HINSTANCE hinstance,
+                     HINSTANCE previnstance,
+                     LPWSTR cmdline,
+@@ -933,6 +945,7 @@
+     if(parameters.root[0] && !PathIsDirectoryW(parameters.root))
+         if(ShellExecuteW(NULL,NULL,parameters.root,NULL,NULL,SW_SHOWDEFAULT) > (HINSTANCE)32)
+             ExitProcess(EXIT_SUCCESS);
++    if(show_in_desktop(&parameters)) ExitProcess(EXIT_SUCCESS);
+     init_info.dwSize = sizeof(INITCOMMONCONTROLSEX);
+     init_info.dwICC = ICC_USEREX_CLASSES | ICC_BAR_CLASSES | ICC_COOL_CLASSES;
+     if(!InitCommonControlsEx(&init_info))

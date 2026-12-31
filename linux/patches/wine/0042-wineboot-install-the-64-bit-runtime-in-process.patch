@@ -1,0 +1,163 @@
+wineboot: Install the 64-bit runtime in process.
+
+Only amd64 is built. Call setupapi for the two sections in order, without a
+desktop dialog, two rundll32 processes and a third attempt for missing WoW64.
+Only populate KnownDLLs for the architecture we ship.
+
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1063,7 +1063,8 @@
+
+     for (int i = 0; machines[i].Machine; i++)
+     {
+-        WORD machine = machines[i].Native ? IMAGE_FILE_MACHINE_TARGET_HOST : machines[i].Machine;
++        WORD machine = IMAGE_FILE_MACHINE_TARGET_HOST;
++        if (!machines[i].Native) continue;
+
+         if (!GetSystemWow64Directory2W( sysdir, MAX_PATH, machine )) continue;
+         RtlInitUnicodeString( &str, get_known_dll_ntdir( machine ));
+@@ -1517,94 +1518,6 @@
+     return TRUE;
+ }
+
+-static void set_wait_dialog_text( HWND hwnd, HWND text, const WCHAR *string )
+-{
+-    RECT win_rect, old_rect, new_rect;
+-    HDC hdc = GetDC( text );
+-
+-    GetClientRect( text, &old_rect );
+-    new_rect = old_rect;
+-    SelectObject( hdc, (HFONT)SendMessageW( text, WM_GETFONT, 0, 0 ));
+-    DrawTextW( hdc, string, -1, &new_rect, DT_CALCRECT | DT_EDITCONTROL | DT_WORDBREAK | DT_NOPREFIX );
+-    ReleaseDC( text, hdc );
+-    if (new_rect.bottom > old_rect.bottom)
+-    {
+-        GetWindowRect( hwnd, &win_rect );
+-        win_rect.bottom += new_rect.bottom - old_rect.bottom;
+-        SetWindowPos( hwnd, 0, 0, 0, win_rect.right - win_rect.left, win_rect.bottom - win_rect.top,
+-                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER );
+-        SetWindowPos( text, 0, 0, 0, new_rect.right, new_rect.bottom,
+-                      SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER );
+-    }
+-    SendMessageW( text, WM_SETTEXT, 0, (LPARAM)string );
+-}
+-
+-static INT_PTR CALLBACK wait_dlgproc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
+-{
+-    switch (msg)
+-    {
+-    case WM_INITDIALOG:
+-        {
+-            DWORD len, icon_size;
+-            RECT rect;
+-            WCHAR *buffer, text[1024];
+-            const WCHAR *name = (WCHAR *)lp;
+-            HICON icon;
+-
+-            GetClientRect( GetDlgItem( hwnd, IDC_WAITICON ), &rect );
+-            icon_size = min( rect.right, rect.bottom );
+-            icon = LoadImageW( 0, (LPCWSTR)IDI_WINLOGO, IMAGE_ICON, icon_size, icon_size, LR_SHARED );
+-            SendDlgItemMessageW( hwnd, IDC_WAITICON, STM_SETICON, (WPARAM)icon, 0 );
+-            SendDlgItemMessageW( hwnd, IDC_WAITTEXT, WM_GETTEXT, 1024, (LPARAM)text );
+-            len = lstrlenW(text) + lstrlenW(name) + 1;
+-            buffer = malloc( len * sizeof(WCHAR) );
+-            swprintf( buffer, len, text, name );
+-            set_wait_dialog_text( hwnd, GetDlgItem( hwnd, IDC_WAITTEXT ), buffer );
+-            free( buffer );
+-        }
+-        break;
+-    }
+-    return 0;
+-}
+-
+-static HWND show_wait_window(void)
+-{
+-    HWND hwnd = CreateDialogParamW( GetModuleHandleW(0), MAKEINTRESOURCEW(IDD_WAITDLG), 0,
+-                                    wait_dlgproc, (LPARAM)prettyprint_configdir() );
+-    ShowWindow( hwnd, SW_SHOWNORMAL );
+-    return hwnd;
+-}
+-
+-static HANDLE start_rundll32( const WCHAR *inf_path, const WCHAR *install, WORD machine )
+-{
+-    WCHAR app[MAX_PATH + ARRAY_SIZE(L"\\rundll32.exe" )];
+-    STARTUPINFOW si = { .cb = sizeof(si) };
+-    PROCESS_INFORMATION pi;
+-    WCHAR *buffer;
+-    DWORD len;
+-    BOOL ret;
+-
+-    if (!GetSystemWow64Directory2W( app, MAX_PATH, machine )) return 0;
+-    lstrcatW( app, L"\\rundll32.exe" );
+-    TRACE( "machine %x starting %s\n", machine, debugstr_w(app) );
+-
+-    len = lstrlenW(app) + ARRAY_SIZE(L" setupapi,InstallHinfSection DefaultInstall 128 ") + lstrlenW(inf_path);
+-
+-    if (!(buffer = malloc( len * sizeof(WCHAR) ))) return 0;
+-    swprintf( buffer, len, L"%s setupapi,InstallHinfSection %s 128 %s", app, install, inf_path );
+-
+-    if (machine == IMAGE_FILE_MACHINE_TARGET_HOST)
+-        ret = create_native_process( app, buffer, FALSE, 0, NULL, &pi );
+-    else
+-        ret = CreateProcessW( app, buffer, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi );
+-
+-    free( buffer );
+-    if (!ret) return 0;
+-
+-    CloseHandle( pi.hThread );
+-    return pi.hProcess;
+-}
+-
+ static void install_root_pnp_devices(void)
+ {
+     static const struct
+@@ -1696,7 +1609,7 @@
+     LocalFree(sid);
+ }
+
+-/* execute rundll32 on the wine.inf file if necessary */
++/* Install our 64-bit wine.inf without a desktop or another process. */
+ static void update_wineprefix( BOOL force )
+ {
+     const WCHAR *config_dir = _wgetenv( L"WINECONFIGDIR" );
+@@ -1720,33 +1633,13 @@
+
+     if (update_timestamp( config_dir, st.st_mtime ) || force || prefix_needs_update())
+     {
+-        HANDLE process;
+-        DWORD count = 0;
++        WCHAR *cmd = malloc( sizeof(L"DefaultInstall 128 ") + wcslen(inf_path) * sizeof(WCHAR) );
+
+-        if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
+-        {
+-            HWND hwnd = show_wait_window();
+-            for (;;)
+-            {
+-                if (process)
+-                {
+-                    MSG msg;
+-                    DWORD res = MsgWaitForMultipleObjects( 1, &process, FALSE, INFINITE, QS_ALLINPUT );
+-                    if (res != WAIT_OBJECT_0)
+-                    {
+-                        while (PeekMessageW( &msg, 0, 0, 0, PM_REMOVE )) DispatchMessageW( &msg );
+-                        continue;
+-                    }
+-                    CloseHandle( process );
+-                }
+-                if (!machines[count].Machine) break;
+-                if (machines[count].Native)
+-                    process = start_rundll32( inf_path, L"DefaultInstall", IMAGE_FILE_MACHINE_TARGET_HOST );
+-                else
+-                    process = start_rundll32( inf_path, L"Wow64Install", machines[count].Machine );
+-                count++;
+-            }
+-            DestroyWindow( hwnd );
+-        }
++        if (!cmd) goto done;
++        lstrcpyW( cmd, L"PreInstall 128 " );
++        InstallHinfSectionW( NULL, NULL, lstrcatW( cmd, inf_path ), SW_HIDE );
++        lstrcpyW( cmd, L"DefaultInstall 128 " );
++        InstallHinfSectionW( NULL, NULL, lstrcatW( cmd, inf_path ), SW_HIDE );
++        free( cmd );
+         install_root_pnp_devices();
+         update_user_profile();

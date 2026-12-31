@@ -1,0 +1,10 @@
+Link DXVK with the same MinGW section layout as dcomp and encoders.
+
+--- a/meson.build
++++ b/meson.build
+@@ -68,4 +68,5 @@
+       # We need to set the section alignment for debug symbols to
+       # work properly as well as avoiding a memcpy from the Wine loader.
+       '-Wl,--file-alignment=4096',
++      '-Wl,-T,/b/pe.ld',
+     ]

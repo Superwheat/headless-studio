@@ -1,0 +1,16 @@
+dwrite: A text layout frees the lengths of its font features, too.
+
+layout_shape_get_user_features allocates two arrays, the features and range_lengths, 4 bytes for every character of the
+run. Only the first was freed. Every text layout with a typography (all of Renium's) lost one such block for each run:
+about 2,000 blocks for 12 seconds of typing and scrolling in a script.
+
+--- a/dlls/dwrite/layout.c
++++ b/dlls/dwrite/layout.c
+@@ -1016,6 +1016,7 @@
+         free(context->user_features.features[i]);
+     }
+     free(context->user_features.features);
++    free(context->user_features.range_lengths);
+     memset(&context->user_features, 0, sizeof(context->user_features));
+ }
+ 

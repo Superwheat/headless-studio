@@ -1,0 +1,94 @@
+gallivm: Build Mesa's fixed shader passes directly with LLVM 20
+
+LLVMRunPasses parses an arbitrary pipeline. It brings every pass it can
+name into the static driver. Keep the two pipelines here in step with
+lp_bld_passmgr.c, including the mem2reg-only path for GALLIVM_PERF=nopt.
+
+Keep guarded uniform loads as address selects. Letting SROA split the
+zero fallback adds a branch per component to the shader JIT.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_passmgr.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_passmgr.c
+@@ -36,4 +36,4 @@
+ #if USE_NEW_PASS == 1
+-#include <llvm-c/Transforms/PassBuilder.h>
++void lp_run_shader_passes(LLVMModuleRef module, LLVMTargetMachineRef tm, bool optimize);
+ #else
+ #include <llvm-c/Transforms/Scalar.h>
+@@ -140,26 +140,4 @@
+ #if USE_NEW_PASS == 1
+-   char passes[1024];
+-   passes[0] = 0;
+-
+-   /*
+-    * there should be some way to combine these two pass runs but I'm not seeing it,
+-    * at the time of writing.
+-    */
+-   strcpy(passes, "default<O0>");
+-
+-   LLVMPassBuilderOptionsRef opts = LLVMCreatePassBuilderOptions();
+-   LLVMRunPasses(module, passes, tm, opts);
+-
+-   if (!(gallivm_perf & GALLIVM_PERF_NO_OPT))
+-#if LLVM_VERSION_MAJOR >= 18
+-      strcpy(passes, "sroa,early-cse,simplifycfg,reassociate,mem2reg,instsimplify,instcombine<no-verify-fixpoint>");
+-#else
+-      strcpy(passes, "sroa,early-cse,simplifycfg,reassociate,mem2reg,instsimplify,instcombine");
+-#endif
+-   else
+-      strcpy(passes, "mem2reg");
+-
+-   LLVMRunPasses(module, passes, tm, opts);
+-   LLVMDisposePassBuilderOptions(opts);
++   lp_run_shader_passes(module, tm, !(gallivm_perf & GALLIVM_PERF_NO_OPT));
+ #else
+    LLVMRunPassManager(mgr->cgpassmgr, module);
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -50,4 +50,12 @@
+ #include <llvm/ExecutionEngine/ObjectCache.h>
+ #include <llvm/Support/TargetSelect.h>
++#include <llvm/Passes/PassBuilder.h>
++#include <llvm/Transforms/InstCombine/InstCombine.h>
++#include <llvm/Transforms/Scalar/EarlyCSE.h>
++#include <llvm/Transforms/Scalar/InstSimplifyPass.h>
++#include <llvm/Transforms/Scalar/Reassociate.h>
++#include <llvm/Transforms/Scalar/SROA.h>
++#include <llvm/Transforms/Scalar/SimplifyCFG.h>
++#include <llvm/Transforms/Utils/Mem2Reg.h>
+ #include <llvm/CodeGen/SelectionDAGNodes.h>
+ #if LLVM_VERSION_MAJOR >= 15
+@@ -895,2 +903,33 @@
++extern "C" void
++lp_run_shader_passes(LLVMModuleRef module, LLVMTargetMachineRef tm, bool optimize)
++{
++   PassBuilder builder(reinterpret_cast<TargetMachine *>(tm));
++   LoopAnalysisManager loops;
++   FunctionAnalysisManager functions;
++   CGSCCAnalysisManager scc;
++   ModuleAnalysisManager modules;
++   builder.registerModuleAnalyses(modules);
++   builder.registerCGSCCAnalyses(scc);
++   builder.registerFunctionAnalyses(functions);
++   builder.registerLoopAnalyses(loops);
++   builder.crossRegisterProxies(loops, functions, scc, modules);
++
++   auto passes = builder.buildO0DefaultPipeline(OptimizationLevel::O0);
++   FunctionPassManager f;
++   if (optimize) {
++      f.addPass(SROAPass(SROAOptions::PreserveCFG));
++      f.addPass(EarlyCSEPass());
++      f.addPass(SimplifyCFGPass());
++      f.addPass(ReassociatePass());
++   }
++   f.addPass(PromotePass());
++   if (optimize) {
++      f.addPass(InstSimplifyPass());
++      f.addPass(InstCombinePass());
++   }
++   passes.addPass(createModuleToFunctionPassAdaptor(std::move(f)));
++   passes.run(*unwrap(module), modules);
++}
++
+ class GallivmRunAtExitForStaticDestructors : public SDNode
+ {

@@ -1,0 +1,61 @@
+win32u, gdi32: Message boxes find the letters Tahoma lacks.
+
+Chinese, Japanese, Korean, Hindi, Thai and some Vietnamese letters were empty squares in them: Wine looks for the fonts of
+Windows, which nobody has here. Renium says with such a box that it cannot start.
+
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -2017,6 +2017,32 @@
+     }
+ }
+ 
++/* What Tahoma lacks of the languages Renium speaks: Studio's fonts, and the desktop's. The same Chinese letter looks
++ * different in each language, so the person's own comes first. */
++static void add_renium_links(void)
++{
++    static const struct { LANGID lang; const char *name; } fonts[] =
++    {
++        { 0x0411, "Noto Sans CJK JP" }, { 0x0411, "Source Han Sans" }, { 0x0412, "Noto Sans CJK KR" }, { 0x0412, "Source Han Sans K" },
++        { 0x0804, "Noto Sans CJK SC" }, { 0x0804, "Source Han Sans SC" }, { 0x0404, "Noto Sans CJK TC" }, { 0x0404, "Source Han Sans TC" },
++        { 0, "WenQuanYi Micro Hei" }, { 0, "Renium Hangul" }, { 0, "Droid Sans Fallback" }, { 0, "Noto Sans Devanagari UI" }, { 0, "Noto Sans Thai UI" },
++        { 0, "Noto Sans" }, { 0, "DejaVu Sans" }
++    };
++    WCHAR nameW[LF_FACESIZE];
++    const WCHAR *names[] = { nameW, NULL };
++    LCID lcid = 0;
++    int i, own;
++
++    NtQueryDefaultLocale( TRUE, &lcid );
++    for (own = 1; own >= 0; own--)
++        for (i = 0; i < ARRAY_SIZE(fonts); i++)
++        {
++            if ((fonts[i].lang == LANGIDFROMLCID( lcid )) != own) continue;
++            asciiz_to_unicode( nameW, fonts[i].name );
++            populate_system_links( tahomaW, names );
++        }
++}
++
+ static void load_system_links(void)
+ {
+     HKEY hkey;
+@@ -2089,6 +2115,8 @@
+         }
+     }
+     else WARN( "could not find FontSubstitute for MS Shell Dlg\n" );
++
++    add_renium_links();
+ 
+     /* Explicitly add an entry for the system font, this links to Tahoma and any links
+        that Tahoma has */
+--- a/dlls/gdi32/text.c
++++ b/dlls/gdi32/text.c
+@@ -636,6 +636,9 @@
+                     cMaxGlyphs *= 2;
+                     res = ScriptShape(hDC, &psc, text, cChars, cMaxGlyphs, &curItem->a, run_glyphs, cluster_map, psva, &cOutGlyphs);
+                 }
++                /* Thai is shaped without a look whether the font has it */
++                if (!res && cOutGlyphs && !run_glyphs[0] && text[0] >= 0x0e00 && text[0] < 0x0e80)
++                    res = USP_E_SCRIPT_NOT_IN_FONT;
+                 if (res)
+                 {
+                     if (res == USP_E_SCRIPT_NOT_IN_FONT)

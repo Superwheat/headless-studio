@@ -1,0 +1,19 @@
+winex11: Under Wayland the main picture is always copied into the window.
+
+Renium starts without a 3D view, so its picture fills the window, and Xwayland then takes each new picture over as the
+window's own buffer instead of copying it. When a place opens, Wine moves the picture offscreen to draw around the 3D
+view, but the window keeps the last buffer it got, and the driver goes on drawing in it: with every second picture, so
+at the first pointer move over a menu, the 3D view turned white and stayed so until the window was resized.
+
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -226,6 +226,9 @@
+     if (!NtUserGetWindowThread( hwnd, &pid ) || pid != GetCurrentProcessId()) return TRUE; /* window is from another process */
+     if (!raw && NtUserGetDpiForWindow( hwnd ) != NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI )) return TRUE; /* needs DPI scaling */
+     if (NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow()) return TRUE; /* child window, needs compositing */
++    /* Xwayland takes a picture as large as the window for the window's own buffer. When the window gets a child later and its
++     * picture goes offscreen, the buffer stays, and every new picture draws over the child. */
++    if (getenv( "WAYLAND_DISPLAY" ) || getenv( "GAMESCOPE_WAYLAND_DISPLAY" )) return TRUE;
+     if (NtUserGetWindowRelative( hwnd, GW_CHILD )) return needs_client_window_clipping( hwnd ); /* window has children, needs compositing */
+     return FALSE;
+ }

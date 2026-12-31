@@ -1,0 +1,253 @@
+comdlg32: The desktop's own file box takes the place of Wine's.
+
+What a person opens and saves with is the box of their desktop, with its places, its search and its look. A program
+named by RENIUM_SETUP asks for it (linux/launcher/src/files.rs). The dialog of Wine stays hidden meanwhile and takes
+what was chosen as if it had been typed there, so types, endings, checks and events stay as they are. Without such a box,
+and for a dialog with controls of the application's own, it is Wine's as before. linux/tests/files.cpp
+
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdio.h>
+ 
+ #define COBJMACROS
+ #include "windef.h"
+@@ -32,6 +33,7 @@
+ #include "cdlg.h"
+ #include "filedlgbrowser.h"
+ 
++#include "winternl.h"
+ #include "wine/debug.h"
+ #include "wine/list.h"
+ 
+@@ -147,6 +149,10 @@
+     GUID client_guid;
+ 
+     HANDLE user_actctx;
++
++    BOOL system_box;             /* the desktop shows its own box, this dialog stays hidden */
++    BOOL may_replace;            /* the person was asked there */
++    WCHAR system_file[MAX_PATH]; /* what was chosen there */
+ } FileDialogImpl;
+ 
+ /**************************************************************************
+@@ -688,7 +694,10 @@
+                     for(i = 0; i < This->filterspec_count; i++)
+                         known |= lstrcmpW(This->filterspecs[i].pszSpec, L"*.*") && PathMatchSpecW(canon_filename, This->filterspecs[i].pszSpec);
+                     if(!known)
++                    {
+                         lstrcatW(canon_filename, newext);
++                        This->may_replace = FALSE;
++                    }
+                 }
+             }
+             else
+@@ -778,7 +787,7 @@
+                 }
+             }
+ 
+-            if((This->options & FOS_OVERWRITEPROMPT) && This->dlg_type == ITEMDLG_TYPE_SAVE)
++            if((This->options & FOS_OVERWRITEPROMPT) && This->dlg_type == ITEMDLG_TYPE_SAVE && !This->may_replace)
+             {
+                 IShellItem *shellitem;
+ 
+@@ -2114,6 +2123,8 @@
+     return CallWindowProcW((WNDPROC)GetPropW(hwnd, L"itemdlg_oldwndproc"), hwnd, umessage, wparam, lparam);
+ }
+ 
++static void ask_system_box(FileDialogImpl *This);
++
+ static LRESULT on_wm_initdialog(HWND hwnd, LPARAM lParam)
+ {
+     FileDialogImpl *This = (FileDialogImpl*)lParam;
+@@ -2212,6 +2223,7 @@
+         SendMessageW(hitem, EM_SETSEL, 0, -1);
+     }
+ 
++    ask_system_box(This);
+     return FALSE;
+ }
+ 
+@@ -2371,6 +2383,168 @@
+     return FALSE;
+ }
+ 
++/**************************************************************************
++ * The desktop's own file box. RENIUM_SETUP names the program that asks for it. This dialog stays hidden meanwhile and
++ * takes what was chosen as if it had been typed here, so all that the application has set and hears stays the same.
++ */
++#define WM_SYSTEMBOX (WM_APP + 1)
++
++struct system_box
++{
++    HWND hwnd;
++    char *args[1];
++};
++
++static BOOL no_system_box; /* this desktop has none */
++
++static char *utf8(const WCHAR *str)
++{
++    int len = WideCharToMultiByte(CP_UTF8, 0, str ? str : L"", -1, NULL, 0, NULL, NULL);
++    char *ret = malloc(len);
++    WideCharToMultiByte(CP_UTF8, 0, str ? str : L"", -1, ret, len, NULL, NULL);
++    return ret;
++}
++
++static char *unix_path(const WCHAR *str)
++{
++    char *path = wine_get_unix_file_name(str), *ret = strdup(path ? path : "");
++    HeapFree(GetProcessHeap(), 0, path);
++    return ret;
++}
++
++static DWORD WINAPI system_box_proc(void *arg)
++{
++    struct system_box *box = arg;
++    char **p;
++
++    PostMessageW(box->hwnd, WM_SYSTEMBOX, __wine_unix_spawnvp(box->args, TRUE), 0);
++    for(p = box->args; *p; p++) free(*p);
++    free(box);
++    return 0;
++}
++
++static void ask_system_box(FileDialogImpl *This)
++{
++    HWND owner = GetWindow(This->dlg_hwnd, GW_OWNER);
++    WCHAR buf[MAX_PATH], *c, *d;
++    struct system_box *box;
++    HANDLE thread;
++    char **arg;
++    UINT i;
++
++    This->may_replace = FALSE;
++    if(no_system_box || !list_empty(&This->cctrls) || This->hmenu_opendropdown || !GetEnvironmentVariableW(L"RENIUM_SETUP", buf, ARRAY_SIZE(buf)))
++        return;
++
++    box = calloc(1, sizeof(*box) + (10 + 2 * This->filterspec_count) * sizeof(char *));
++    box->hwnd = This->dlg_hwnd;
++    arg = box->args;
++    *arg++ = utf8(buf);
++    *arg++ = strdup("files");
++
++    GetTempPathW(ARRAY_SIZE(buf), buf);
++    GetTempFileNameW(buf, L"box", 0, This->system_file);
++    *arg++ = unix_path(This->system_file);
++
++    if(This->dlg_type == ITEMDLG_TYPE_SAVE) *arg++ = strdup("save");
++    else if(This->options & FOS_PICKFOLDERS) *arg++ = strdup("folder");
++    else *arg++ = strdup(This->options & FOS_ALLOWMULTISELECT ? "many" : "open");
++
++    swprintf(buf, ARRAY_SIZE(buf), L"x11:%x", HandleToULong(GetPropW(GetAncestor(owner, GA_ROOT), L"__wine_x11_whole_window")));
++    *arg++ = utf8(owner ? buf : NULL);
++
++    GetWindowTextW(This->dlg_hwnd, buf, ARRAY_SIZE(buf));
++    *arg++ = utf8(buf);
++    /* A folder is not opened but chosen; for that the desktop has a word of its own. */
++    if(This->custom_okbutton || !(This->options & FOS_PICKFOLDERS)) GetDlgItemTextW(This->dlg_hwnd, IDOK, buf, ARRAY_SIZE(buf));
++    else buf[0] = 0;
++    for(c = d = buf; *c; c++) if(*c != '&') *d++ = *c;
++    *d = 0;
++    *arg++ = utf8(buf);
++
++    c = NULL;
++    if(This->psi_setfolder) IShellItem_GetDisplayName(This->psi_setfolder, SIGDN_FILESYSPATH, &c);
++    *arg++ = c ? unix_path(c) : strdup("");
++    CoTaskMemFree(c);
++
++    *arg++ = utf8(This->set_filename);
++    swprintf(buf, ARRAY_SIZE(buf), L"%u", This->filetypeindex);
++    *arg++ = utf8(buf);
++    for(i = 0; i < This->filterspec_count; i++)
++    {
++        *arg++ = utf8(This->filterspecs[i].pszName);
++        *arg++ = utf8(This->filterspecs[i].pszSpec);
++    }
++
++    This->system_box = TRUE;
++    if((thread = CreateThread(NULL, 0, system_box_proc, box, 0, NULL))) CloseHandle(thread);
++    else This->system_box = FALSE;
++}
++
++static LRESULT on_system_box(FileDialogImpl *This, int status)
++{
++    FILE *file = status ? NULL : _wfopen(This->system_file, L"rb");
++    WCHAR *names = calloc(1, sizeof(WCHAR)), *name;
++    UINT len = 1, type = 0;
++    BOOL long_name = FALSE;
++    char line[4097];
++    HWND hitem;
++
++    if(file)
++    {
++        if(fgets(line, sizeof(line), file)) type = atoi(line);
++        while(fgets(line, sizeof(line), file))
++        {
++            line[strcspn(line, "\n")] = 0;
++            if(!(name = wine_get_dos_file_name(line))) continue;
++            if(lstrlenW(name) > MAX_PATH - 20)
++            {
++                MessageBoxW(This->dlg_hwnd, L"The path of this file is too long.", This->custom_title, MB_OK | MB_ICONEXCLAMATION);
++                HeapFree(GetProcessHeap(), 0, name);
++                long_name = TRUE;
++                continue;
++            }
++            This->may_replace = GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES;
++            len += lstrlenW(name) + 3;
++            names = realloc(names, len * sizeof(WCHAR));
++            lstrcatW(names, L"\"");
++            lstrcatW(names, name);
++            lstrcatW(names, L"\" ");
++            HeapFree(GetProcessHeap(), 0, name);
++        }
++        fclose(file);
++    }
++    DeleteFileW(This->system_file);
++
++    if(len > 1)
++    {
++        hitem = GetDlgItem(This->dlg_hwnd, IDC_FILETYPE);
++        if(type != This->filetypeindex && type < This->filterspec_count)
++        {
++            SendMessageW(hitem, CB_SETCURSEL, type, 0);
++            on_command_filetype(This, MAKEWPARAM(IDC_FILETYPE, CBN_SELCHANGE), (LPARAM)hitem);
++        }
++        set_file_name(This, names);
++        if(SUCCEEDED(on_default_action(This))) EndDialog(This->dlg_hwnd, S_OK);
++        else
++        {
++            names[len - 3] = 0;
++            set_file_name(This, PathFindFileNameW(names));
++            ask_system_box(This);
++        }
++    }
++    else if(long_name) ask_system_box(This);
++    else if(status == 1) on_idcancel(This);
++    else
++    {
++        This->system_box = FALSE;
++        no_system_box = TRUE;
++        ShowWindow(This->dlg_hwnd, SW_SHOWNORMAL);
++    }
++    free(names);
++    return FALSE;
++}
++
+ static INT_PTR CALLBACK itemdlg_dlgproc(HWND hwnd, UINT umessage, WPARAM wparam, LPARAM lparam)
+ {
+     FileDialogImpl *This = (FileDialogImpl*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+@@ -2379,6 +2553,10 @@
+     {
+     case WM_INITDIALOG:       return on_wm_initdialog(hwnd, lparam);
+     case WM_COMMAND:          return on_wm_command(This, wparam, lparam);
++    case WM_SYSTEMBOX:        return on_system_box(This, wparam);
++    case WM_WINDOWPOSCHANGING:
++        if(This && This->system_box) ((WINDOWPOS *)lparam)->flags &= ~SWP_SHOWWINDOW;
++        break;
+     case WM_SIZE:             return on_wm_size(This);
+     case WM_GETMINMAXINFO:    return on_wm_getminmaxinfo(This, lparam);
+     case WM_DESTROY:          return on_wm_destroy(This);

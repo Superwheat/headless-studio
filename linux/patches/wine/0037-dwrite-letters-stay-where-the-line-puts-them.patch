@@ -1,0 +1,35 @@
+dwrite: Letters of a font without instructions stay where the line puts them.
+
+FreeType hints such a font by itself, which moves its letters to whole pixels sideways, too, while the line is laid out
+with the widths of the design. So the letters of a word stood unevenly, up to two pixels beside their place: "Ч тобы".
+Wine's Tahoma, which has Renium's Cyrillic and Greek, is such a font. Windows has no hinting of its own making.
+
+--- a/dlls/dwrite/freetype.c
++++ b/dlls/dwrite/freetype.c
+@@ -448,7 +448,7 @@
+     if (!(size = freetype_set_face_size(face, params->emsize)))
+         return STATUS_UNSUCCESSFUL;
+ 
+-    if (!pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_BITMAP))
++    if (!pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_AUTOHINT | FT_LOAD_NO_BITMAP))
+     {
+         FT_Outline *ft_outline = &face->glyph->outline;
+         FT_Matrix m;
+@@ -544,7 +544,7 @@
+ 
+     needs_transform = FT_IS_SCALABLE(face) && get_glyph_transform(params->simulations, &params->m, &m);
+ 
+-    if (pFT_Load_Glyph(face, params->glyph, needs_transform ? FT_LOAD_NO_BITMAP : 0))
++    if (pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_AUTOHINT | (needs_transform ? FT_LOAD_NO_BITMAP : 0)))
+     {
+         WARN("Failed to load glyph %u.\n", params->glyph);
+         pFT_Done_Size(size);
+@@ -685,7 +685,7 @@
+ 
+     needs_transform = FT_IS_SCALABLE(face) && get_glyph_transform(params->simulations, &params->m, &m);
+ 
+-    if (!pFT_Load_Glyph(face, params->glyph, needs_transform ? FT_LOAD_NO_BITMAP : 0))
++    if (!pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_AUTOHINT | (needs_transform ? FT_LOAD_NO_BITMAP : 0)))
+     {
+         pFT_Get_Glyph(face->glyph, &glyph);
+ 

@@ -1,0 +1,17 @@
+win32u: A window that covers the whole screen does not catch the pointer.
+
+Wine keeps the pointer inside such a window, for games. With Renium over the whole screen the desktop's own
+panels, other screens and other programs could not be reached, and a click after a drag at the window's edge
+was lost. A program that asks for it (ClipCursor) still gets it, and GrabFullscreen=Y brings the old way back.
+
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2808,6 +2808,8 @@
+     UINT ctx;
+     BOOL ret;
+ 
++    /* Games want the pointer kept in their window. In an editor it is wanted elsewhere: panels, other screens, other programs. */
++    if (!grab_fullscreen) return FALSE;
+     if (hwnd == NtUserGetDesktopWindow()) return FALSE;
+     if (hwnd != NtUserGetForegroundWindow()) return FALSE;
+ 

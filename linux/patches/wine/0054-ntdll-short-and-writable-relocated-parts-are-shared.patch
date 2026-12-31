@@ -1,0 +1,62 @@
+ntdll: Short and writable relocated parts of a program are shared too.
+
+0029 maps read-only data again from a file after its relocation when at least 1 MiB of it lies together. Of Studio that
+left 8 MiB in private copies for each engine: a third of the data in its program's .data, whose pages mostly keep the
+addresses they start with, shorter pieces of .rdata, and the DLLs. Share every piece of 64 KiB or more, clipped to its
+section. A page that is written becomes private as before. These files are compared with the memory before every use, so
+they needn't wait for the disk.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -2314,8 +2314,9 @@
+         else len = sendfile( ret, fd, &offset, size - done );
+         if (len <= 0) break;
+     }
+-    /* on the disk before it gets its name: after a power cut it is there as a whole or not at all */
+-    if (done != size || ftruncate( ret, size ) || futimens( ret, times ) || fsync( ret ) || rename( temp, path ))
++    /* on the disk before it gets its name: after a power cut it is there as a whole or not at all.
++     * Relocated data is compared before every use instead. */
++    if (done != size || ftruncate( ret, size ) || futimens( ret, times ) || (!data && fsync( ret )) || rename( temp, path ))
+     {
+         unlink( temp );
+         close( ret );
+@@ -3039,26 +3040,28 @@
+ }
+ 
+ 
+-/* Relocations turn whole stretches of read-only data into private copies. Share
+- * identical runs again before fixing imports. Later writes still get private pages. */
++/* Relocations turn whole stretches of data into private copies. Share identical runs again before
++ * fixing imports. Later writes still get private pages. */
+ static NTSTATUS share_relocated( struct file_view *view, int fd, SIZE_T start, SIZE_T end,
+                                  const IMAGE_SECTION_HEADER *sec, int count )
+ {
+-    int copy;
+     NTSTATUS status;
++    int copy;
+ 
+-    if (end <= start || end - start < 0x100000 || ((start | end) & host_page_mask)) return STATUS_SUCCESS;
+     for (; count; count--, sec++)
+     {
+-        if (start < sec->VirtualAddress || end - sec->VirtualAddress > sec->SizeOfRawData ||
+-            end - sec->VirtualAddress > sec->Misc.VirtualSize) continue;
+-        if ((sec->Characteristics & (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE |
+-                                     IMAGE_SCN_MEM_SHARED)) != IMAGE_SCN_MEM_READ) break;
+-        if ((copy = open_aligned_copy( fd, start, end - start, (char *)view->base + start )) == -1) break;
+-        status = map_file_into_view( view, copy, start, end - start, 0,
++        SIZE_T size = sec->SizeOfRawData, first = max( start, sec->VirtualAddress ), last;
++
++        if (sec->Misc.VirtualSize) size = min( size, sec->Misc.VirtualSize );
++        last = min( end, sec->VirtualAddress + ROUND_SIZE( 0, size, host_page_mask ));
++        if (first >= last || ((first | last) & host_page_mask)) continue;
++        if ((sec->Characteristics & (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_SHARED)) != IMAGE_SCN_MEM_READ)
++            continue;
++        if ((copy = open_aligned_copy( fd, first, last - first, (char *)view->base + first )) == -1) continue;
++        status = map_file_into_view( view, copy, first, last - first, 0,
+                                      VPROT_COMMITTED | VPROT_READ | VPROT_WRITECOPY, FALSE );
+         close( copy );
+-        return status;
++        if (status) return status;
+     }
+     return STATUS_SUCCESS;
+ }

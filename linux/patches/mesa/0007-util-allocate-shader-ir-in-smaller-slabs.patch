@@ -1,0 +1,16 @@
+util: Allocate shader IR in smaller slabs.
+
+Each shader gets a separate allocator with one list per object size.
+On a large place the driver held over 8,000 slabs for about 250 MiB
+before drawing a second picture. Many were nearly empty. Reduce the
+slab size without changing object sizes, alignment or lifetimes.
+
+--- a/src/util/ralloc.c
++++ b/src/util/ralloc.c
+@@ -586,5 +586,5 @@
+
+ /* The size of a slab. */
+-#define SLAB_SIZE (32 * 1024)
++#define SLAB_SIZE (4 * 1024)
+
+ #define GC_CONTEXT_CANARY 0xAF6B6C83

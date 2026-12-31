@@ -1,0 +1,33 @@
+llvmpipe: Skip generating sampler IR on a disk cache hit.
+
+Use the same stub as a cached vertex or fragment shader. The JIT
+needs the function signature to load the object, but already has
+the machine code for the sampler.
+
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.c
+@@ -651,4 +651,14 @@
+    struct gallivm_state *gallivm = gallivm_create("sample_function", get_llvm_context(matrix), &cached);
+
++   LLVMTypeRef function_type = lp_build_sample_function_type(gallivm, sample_key);
++   LLVMValueRef function = LLVMAddFunction(gallivm->module, "sample", function_type);
++
++   lp_function_add_debug_info(gallivm, function, function_type);
++
++   if (!needs_caching) {
++      gallivm_stub_func(gallivm, function);
++      return compile_function(matrix, gallivm, function, "sample", false, cache_key);
++   }
++
+    struct lp_sampler_static_state state = {
+       .texture_state = texture->static_state,
+@@ -667,9 +677,4 @@
+    struct lp_compute_shader_variant_jit cs = { 0 };
+    lp_jit_init_cs_types(gallivm, &cs);
+-
+-   LLVMTypeRef function_type = lp_build_sample_function_type(gallivm, sample_key);
+-   LLVMValueRef function = LLVMAddFunction(gallivm->module, "sample", function_type);
+-
+-   lp_function_add_debug_info(gallivm, function, function_type);
+
+    uint32_t arg_index = 0;

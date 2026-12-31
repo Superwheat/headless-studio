@@ -1,0 +1,15 @@
+winex11: A window's shape shows at once.
+
+Wine leaves the shape of a window to what is drawn into it in GDI's way. Our windows draw with Direct3D only, so a panel
+that has a hole for the menu below it took no clicks there and still covered the menu.
+
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -617,7 +617,6 @@
+     HRGN hrgn = win_region;
+ 
+     if (!data->whole_window) return;
+-    if (client_side_graphics) return; /* use surface shape instead */
+     data->shaped = FALSE;
+ 
+     if (hrgn == (HRGN)1)  /* hack: win_region == 1 means retrieve region from server */

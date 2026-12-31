@@ -1,0 +1,189 @@
+ntdll: Engines share the memory of Studio's program file.
+
+The parts of a program begin in its file at multiples of 512 bytes, in memory at multiples of 4096. Wine cannot map such
+a part, so it read it: of Studio 224 MB, private memory of every engine and four times in a test with two players. Now a
+part of 64 KiB or more is mapped from a page-aligned copy in the prefix. This includes the smaller DLL sections.
+
+An update in place can keep the file's size and modification time, but not its change time, so the copy has that one. A
+hard link to the program that comes or goes changes it too. Then the bytes decide whether the copy is still right.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -36,6 +36,9 @@
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/mman.h>
++#ifdef __linux__
++# include <sys/sendfile.h>
++#endif
+ #include <sys/ioctl.h>
+ #ifdef HAVE_SYS_SYSINFO_H
+ # include <sys/sysinfo.h>
+@@ -2176,6 +2179,90 @@
+ }
+ 
+ 
++/* Whether the file COPY has the SIZE bytes of DATA, or without it those from OFFSET of FD */
++static BOOL has_same_bytes( int copy, const char *data, int fd, off_t offset, size_t size )
++{
++    char buffer[2][0x4000];
++    size_t done;
++    ssize_t len;
++
++    for (done = 0; done < size; done += len)
++    {
++        if ((len = pread( copy, buffer[0], min( size - done, sizeof(buffer[0]) ), done )) <= 0) return FALSE;
++        if (!data && pread( fd, buffer[1], len, offset + done ) != len) return FALSE;
++        if (memcmp( buffer[0], data ? data + done : buffer[1], len )) return FALSE;
++    }
++    return TRUE;
++}
++
++
++/***********************************************************************
++ *           open_aligned_copy
++ *
++ * A file in the prefix with SIZE bytes from OFFSET of a program, for a section whose place in the program cannot be mapped.
++ * For relocated data, copy from memory and check every byte before reusing a file. The same
++ * executable can load at a different address in the next session.
++ */
++static int open_aligned_copy( int fd, off_t offset, size_t size, const void *data )
++{
++#ifdef __linux__
++    char *path = NULL, *temp = NULL;
++    struct stat st, copy;
++    struct timespec times[2];
++    ssize_t len = 0;
++    size_t done;
++    int ret = -1;
++
++    if (size < 0x10000 || fstat( fd, &st )) return -1;
++    times[0] = times[1] = st.st_ctim;
++    if (asprintf( &path, "%s/pages", config_dir ) == -1) return -1;
++    mkdir( path, 0700 );
++    free( path );
++    if (asprintf( &path, "%s/pages/%llx-%llx%s", config_dir, (long long)st.st_ino, (long long)offset, data ? "-r" : "" ) == -1) return -1;
++    if ((ret = open( path, O_RDONLY | O_CLOEXEC )) != -1)
++    {
++        if (!fstat( ret, &copy ) && copy.st_size == size)
++        {
++            if (!data && copy.st_mtim.tv_sec == st.st_ctim.tv_sec && copy.st_mtim.tv_nsec == st.st_ctim.tv_nsec) goto done;
++            if (has_same_bytes( ret, data, fd, offset, size ))
++            {
++                /* only a link to the program came or went */
++                if (!data) futimens( ret, times );
++                goto done;
++            }
++        }
++        close( ret );
++        ret = -1;
++    }
++    if (asprintf( &temp, "%s.%u", path, getpid() ) == -1)
++    {
++        temp = NULL;
++        goto done;
++    }
++    if ((ret = open( temp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600 )) == -1) goto done;
++    for (done = 0; done < size; done += len)
++    {
++        if (data) len = write( ret, (const char *)data + done, size - done );
++        else len = sendfile( ret, fd, &offset, size - done );
++        if (len <= 0) break;
++    }
++    /* on the disk before it gets its name: after a power cut it is there as a whole or not at all */
++    if (done != size || ftruncate( ret, size ) || futimens( ret, times ) || fsync( ret ) || rename( temp, path ))
++    {
++        unlink( temp );
++        close( ret );
++        ret = -1;
++    }
++done:
++    free( temp );
++    free( path );
++    return ret;
++#else
++    return -1;
++#endif
++}
++
++
+ /***********************************************************************
+  *           map_file_into_view
+  *
+@@ -2187,7 +2274,7 @@
+ {
+     char *map_addr, *host_addr;
+     size_t map_size, host_size;
+-    int prot = PROT_READ | PROT_WRITE;
++    int fd_copy, prot = PROT_READ | PROT_WRITE;
+     unsigned int flags = MAP_FIXED;
+ 
+     assert( start < view->size );
+@@ -2223,7 +2310,13 @@
+ 
+         switch (errno)
+         {
+-        case EINVAL:  /* file offset is not page-aligned, fall back to read() */
++        case EINVAL:  /* file offset is not page-aligned, map an aligned copy or fall back to read() */
++            if (!(vprot & VPROT_WRITE) && (fd_copy = open_aligned_copy( fd, offset, size, NULL )) != -1)
++            {
++                void *addr = mmap( host_addr, host_size, prot, flags, fd_copy, 0 );
++                close( fd_copy );
++                if (addr != MAP_FAILED) return STATUS_SUCCESS;
++            }
+             break;
+         case ENOEXEC:
+         case ENODEV:  /* filesystem doesn't support mmap(), fall back to read() */
+@@ -2877,6 +2970,30 @@
+ }
+ 
+ 
++/* Relocations turn whole stretches of read-only data into private copies. Share
++ * identical runs again before fixing imports. Later writes still get private pages. */
++static NTSTATUS share_relocated( struct file_view *view, int fd, SIZE_T start, SIZE_T end,
++                                 const IMAGE_SECTION_HEADER *sec, int count )
++{
++    int copy;
++    NTSTATUS status;
++
++    if (end <= start || end - start < 0x100000 || ((start | end) & host_page_mask)) return STATUS_SUCCESS;
++    for (; count; count--, sec++)
++    {
++        if (start < sec->VirtualAddress || end - sec->VirtualAddress > sec->SizeOfRawData ||
++            end - sec->VirtualAddress > sec->Misc.VirtualSize) continue;
++        if ((sec->Characteristics & (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE |
++                                     IMAGE_SCN_MEM_SHARED)) != IMAGE_SCN_MEM_READ) break;
++        if ((copy = open_aligned_copy( fd, start, end - start, (char *)view->base + start )) == -1) break;
++        status = map_file_into_view( view, copy, start, end - start, 0,
++                                     VPROT_COMMITTED | VPROT_READ | VPROT_WRITECOPY, FALSE );
++        close( copy );
++        return status;
++    }
++    return STATUS_SUCCESS;
++}
++
+ /***********************************************************************
+  *           map_image_into_view
+  *
+@@ -3085,8 +3202,20 @@
+             IMAGE_BASE_RELOCATION *rel = (IMAGE_BASE_RELOCATION *)(ptr + dir->VirtualAddress);
+             IMAGE_BASE_RELOCATION *end = (IMAGE_BASE_RELOCATION *)((char *)rel + dir->Size);
+ 
++            SIZE_T first = 0;
++
+             while (rel && rel < end - 1 && rel->SizeOfBlock && rel->VirtualAddress < total_size)
+-                rel = process_relocation_block( ptr + rel->VirtualAddress, rel, delta );
++            {
++                SIZE_T page = rel->VirtualAddress;
++                if (!first) first = page;
++                rel = process_relocation_block( ptr + page, rel, delta );
++                /* Group nearby pages but leave large gaps in the original mapping. */
++                if (rel && rel < end - 1 && rel->VirtualAddress - page <= granularity_mask) continue;
++                if (page + page_size <= total_size &&
++                    (status = share_relocated( view, fd, first, page + page_size, sec, nt->FileHeader.NumberOfSections )))
++                    goto done;
++                first = 0;
++            }
+         }
+     }
+ 

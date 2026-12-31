@@ -1,0 +1,16 @@
+gallivm: Use LLVM's lighter machine code pipeline.
+
+Keep the shader IR passes and floating-point rules. LLVM 20's Less
+level still optimizes the native code, with less time spent on machine
+scheduling when compiling new shaders for their first draw.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_init.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_init.c
+@@ -158,6 +158,6 @@
+       }
+       else {
+-         optlevel = Default;
++         optlevel = Less;
+       }
+
+       ret = lp_build_create_jit_compiler_for_module(&gallivm->engine,

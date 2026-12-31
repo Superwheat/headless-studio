@@ -1,0 +1,26 @@
+ntdll: Return whole pages from large holes in busy heaps.
+
+The renderer can leave most of a 16 MiB subheap empty with live blocks at
+both ends. Wine only decommits at the end. MEM_RESET lets the system reclaim
+the middle without changing the heap's layout or its committed range. Leave
+small blocks alone and preserve the fill pattern when checking freed blocks.
+
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -915,6 +915,16 @@
+     struct entry *entry;
+     struct block *next;
+
++    /* Give back whole pages between the free list entry and the next block's back pointer.
++     * Do it before merging so a run of small frees doesn't discard the same pages repeatedly. */
++    if (block_size >= 0x4000 && !(flags & HEAP_FREE_CHECKING_ENABLED))
++    {
++        void *base = (void *)ROUND_SIZE( (struct entry *)block + 1, 0xfff );
++        void *end = ROUND_ADDR( (char *)block + block_size - sizeof(void *), 0xfff );
++        SIZE_T size = (char *)end - (char *)base;
++        NtAllocateVirtualMemory( NtCurrentProcess(), &base, 0, &size, MEM_RESET, PAGE_READWRITE );
++    }
++
+     if ((next = next_block( subheap, block )) && (block_get_flags( next ) & BLOCK_FLAG_FREE))
+     {
+         /* merge with next block if it is free */

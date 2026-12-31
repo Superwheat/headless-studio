@@ -1,0 +1,24 @@
+dwrite: Fonts for geometric shapes, box drawing, mathematics and technical signs.
+
+The list of fonts for missing signs had nothing between 2200 and 25FF, so Output drew the arrows of its own groups
+as boxes, and for the common arrows it named a font that has only a few. linux/fonts brings the ones named here.
+
+--- a/dlls/dwrite/analyzer.c
++++ b/dlls/dwrite/analyzer.c
+@@ -315,7 +315,15 @@
+       "1E00-1EFF",              L"Noto Sans" },
+ 
+     /* Arrows - 2190-21FF */
+-    { "2190-21FF",              L"Noto Sans Symbols" },
++    { "2190-21FF",              L"Noto Sans Math, Noto Sans Symbols" },
++
++    /* Mathematical Operators, Miscellaneous Technical, Enclosed Alphanumerics */
++    { "2200-22FF",              L"Noto Sans Math" },
++    { "2300-24FF",              L"Noto Sans Symbols, Noto Sans Math, Noto Sans Symbols2, Noto Sans Symbols 2" },
++
++    /* Box Drawing, Block Elements - 2500-259F; Geometric Shapes - 25A0-25FF */
++    { "2500-259F",              L"Noto Sans Mono" },
++    { "25A0-25FF",              L"Noto Sans Symbols2, Noto Sans Symbols 2" },
+ 
+     /* Miscellaneous Symbols - 2600-26FF */
+     { "2600-26FF",              L"Noto Sans Symbols2, Noto Sans Symbols 2, Noto Sans Symbols" },

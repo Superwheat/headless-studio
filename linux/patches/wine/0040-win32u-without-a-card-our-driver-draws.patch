@@ -1,0 +1,94 @@
+win32u: Without a card the driver of the package draws
+
+Every distribution has another version of Mesa's software driver. Debian 13's draws a quarter of a picture black, with
+Debian 12's DXVK finds no device, with Ubuntu 22.04's it adds memory maps with every frame, and a bare container has none. The starter names ours in RENIUM_LAVAPIPE, unless the person has chosen a driver.
+
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -591,6 +591,35 @@ failed:
+     return res;
+ }
+ 
++static BOOL has_card( VkInstance instance )
++{
++    PFN_vkEnumeratePhysicalDevices p_vkEnumeratePhysicalDevices = (void *)p_vkGetInstanceProcAddr( instance, "vkEnumeratePhysicalDevices" );
++    PFN_vkGetPhysicalDeviceProperties p_vkGetPhysicalDeviceProperties = (void *)p_vkGetInstanceProcAddr( instance, "vkGetPhysicalDeviceProperties" );
++    VkPhysicalDeviceProperties properties;
++    VkPhysicalDevice devices[16];
++    uint32_t count = ARRAY_SIZE(devices);
++
++    if (p_vkEnumeratePhysicalDevices( instance, &count, devices ) < 0) return FALSE;
++    while (count--)
++    {
++        p_vkGetPhysicalDeviceProperties( devices[count], &properties );
++        if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU && properties.apiVersion >= VK_API_VERSION_1_3) return TRUE;
++    }
++    return FALSE;
++}
++
++/* Without a card the driver of the package draws, not whatever the system has for that. */
++static VkResult create_host_instance( const VkInstanceCreateInfo *create_info, VkInstance *instance )
++{
++    const char *own = getenv( "RENIUM_LAVAPIPE" );
++    VkResult res = p_vkCreateInstance( create_info, NULL /* allocator */, instance );
++
++    if (!own || getenv( "VK_ICD_FILENAMES" ) || (!res && has_card( *instance ))) return res;
++    if (!res) ((PFN_vkDestroyInstance)p_vkGetInstanceProcAddr( *instance, "vkDestroyInstance" ))( *instance, NULL /* allocator */ );
++    setenv( "VK_ICD_FILENAMES", own, 1 );
++    return p_vkCreateInstance( create_info, NULL /* allocator */, instance );
++}
++
+ static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_create_info, const VkAllocationCallbacks *allocator,
+                                          VkInstance *client_instance_ptr )
+ {
+@@ -610,7 +639,7 @@ static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_crea
+     list_init( &instance->report_callbacks );
+ 
+     if ((res = convert_instance_create_info( &pool, create_info, instance ))) goto failed;
+-    if ((res = p_vkCreateInstance( create_info, NULL /* allocator */, &host_instance ))) goto failed;
++    if ((res = create_host_instance( create_info, &host_instance ))) goto failed;
+ 
+     vulkan_object_init_ptr( &instance->obj.obj, (UINT_PTR)host_instance, &client_instance->obj );
+     instance->obj.p_insert_object = vulkan_instance_insert_object;
+@@ -3170,6 +3199,7 @@ static const struct vulkan_driver_funcs lazydrv_funcs =
+ 
+ static void vulkan_init_once(void)
+ {
++    const char *own = getenv( "RENIUM_LAVAPIPE" );
+     struct vulkan_instance_extensions extensions = {0};
+     VkExtensionProperties *properties = NULL;
+     uint32_t count = 0;
+@@ -3177,6 +3207,12 @@ static void vulkan_init_once(void)
+ 
+ #ifdef SONAME_LIBVULKAN
+     vulkan_handle = dlopen( SONAME_LIBVULKAN, RTLD_NOW );
++    if (!vulkan_handle && own)  /* a bare container: our driver has the loader's two calls itself */
++    {
++        char path[PATH_MAX];
++        snprintf( path, sizeof(path), "%.*s.so", (int)strlen( own ) - 5, own );
++        vulkan_handle = dlopen( path, RTLD_LAZY );  /* it may lack X */
++    }
+     if (!vulkan_handle) ERR( "Failed to load %s\n", SONAME_LIBVULKAN );
+ #else
+     ERR( "Wine was built without Vulkan support.\n" );
+@@ -3205,6 +3241,7 @@ static void vulkan_init_once(void)
+     LOAD_FUNCPTR( vkEnumerateInstanceExtensionProperties );
+ #undef LOAD_FUNCPTR
+ 
++again:
+     do
+     {
+         free( properties );
+@@ -3228,6 +3265,12 @@ static void vulkan_init_once(void)
+ #undef USE_VK_EXT
+         WARN( "Extension %s is not supported.\n", debugstr_a(extension) );
+     }
++    /* the loader without a driver, or with one that cannot draw without a window */
++    if (!(no_display() ? extensions.has_VK_EXT_headless_surface : extensions.has_VK_KHR_surface) && own && !getenv( "VK_ICD_FILENAMES" ))
++    {
++        setenv( "VK_ICD_FILENAMES", own, 1 );
++        goto again;
++    }
+     vulkan_funcs.host_extensions = extensions;
+ 
+     /* map host instance extensions for VK_KHR_win32_surface */

@@ -1,0 +1,42 @@
+llvmpipe: Cull triangles that miss an entire row or column of samples.
+
+On single-sample targets, coordinates have already been shifted
+by the pixel center offset. If the last possible sample along an
+axis lies before the triangle starts, skip plane setup and binning.
+Keep the existing bounds for every other triangle.
+
+--- a/src/gallium/drivers/llvmpipe/lp_setup_tri.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup_tri.c
+@@ -284,4 +284,6 @@
+    /* Bounding rectangle (in pixels) */
+    struct u_rect bbox;
++   int minx = MIN3(position->x[0], position->x[1], position->x[2]);
++   int miny = MIN3(position->y[0], position->y[1], position->y[2]);
+    {
+       /* Yes this is necessary to accurately calculate bounding boxes
+@@ -293,17 +295,20 @@
+
+       /* Inclusive x0, exclusive x1 */
+-      bbox.x0 =  MIN3(position->x[0], position->x[1],
+-                      position->x[2]) >> FIXED_ORDER;
++      bbox.x0 = minx >> FIXED_ORDER;
+       bbox.x1 = (MAX3(position->x[0], position->x[1],
+                       position->x[2]) - 1) >> FIXED_ORDER;
+
+       /* Inclusive / exclusive depending upon adj (bottom-left or top-right) */
+-      bbox.y0 = (MIN3(position->y[0], position->y[1],
+-                      position->y[2]) + adj) >> FIXED_ORDER;
++      bbox.y0 = (miny + adj) >> FIXED_ORDER;
+       bbox.y1 = (MAX3(position->y[0], position->y[1],
+                       position->y[2]) - 1 + adj) >> FIXED_ORDER;
+    }
+
+-   if (!u_rect_test_intersection(&setup->draw_regions[viewport_index], &bbox)) {
++   /* For one sample the snapped pixel centers lie on the integer grid.
++    * A subpixel triangle can fall entirely between two rows or columns.
++    */
++   if ((!setup->multisample &&
++        (minx > bbox.x1 * FIXED_ONE || miny > bbox.y1 * FIXED_ONE)) ||
++       !u_rect_test_intersection(&setup->draw_regions[viewport_index], &bbox)) {
+       if (0) debug_printf("no intersection\n");
+       LP_COUNT(nr_culled_tris);

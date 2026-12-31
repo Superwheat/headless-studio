@@ -1,0 +1,19 @@
+The processor may take longer than 5 seconds
+
+What isn't drawn after 5 seconds counts as a lost device, so that a card that hangs does not stop the program for ever.
+Where the processor draws, compiling the shaders of a first picture or a busy computer takes as long: no picture came,
+as always with Mesa 23.2 of Ubuntu 22.04, or the engine ended with unsaved changes.
+
+--- a/src/dxvk/dxvk_queue.cpp
++++ b/src/dxvk/dxvk_queue.cpp
+@@ -9,6 +9,10 @@ namespace dxvk {
+     m_callback      (callback) {
+     auto vk = m_device->vkd();
+ 
++    // The processor doesn't hang, it only takes its time
++    if (m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
++      m_submissionTimeout = ~0ull;
++
+     VkSemaphoreTypeCreateInfo semaphoreType = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+     semaphoreType.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+ 

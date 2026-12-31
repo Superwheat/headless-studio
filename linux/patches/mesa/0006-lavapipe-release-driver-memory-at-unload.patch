@@ -1,0 +1,52 @@
+lavapipe: Release the driver's allocations when Vulkan unloads it.
+
+The loader can unload and reload the driver for every picture. Both
+builds have their own static LLVM and libstdc++, including the pool
+that libstdc++ sets aside for exceptions.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -105,1 +105,10 @@
++namespace __gnu_cxx { void __freeres(); }
++
++__attribute__((destructor)) static void
++close_runtime(void)
++{
++   LLVMShutdown();
++   __gnu_cxx::__freeres();
++}
++
+ namespace {
+--- a/src/util/u_cpu_detect.c
++++ b/src/util/u_cpu_detect.c
+@@ -112,2 +112,8 @@
++__attribute__((destructor)) static void
++free_cpu_masks(void)
++{
++   free(util_cpu_caps.L3_affinity_mask);
++}
++
+ /* Do not try to access _util_cpu_caps_state directly, call to util_get_cpu_caps instead */
+ struct _util_cpu_caps_state_t _util_cpu_caps_state = {
+@@ -559,4 +565,5 @@
+ #if DETECT_ARCH_X86 || DETECT_ARCH_X86_64
+-   /* AMD Zen */
+-   if (zen) {
++   /* Only OpenGL's thread scheduler uses the Zen L3 masks. This Vulkan
++    * driver needs the per-CPU probe only for GALLIUM_DUMP_CPU. */
++   if (zen && debug_get_option_dump_cpu()) {
+       uint32_t regs[4];
+--- a/src/gallium/auxiliary/rtasm/rtasm_execmem.c
++++ b/src/gallium/auxiliary/rtasm/rtasm_execmem.c
+@@ -70,3 +70,11 @@
++__attribute__((destructor)) static void
++free_exec_heap(void)
++{
++   if (exec_mem && exec_mem != MAP_FAILED)
++      munmap(exec_mem, EXEC_HEAP_SIZE);
++   u_mmDestroy(exec_heap);
++}
++
+ static int
+ init_heap(void)
+ {

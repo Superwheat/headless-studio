@@ -1,0 +1,16 @@
+ntdll: Compare image sizes before asking the server if two mappings are the same.
+
+Most of our DLLs share a timestamp and checksum. The loader already saves
+SizeOfImage alongside them. Skip the round trip for different sizes and
+leave the decision for matching images to NtAreMappedFilesTheSame.
+
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -2789,6 +2789,7 @@
+     {
+         mod = CONTAINING_RECORD( entry, LDR_DATA_TABLE_ENTRY, InMemoryOrderLinks );
+         if (mod->TimeDateStamp != nt->FileHeader.TimeDateStamp) continue;
++        if (mod->SizeOfImage != nt->OptionalHeader.SizeOfImage) continue;
+         wm = CONTAINING_RECORD( mod, WINE_MODREF, ldr );
+         if (wm->CheckSum != nt->OptionalHeader.CheckSum) continue;
+         if (NtAreMappedFilesTheSame( mod->DllBase, module ) != STATUS_SUCCESS) continue;

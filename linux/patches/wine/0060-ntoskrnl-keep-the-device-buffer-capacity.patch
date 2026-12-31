@@ -1,0 +1,34 @@
+ntoskrnl: Keep the capacity of the device request buffer.
+
+When a driver leaves the buffer for reuse, in_size holds the last
+request's length. After a zero-length request even one byte caused
+an overflow reply, a new allocation and a second trip to the server.
+
+--- a/dlls/ntoskrnl.exe/ntoskrnl.c
++++ b/dlls/ntoskrnl.exe/ntoskrnl.c
+@@ -997,3 +997,4 @@
+     HANDLE manager = get_device_manager();
+-    struct dispatch_context context = {.in_size = 4096};
++    struct dispatch_context context = {0};
++    ULONG capacity = 4096;
+     NTSTATUS status = STATUS_SUCCESS;
+@@ -1014,3 +1015,3 @@
+         NtCurrentTeb()->Instrumentation[1] = NULL;
+-        if (!context.in_buff && !(context.in_buff = HeapAlloc( GetProcessHeap(), 0, context.in_size )))
++        if (!context.in_buff && !(context.in_buff = HeapAlloc( GetProcessHeap(), 0, capacity )))
+         {
+@@ -1062,3 +1063,3 @@
+-            wine_server_set_reply( req, context.in_buff, context.in_size );
++            wine_server_set_reply( req, context.in_buff, capacity );
+             if (!(status = wine_server_call( req )))
+             {
+@@ -1074,3 +1075,3 @@
+                 if (status == STATUS_BUFFER_OVERFLOW)
+-                    context.in_size = reply->in_size;
++                    capacity = reply->in_size;
+             }
+@@ -1108,3 +1109,3 @@
+             status = dispatch_funcs[context.params.type]( &context );
+-            if (!context.in_buff) context.in_size = 4096;
++            if (!context.in_buff) capacity = 4096;
+             break;

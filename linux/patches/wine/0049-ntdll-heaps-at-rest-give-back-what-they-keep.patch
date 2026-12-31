@@ -1,0 +1,109 @@
+ntdll: Give back what heaps keep for later when the process rests.
+
+HeapCompact on the process heap marks the moment a program has nothing to do.
+DXVK and the C runtimes then hold tens of MiB in blocks they have freed: a
+group of small blocks stays with each bin and thread slot, and holes between
+live blocks stay in memory. Release the groups without a used block and reset
+the whole pages inside free blocks, in every heap that has a lock and isn't in
+use. Nothing moves, and the committed range stays the same.
+
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -2328,6 +2328,58 @@
+ }
+ 
+ 
++/* Give back what a heap keeps for later: groups without a used block, and the whole pages inside its free blocks.
++ * The caller holds the heap's lock. Groups are handed out without it, so each is taken over first, as an allocation does. */
++static void heap_compact( struct heap *heap, ULONG flags )
++{
++    struct list *ptr;
++    ULONG i, affinity;
++
++    for (i = 0; heap->bins && i < BLOCK_SIZE_BIN_COUNT - 1; i++)
++    {
++        struct bin *bin = heap->bins + i;
++        SLIST_ENTRY *entry, *next;
++        struct group *group;
++
++        if (!ReadAcquire( &bin->enabled )) continue;
++
++        for (affinity = 0; affinity < ARRAY_SIZE(affinity_mapping); affinity++)
++        {
++            if (!(group = InterlockedExchangePointer( (void *)bin_get_affinity_group( bin, affinity ), NULL ))) continue;
++            RtlInterlockedPushEntrySList( &bin->groups, &group->entry );
++        }
++
++        WriteNoFence( &bin->count_empty, 0 );
++        for (entry = RtlInterlockedFlushSList( &bin->groups ); entry; entry = next)
++        {
++            group = CONTAINING_RECORD( entry, struct group, entry );
++            next = entry->Next;
++            if (ReadNoFence( &group->free_bits ) == ~GROUP_FLAG_FREE) group_release( heap, flags, bin, group );
++            else RtlInterlockedPushEntrySList( &bin->groups, entry );
++        }
++    }
++
++    if (flags & HEAP_FREE_CHECKING_ENABLED) return;
++
++    LIST_FOR_EACH( ptr, &heap->free_lists[0].entry )
++    {
++        struct block *block = &LIST_ENTRY( ptr, struct entry, entry )->block;
++        const char *commit_end;
++        void *base, *end;
++        SIZE_T size;
++
++        if (block_get_flags( block ) == BLOCK_FLAG_FREE_LINK) continue;
++        commit_end = subheap_commit_end( block_get_subheap( heap, block ) );
++        /* between the free list entry and the next block's back pointer */
++        base = (void *)ROUND_SIZE( (struct entry *)block + 1, 0xfff );
++        end = ROUND_ADDR( min( (char *)block + block_get_size( block ) - sizeof(void *), commit_end ), 0xfff );
++        if (base >= end) continue;
++        size = (char *)end - (char *)base;
++        NtAllocateVirtualMemory( NtCurrentProcess(), &base, 0, &size, MEM_RESET, PAGE_READWRITE );
++    }
++}
++
++
+ /***********************************************************************
+  *           RtlCompactHeap   (NTDLL.@)
+  *
+@@ -2341,12 +2393,36 @@
+  *  The number of bytes compacted.
+  *
+  * NOTES
+- *  Only gives back what the Unix side has freed, with the heap of the process.
++ *  With the heap of the process, also gives back what is free in the other heaps and on the Unix side.
+  */
+ ULONG WINAPI RtlCompactHeap( HANDLE handle, ULONG flags )
+ {
++    struct heap *heap, *other;
++    ULONG heap_flags;
++
+     TRACE( "handle %p, flags %#lx\n", handle, flags );
+-    if (handle == GetProcessHeap()) WINE_UNIX_CALL( unix_trim_malloc, NULL );
++
++    if (!(heap = unsafe_heap_from_handle( handle, flags, &heap_flags ))) return 0;
++
++    if (heap == process_heap)
++    {
++        /* the lock keeps them from being destroyed. A thread may allocate from this heap while it holds the lock of another,
++         * so leave out those which are in use now, and those which their owners use without a lock */
++        RtlEnterCriticalSection( &process_heap->cs );
++        LIST_FOR_EACH_ENTRY( other, &process_heap->entry, struct heap, entry )
++        {
++            if ((other->flags & HEAP_NO_SERIALIZE) || !RtlTryEnterCriticalSection( &other->cs )) continue;
++            heap_compact( other, heap_get_flags( other, 0 ) );
++            RtlLeaveCriticalSection( &other->cs );
++        }
++        RtlLeaveCriticalSection( &process_heap->cs );
++    }
++
++    heap_lock( heap, heap_flags );
++    heap_compact( heap, heap_flags );
++    heap_unlock( heap, heap_flags );
++
++    if (heap == process_heap) WINE_UNIX_CALL( unix_trim_malloc, NULL );
+     return 0;
+ }
+ 

@@ -1,0 +1,205 @@
+# How Headless Studio keeps itself up to date
+
+Roblox can stop accepting the previous Studio within hours of a release. On 30 December 2026 it began refusing
+0.751.0.7511605 about an hour after 0.751.0.7511608 came out. So Headless Studio looks for newer copies of Studio and for newer
+releases of itself, on Windows, Linux and the Mac. It fetches them while a place is open, tries them, and takes them at the next start.
+
+- While a place is open it looks at a small signed list, `feed`, on this repository's releases page: once a day on Windows and
+  Linux, on the Mac together with the look for a newer Studio. It sends nothing about you. A newer release is loaded
+  at low priority, and a load that was cut off goes on where it stopped.
+- The new release then runs `--try` by itself. It edits a temporary place with Luau, saves it as XML and binary, opens the binary
+  in a fresh engine and checks for the edit. Only a release that passes takes over, at the next start. Otherwise the one
+  that works stays, says so in the `output` of the next `open`, and tries again another day.
+- Places that are open stay in their engine. Settings and the sign-in are not part of a release and stay where they are.
+- Without a network, with a list that is not ours, or with less than 3 GB free, everything goes on as it is.
+
+Nothing runs in the background when no place is open, except for a look that has begun, which finishes.
+`renium-headless --version` says which release works. A program that you compiled yourself has no number and never looks for releases.
+
+## How it works
+
+The release you installed stays as it is, and its folder may be read-only. Newer ones lie beside each other in
+
+| System | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\ReniumStudio\builds-headless\N` |
+| Linux | `~/.local/share/renium-studio/builds-headless/N` |
+| Mac | `~/.headless-studio/builds-headless/N` while it is loaded, then `~/.headless-studio/studio-*` with the link `now` |
+
+N is the number in `build.txt` beside the programs. Files in the folder say how far a release is: `ready` when it is complete and has
+a copy of Studio, `tried` when its trial began, and `worked-headless` when it passed. Whichever release is started gives way to the
+newest that passed. Of the older ones the last stays, without its copy of Studio.
+
+| | Windows | Linux | Mac |
+|---|---|---|---|
+| Who looks and tries | `renium-headless`, `crates/renium-headless/src/installed.rs` | the starter outside of Wine, `linux/renium-headless.sh` | `renium-headless`, `crates/renium-headless/src/mac_studio.rs` |
+| Who loads and checks | `crates/renium-fetch/src/update.rs` | the same code in `renium-setup update`, `linux/launcher` | the same code |
+| What is loaded | the programs, about 12 MB | the programs and, when it changed, the rest of the package, about 53 MB | the kit, about 11 MB |
+
+On Linux a release with another Wine cannot be tried beside an open place. It is tried at the first start when nothing is open.
+
+**The list** has an Ed25519 signature in its first line, then the newest release with the oldest Studio it works with, and name, size and
+SHA-256 of each part. It counts only when one of the keys in `crates/renium-fetch/feed.txt` signed it and every part has its size and
+sum. An old list played back by somebody else can hold a release back, never bring an older one. Whoever controls the place where the
+files lie can do that much, but cannot change them.
+
+## When Roblox brings out a new Studio
+
+About once a week. Headless Studio never touches the check with which Roblox refuses an old Studio; it gets a newer Studio or a newer release of itself.
+
+**Which Studio a start takes**, the first that this release can make a complete copy of:
+
+1. the newest copy that is ready; that is every start but the first,
+2. on Windows and the Mac the installed Studio,
+3. the one this release was proven with (`studio.txt`). Roblox still hands it out by the name of its folder: on
+   25 December 2026 seven older weekly builds came from there, down to 0.746.0.7461269,
+4. Roblox's newest.
+
+When the first start took the proven one and Roblox has a newer one, that is made ready while the person works, for the next start.
+
+A copy is made in a folder of its own, `next-…`, beside those in `engine`. The one it replaces goes only when it is whole, so a preparation that breaks off,
+with the PC or on a file somebody holds, leaves the person the engine they had. What is left over is deleted once a place is open, because that takes
+minutes on a busy PC. Only when the disk has no room for two copies does the old one go first.
+
+A copy is complete when `renium-prep` recognized everything of ours in it: about 100 places in the engine.
+If its engine ends before a place is open, the copy before goes on, or the proven one.
+
+**How the places are found again.** Most rules start from a text or a class of the engine. For what has neither, and for every rule
+that fails, `crates/renium-prep/src/luau/known.bin` has the functions of the proven Studio: what each instruction does, without the
+addresses and registers that every build deals out anew. A function of the new Studio is the one that does the same and calls the same.
+For a field that can move, the preparer reads its offset from the matching instructions.
+It leaves out parts whose layout the backend cannot use. On the Mac `mac/headless/layout.txt` does this for
+`layout.py` using reference addresses from 0.751.0.7511598. The table shows the results from December 2026.
+
+| Studio | Windows engine on Windows and Linux | Mac engine |
+|---|---|---|
+| 0.751.0.7511587, .7511598, .7511605, .7511608 | all | all |
+| 0.750.0.7502041 | view fits, 12 omissions | view fits, 24 omissions |
+| 0.749.0.7491426 | view fits, 32 omissions | view fits, 54 omissions |
+| 0.748.0.7481526 | view fits, 38 omissions | view fits, 63 omissions |
+| 0.747, 0.746 | view fits both, 52 omissions each | view fits 0.747.0.7471481, 70 omissions. 0.746 untested |
+
+The Windows column counts the groups the preparer reported missing after scanning each program,
+including groups of fixes. All nine programs yielded the required Luau and headless view locations.
+Only 0.751.0.7511608 was run as an unfamiliar Studio on Windows and Linux.
+
+The Mac column counts the distinct omissions reported by `layout.py` when preparing copies
+of the arm64 programs. Each can cover several related changes. All eight copies kept the
+19 methods of the headless view. These checks did not start the older Studios. Builds
+0.747 through 0.750 also have a different allocator and keep its original page sizes.
+
+On the Mac, even with Studio's normal graphics, Headless Studio still handles sign-in renewal and gives each session its own signal
+to end a test when it recognizes those parts of Studio.
+
+To run scripts it needs Luau's state, a thread's identity, API functions and `require`.
+The rules found them in all nine Windows programs. The table can also supply them except for
+the identity. If both fail, Headless Studio cannot use that Studio.
+
+It also needs the 24 places around Studio's view (the first of the `SETS` in `known.rs`).
+Without them it ends and says so.
+In an earlier test, the engine still opened, ran and saved a place with 95 optional parts missing at once.
+Most of those omissions cost memory or time. Where the engine cannot hear that a script waits for a font,
+an image, a picture or a video, it draws one picture a second. Without the plugin panel lookup,
+a panel that was never open cannot be opened by its name.
+
+On Windows and Linux the preparer also finds the fixes listed in `crates/renium-prep/src/luau/fixes.rs`.
+Each needs a whole group of functions, calls and fields. If they disagree, the preparer leaves
+the group out and lists it in the manifest's `missing` under `render.fixed`. Headless reports
+missing groups on standard error. Some prevent crashes during Play or Stop, so opening a place alone
+cannot show that a new Studio works. The backend still recognizes the two proven Studio programs
+when an older manifest lacks these locations. The preparer separately reports when it kept
+Studio's own allocation sizes because it did not recognize the allocator.
+
+Nobody has to be there for any of this:
+
+| | Windows and Linux | Mac |
+|---|---|---|
+| A newer Studio, complete | prepared and tested while a place is open, taken at the next start | prepared and tested after an open, then selected for the next start |
+| A newer Studio with something unknown | noted (`studio/unfit`, Linux) and not tried again by this build | the same |
+| Roblox refuses the copy during `open` | load and test a newer copy, then continue the same `open` if it passed | try an installed newer Studio or fetch Roblox's newest, about 600 MB |
+| The engine ends before it ever opened a place | back to the copy before, else the proven one | the same |
+
+We tried these cases on 31 December 2026 by holding a Studio back and then offering it as the new one. Roblox has not
+released a newer Studio to everyone since, so the first real one is still to come.
+
+On Windows and Linux this recovery also works during `--sign-in`. Studio can ask for a restart or simply tell
+the editor it is out of date and exit normally. Only a managed copy can change. A `--bundle` supplied by the
+caller stays on that copy and reports the failure.
+
+A copy whose engine has opened a place has the file `.renium-worked`; only then does the one before go. One that never did has
+`.renium-unfit`. In the native Mac package each `studio-*` folder has its own prebuilt adapter
+and preparation tools under `kit`. The `now` link selects the current copy and `home` keeps the
+sign-in for all of them. Running a [new archive](mac.md#installing-it) prepares its copy
+before switching, even when both builds use the same Studio version. After an open, the native
+Mac package checks for a newer Studio at most once every five minutes. It can fetch and prepare
+Studio without Xcode, and try a newer kit of ours. Both
+background paths run the same save and reopen trial before changing `now`. All three systems
+test a Studio update on its own, without letting an older copy answer for it. A failed
+trial leaves the working copy selected. If Roblox refuses that copy too, the open reports an error.
+
+When support is partial, `open` includes a warning in `output`. On Windows and Linux, `status`
+also lists the `missing` rules. If preparation rejected a newer Studio in the background,
+the next `open` explains why it kept the old copy.
+
+**Investigating a Studio that did not pass**, for example 0.751.0.7511608:
+
+1. Fetch it: `renium-prep fetch DIR --only version-0f7d2691d8c34f57 0.751.0.7511608`.
+2. `renium-prep prepare` says what it does not know, if anything: "not found in Studio ...: render.headless". The lines above that say why.
+   `renium-prep known DIR compare` lists what the table finds again there, and `layout.py STUDIO FINDER` what the Mac's lacks.
+   Check any `render.fixed` gaps before updating the reference table. A new Studio does not need a new digest in the backend.
+   On the Mac, unpack the [package](mac.md#installing-it) built for the previous Studio.
+   Run `bash headless-studio/prepare.sh NEW_FOLDER /path/to/RobloxStudio.app` with the new Studio, then run the
+   request suite with that folder. This exercises the prebuilt adapter and `view.dat`. A source build reads `view.mm`.
+3. Change the line in `studio.txt`, and for the Mac that in `mac/headless/studio.txt`.
+4. Once everything is found, write the table anew, so that the distance to the next one stays short: `renium-prep known DIR OLDER_DIR...`,
+   where values that only an older Studio shows clearly come from those. For 7511608 three constructors looked alike. The two
+   intern pools were identified from `render.intern_tables` and supplied explicitly with
+   `renium-prep known DIR_7511608 DIR_7511605 intern.texts=1444a0:d1 intern.values=1443c0:d1`.
+   To add the convex hull functions to an earlier table, append
+   `hull.make=8ba3a40:30 hull.voxels=8ba3a70:1 hull.points=32d06c0:1 hull.shape=32d5f30:1 hull.compute=4138ef0:1`.
+   For terrain regions and property changes, append `region.terrain=b364d0:1 region.cells=51d7500:1 instance.changed=34228d0:1`.
+   For style links and contacts, append `style.moves=d68000:1 style.base=349fac0:1 touch.pair=b27a40:1 touch.part=b2d660:1 touch.terrain=b2dbc0:1`.
+   For drag detectors, append `drag.part=730fd40:1 drag.ui=7301b60:1`.
+   The Mac's needs that only when a week brought much change:
+   `layout.py --write`, with the addresses in `view.mm` moved to the new Studio.
+5. The same proof as for a release, with the real engine. 0.751.0.7511605 passed it on 25 December 2026, and nothing had to be changed
+   for it.
+
+## Making a release
+
+A release is a number, one higher than the one before, and one folder with everything that belongs on its page. All programs come
+from one commit and carry that number in `build.txt`.
+
+1. Build the programs of all three systems: [building.md](building.md), `linux/build.sh`, and on a Mac `BUILD=N bash mac/headless/package.sh`.
+2. Pack them on Linux or a Mac, with the oldest Studio that this release works with:
+
+       python3 release/release.py pack OUT N 0.751.0.7511608 --windows DIR --linux DIR --mac KIT.tar.gz
+
+3. Sign the list where the key is, and nowhere else: `python3 release/release.py sign OUT KEY.pem`. Without `feed` nobody's
+   copy takes the release.
+4. Upload everything in `OUT` except `list` as one GitHub release and mark it as the latest. Copies that are installed ask
+   `releases/latest/download/feed`.
+
+**Taking a bad release back:** mark the one before as the latest again. Nobody else gets the bad one. Whoever has it already gets the
+next one, so bring that out soon.
+
+**The keys.** `crates/renium-fetch/feed.txt` has the public halves of two. The second is the spare, kept somewhere else, for
+when the first is lost or stolen: sign with it, and take the first out of `feed.txt` for the next release. Without both keys no
+installed copy can be updated any more.
+
+## What was tested
+
+On 31 December 2026 with two releases packed and signed as above, and a server on the test machines that answers as GitHub does,
+redirects included:
+
+| | Windows | Linux | Mac |
+|---|---|---|---|
+| The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
+| A newer release while a place is open | found, loaded, prepared and tried in 18 s, the load cut off once on the way. The open place answered within 90 ms all the time | found, loaded, prepared and tried in 26 and 28 s (two updates). The open place answered within 25 ms all the time | the same in 42 and 35 s on a busy Mac. The open place answered within about a second |
+| The next start | the new release, with what the old one had saved, after 2 s | the new release, with what the old one had saved, after 2 s | the same, after 5 s |
+| The installer when the connection is lost | loads again | goes on where it was | goes on where it was |
+| The installer when a file is missing (404) or was changed | says so, and what is installed stays as it is | the same | the same |
+
+The installer ran on a new Windows 11, the updates with a signed-in account on Windows Server 2025, which is built on the same
+Windows. A new release that was damaged on the disk after it had been loaded failed its trial there: the place opened with the old
+one, and said so.

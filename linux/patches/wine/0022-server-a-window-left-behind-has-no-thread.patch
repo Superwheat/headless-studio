@@ -1,0 +1,42 @@
+server: A window whose thread is gone does not keep the thread's number.
+
+The desktop's two windows outlive the process that made them. Everybody still read its thread number from them, and
+once the server had given that number to another thread, whoever made a window inside the hidden one sent that thread a
+message. If it answers none, the sender waits for ever: the engine stood still at its start. linux/tests/desktop_gone.c
+
+--- a/server/user.c
++++ b/server/user.c
+@@ -168,6 +168,13 @@
+     return ret;
+ }
+ 
++/* the thread that made an object is gone, the object stays */
++void clear_user_handle_thread( user_handle_t handle )
++{
++    user_entry_t *entry = handle_to_entry( handle );
++    if (entry) entry->tid = entry->pid = 0;
++}
++
+ /* return the next user handle after 'handle' that is of a given type */
+ void *next_user_handle( user_handle_t *handle, unsigned short type )
+ {
+--- a/server/user.h
++++ b/server/user.h
+@@ -95,6 +95,7 @@
+ extern void *get_user_object_handle( user_handle_t *handle, unsigned short type );
+ extern user_handle_t get_user_full_handle( user_handle_t handle );
+ extern void *free_user_handle( user_handle_t handle );
++extern void clear_user_handle_thread( user_handle_t handle );
+ extern void *next_user_handle( user_handle_t *handle, unsigned short type );
+ extern void free_process_user_handles( struct process *process );
+ 
+--- a/server/window.c
++++ b/server/window.c
+@@ -664,6 +664,7 @@
+     /* destroyed when the desktop ref count reaches zero */
+     release_object( win->desktop );
+     win->thread = NULL;
++    clear_user_handle_thread( win->handle );
+ }
+ 
+ /* get the process owning the top window of a given desktop */

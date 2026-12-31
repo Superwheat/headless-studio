@@ -1,0 +1,66 @@
+win32u: What a graphics card drew comes back when a window is uncovered.
+
+X11 keeps nothing of a covered window on a desktop that does not put windows together itself (i3, Openbox, Xfce and
+MATE with compositing off). Wine then restores what was drawn with GDI, but not the pictures of Vulkan and OpenGL that it had
+copied into the window, for windows with others inside: four floating panels of a plugin that had lain over each other
+all showed the one that had been on top, until they drew something new. The pictures are still there, in the hidden
+windows they are drawn to, so they are copied again. linux/tests/uncover.cpp
+
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -451,11 +451,29 @@
+         client_surface_update_locked( surface );
+         if (surface->offscreen) hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE );
+         surface->funcs->present( surface, hdc );
++        surface->presented = TRUE;
+         if (hdc) NtUserReleaseDC( hwnd, hdc );
+     }
+     pthread_mutex_unlock( &surfaces_lock );
+ }
+ 
++/* copy the last pictures of a window and those inside it again, after they were covered */
++static void present_client_surfaces( HWND toplevel )
++{
++    struct client_surface *surface;
++    HDC hdc;
++
++    pthread_mutex_lock( &surfaces_lock );
++    LIST_FOR_EACH_ENTRY( surface, &client_surfaces, struct client_surface, entry )
++    {
++        if (!surface->presented || !surface->offscreen || surface->toplevel != toplevel) continue;
++        if (!(hdc = NtUserGetDCEx( surface->hwnd, 0, DCX_CACHE | DCX_USESTYLE ))) continue;
++        surface->funcs->present( surface, hdc );
++        NtUserReleaseDC( surface->hwnd, hdc );
++    }
++    pthread_mutex_unlock( &surfaces_lock );
++}
++
+ void client_surface_update( struct client_surface *surface )
+ {
+     pthread_mutex_lock( &surfaces_lock );
+@@ -2585,6 +2603,7 @@
+     {
+         NtUserRedrawWindow( hwnd, rect ? &exposed_rect : NULL, NULL, flags );
+         if (surface) window_surface_release( surface );
++        present_client_surfaces( hwnd );
+         return TRUE;
+     }
+ 
+@@ -2599,6 +2618,7 @@
+     window_surface_unlock( surface );
+     window_surface_flush( surface );
+     window_surface_release( surface );
++    present_client_surfaces( hwnd );
+     return TRUE;
+ }
+ 
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -284,6 +284,7 @@
+     RECT                               virtual_rect;   /* virtual size and position in the toplevel ancestor, relative to its visible rect */
+     RECT                               monitor_rect;   /* raw physical size and position in the toplevel ancestor, relative to its visible rect */
+     BOOL                               raw;            /* use the raw physical position and size for the host client surface */
++    BOOL                               presented;      /* there is a picture to copy again */
+ };
+ 
+ W32KAPI void *client_surface_create( const struct client_surface_funcs *funcs, HWND hwnd, int format, BOOL raw );

@@ -1,0 +1,20 @@
+renium-headless [OPTION]...
+
+Opens places in Roblox Studio's own engine, without a window. It takes one JSON-RPC request per line
+on stdin and answers on stdout. The same stream is an MCP server.
+
+  --sign-in          sign in to Roblox first, with your browser; once is enough
+  --try              edit, save and reopen a temporary place and end, to see whether everything works
+  --size WxH         pixels of the viewport, else 1920x1080
+  --plugin FILE      also load this plugin; can be given several times
+  --no-plugins       load none of the plugins installed for Studio
+  --listen FILE      take requests on a local port, which FILE then names
+  --idle SECONDS     with --listen: end after this long without a client, else 600
+  --linger SECONDS   how long the engine may stay for the next place after "close", else 10
+  --bundle DIR       work with this prepared copy of Studio
+  --adapter          say which graphics card draws
+  --trace FILE       write down what the engine does, for a report of a fault
+  --version          say which release this is
+  --help             this text
+
+All requests: https://github.com/Superwheat/headless-studio/blob/main/docs/HEADLESS.md

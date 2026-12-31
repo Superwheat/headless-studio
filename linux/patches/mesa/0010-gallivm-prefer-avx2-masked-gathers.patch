@@ -1,0 +1,16 @@
+gallivm: Use AVX2 for masked gathers.
+
+With the default LLVM tuning on Zen 3, each eight-wide masked buffer
+read turns into eight conditional branches and eight scalar loads.
+Prefer a hardware gather, as gallivm already does for vertex fetches.
+LLVM still applies the mask and supplies zero for inactive lanes.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -391,4 +391,6 @@
+    MAttrs.push_back(util_get_cpu_caps()->has_fma  ? "+fma"  : "-fma");
+    MAttrs.push_back(util_get_cpu_caps()->has_avx2 ? "+avx2" : "-avx2");
++   if (util_get_cpu_caps()->has_avx2)
++      MAttrs.push_back("+fast-gather");
+
+    /* All avx512 have avx512f */

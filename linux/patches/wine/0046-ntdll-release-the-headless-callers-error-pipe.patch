@@ -1,0 +1,80 @@
+Keep prefix-wide helpers from holding the first headless caller's stderr
+open until the last listener exits. Redirect just their startup, before
+the application starts, keeping the caller's saved descriptor close-on-exec.
+
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -252,4 +252,6 @@
+ extern ULONG_PTR redirect_arm64ec_rva( void *module, ULONG_PTR rva, const IMAGE_ARM64EC_METADATA *metadata );
+ extern void start_server( BOOL debug );
++extern int begin_helper_log(void);
++extern void end_helper_log( int saved );
+
+ extern unsigned int server_call_unlocked( void *req_ptr );
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -545,4 +545,27 @@
+
+
++/* These helpers outlive the application that first starts the prefix. */
++int begin_helper_log(void)
++{
++    const char *path = getenv( "RENIUM_WINE_LOG" );
++    int fd, saved;
++
++    if (!path || (saved = fcntl( 2, F_DUPFD_CLOEXEC, 3 )) == -1) return -1;
++    if ((fd = open( path, O_WRONLY | O_APPEND | O_CLOEXEC )) != -1)
++    {
++        dup2( fd, 2 );
++        close( fd );
++    }
++    return saved;
++}
++
++void end_helper_log( int saved )
++{
++    if (saved == -1) return;
++    dup2( saved, 2 );
++    close( saved );
++}
++
++
+ /***********************************************************************
+  *           start_server
+@@ -558,10 +581,13 @@
+     if (!started)
+     {
+-        int status;
++        int status, saved;
+         pid_t pid;
+
+         argv[1] = debug ? debug_flag : NULL;
+         argv[2] = NULL;
+-        if (exec_wineserver( &pid, argv )) fatal_error( "could not exec wineserver\n" );
++        saved = begin_helper_log();
++        status = exec_wineserver( &pid, argv );
++        end_helper_log( saved );
++        if (status) fatal_error( "could not exec wineserver\n" );
+         waitpid( pid, &status, 0 );
+         status = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -1563,5 +1563,5 @@
+     LARGE_INTEGER timeout;
+     unsigned int status;
+-    int count = 1;
++    int count = 1, saved;
+
+     init_unicode_string( &nameW, eventW );
+@@ -1594,4 +1594,5 @@
+     ps_attr->Attributes[1].Value        = native_machine;
+
++    saved = begin_helper_log();
+     wine_server_fd_to_handle( 2, GENERIC_WRITE | SYNCHRONIZE, OBJ_INHERIT, &params.hStdError );
+
+@@ -1600,4 +1601,5 @@
+                                   &create_info, ps_attr );
+     NtClose( params.hStdError );
++    end_helper_log( saved );
+
+     if (status)

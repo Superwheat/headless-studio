@@ -1,0 +1,15 @@
+lavapipe: Release a vertex buffer that was bound with a size.
+
+Binding less than the whole buffer swaps it for a temporary view of the
+same memory. The reference on the buffer itself was never given back, so
+each one left its 544 bytes behind when it was destroyed. DXVK always
+binds with a size.
+
+--- a/src/gallium/frontends/lavapipe/lvp_execute.c
++++ b/src/gallium/frontends/lavapipe/lvp_execute.c
+@@ -1297,4 +1297,5 @@
+             uint8_t *mem = pipe_buffer_map(state->pctx, state->vb[idx].buffer.resource, 0, &xfer);
+             state->pctx->buffer_unmap(state->pctx, xfer);
++            pipe_resource_reference(&state->vb[idx].buffer.resource, NULL);
+             state->vb[idx].buffer.resource = get_buffer_resource(state->pctx, mem);
+             state->vb[idx].buffer.resource->width0 = MIN2(vcb->offsets[i] + vcb->sizes[i], state->vb[idx].buffer.resource->width0);

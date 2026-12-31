@@ -1,0 +1,38 @@
+ntdll: Reuse one mount manager handle for file information.
+
+Opening and closing the manager for each volume query involves both
+the server and the driver. Lend each caller its own synchronous handle.
+Keep one after a successful query and close the rest.
+
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -2090,4 +2090,5 @@
+ static NTSTATUS get_mountmgr_fs_info( HANDLE handle, int fd, struct mountmgr_unix_drive *drive, ULONG size )
+ {
++    static HANDLE spare;
+     OBJECT_ATTRIBUTES attr;
+     UNICODE_STRING string;
+@@ -2115,5 +2116,9 @@
+-    init_unicode_string( &string, MOUNTMGR_DEVICE_NAME );
+-    InitializeObjectAttributes( &attr, &string, 0, NULL, NULL );
+-    status = server_open_file_object( &mountmgr, GENERIC_READ | SYNCHRONIZE, &attr,
+-                                      FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT );
+-    if (status) return status;
++    /* Keep one idle handle to the manager, never the information about a drive. */
++    if (!(mountmgr = InterlockedExchangePointer( &spare, NULL )))
++    {
++        init_unicode_string( &string, MOUNTMGR_DEVICE_NAME );
++        InitializeObjectAttributes( &attr, &string, 0, NULL, NULL );
++        status = server_open_file_object( &mountmgr, GENERIC_READ | SYNCHRONIZE, &attr,
++                                          FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_SYNCHRONOUS_IO_NONALERT );
++        if (status) return status;
++    }
+@@ -2121,6 +2126,6 @@
+     status = sync_ioctl( mountmgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, drive, sizeof(*drive), drive, size );
+-    NtClose( mountmgr );
+     if (status == STATUS_BUFFER_OVERFLOW) status = STATUS_SUCCESS;
+-    else if (status) WARN("failed to retrieve filesystem type from mountmgr, status %#x\n", status);
++    if (status || InterlockedCompareExchangePointer( &spare, mountmgr, NULL )) NtClose( mountmgr );
++    if (status) WARN("failed to retrieve filesystem type from mountmgr, status %#x\n", status);
+     return status;
+ }

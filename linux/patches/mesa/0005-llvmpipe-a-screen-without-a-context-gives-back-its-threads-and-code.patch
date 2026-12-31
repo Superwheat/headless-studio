@@ -1,0 +1,121 @@
+llvmpipe: A screen without a context gives back what the first one made.
+
+Vulkan's instance keeps the screen, and a program can hold its graphics
+adapter, and with it the instance, for as long as it runs. Studio does. So
+after one picture all drawing threads stayed, and every compiled texture
+function with its LLVM context. The last context now takes them along, and
+the next one makes them again.
+
+--- a/src/gallium/drivers/llvmpipe/lp_context.c
++++ b/src/gallium/drivers/llvmpipe/lp_context.c
+@@ -61,7 +61,8 @@
+    llvmpipe_finish(pipe, __func__);
+ 
+    mtx_lock(&lp_screen->ctx_mutex);
+-   list_del(&llvmpipe->list);
++   if (list_is_linked(&llvmpipe->list))
++      list_del(&llvmpipe->list);
+    mtx_unlock(&lp_screen->ctx_mutex);
+    lp_print_counters();
+ 
+@@ -120,6 +121,8 @@
+    lp_context_destroy(&llvmpipe->context);
+ 
+    align_free(llvmpipe);
++
++   llvmpipe_screen_late_fini(lp_screen);
+ }
+ 
+ 
+@@ -263,8 +266,10 @@
+       return NULL;
+ 
+    llvmpipe = align_malloc(sizeof(struct llvmpipe_context), 16);
+-   if (!llvmpipe)
++   if (!llvmpipe) {
++      llvmpipe_screen_late_fini(lp_screen);
+       return NULL;
++   }
+ 
+    memset(llvmpipe, 0, sizeof *llvmpipe);
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_screen.c
++++ b/src/gallium/drivers/llvmpipe/lp_screen.c
+@@ -1012,10 +1012,46 @@
+ 
+    screen->late_init_done = true;
+ out:
++   if (ret)
++      screen->num_contexts++;
+    mtx_unlock(&screen->late_mutex);
+    return ret;
+ }
+ 
++/* Vulkan's instance can outlive its devices for as long as the program runs.
++ * With the last context go the threads, the compiled functions and their LLVM
++ * context. The next one makes them again. */
++void
++llvmpipe_screen_late_fini(struct llvmpipe_screen *screen)
++{
++   mtx_lock(&screen->late_mutex);
++
++   assert(screen->late_init_done && screen->num_contexts);
++   if (--screen->num_contexts) {
++      mtx_unlock(&screen->late_mutex);
++      return;
++   }
++
++   lp_cs_tpool_destroy(screen->cs_tpool);
++   screen->cs_tpool = NULL;
++   lp_rast_destroy(screen->rast);
++   screen->rast = NULL;
++
++   llvmpipe_screen_destroy_setup_cache(screen);
++   llvmpipe_screen_init_setup_cache(screen);
++   llvmpipe_sampler_matrix_destroy(screen);
++   lp_jit_screen_cleanup(screen);
++
++   lp_context_destroy(&screen->llvm_context);
++   lp_context_create_thread_safe(&screen->llvm_context);
++
++   disk_cache_destroy(screen->disk_shader_cache);
++   screen->disk_shader_cache = NULL;
++
++   screen->late_init_done = false;
++   mtx_unlock(&screen->late_mutex);
++}
++
+ uint64_t
+ llvmpipe_get_mem_file_size(struct pipe_screen *_screen)
+ {
+--- a/src/gallium/drivers/llvmpipe/lp_screen.h
++++ b/src/gallium/drivers/llvmpipe/lp_screen.h
+@@ -69,6 +69,7 @@
+ 
+    mtx_t late_mutex;
+    bool late_init_done;
++   unsigned num_contexts; /* protected by late_mutex */
+ 
+    mtx_t ctx_mutex;
+    struct list_head ctx_list;
+@@ -118,6 +119,9 @@
+ bool
+ llvmpipe_screen_late_init(struct llvmpipe_screen *screen);
+ 
++void
++llvmpipe_screen_late_fini(struct llvmpipe_screen *screen);
++
+ void llvmpipe_screen_init_fs_cache(struct llvmpipe_screen *screen);
+ void llvmpipe_screen_init_setup_cache(struct llvmpipe_screen *screen);
+ void llvmpipe_screen_destroy_setup_cache(struct llvmpipe_screen *screen);
+--- a/src/gallium/drivers/llvmpipe/lp_texture_handle.c
++++ b/src/gallium/drivers/llvmpipe/lp_texture_handle.c
+@@ -322,6 +322,8 @@
+ {
+    struct lp_sampler_matrix *matrix = &screen->sampler_matrix;
+ 
++   memset(matrix, 0, sizeof(*matrix));
++
+    matrix->gallivms = UTIL_DYNARRAY_INIT;
+    matrix->trash = UTIL_DYNARRAY_INIT;
+ 

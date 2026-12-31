@@ -1,0 +1,124 @@
+sechost: Say when a device has come or gone, without a service.
+
+Wine tells programs about devices through its PlugPlay service, which hears of them from its driver process. This Wine has
+neither. SDL, which the engine finds game pads with, looks for them once at the start and then only after such an event, so
+a pad put in later was not there for it, and one pulled out stayed. The thread that asked the service now waits for a change
+in /dev/input; it runs only in a program that wants these events, and sleeps until something happens.
+
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -2033,103 +2033,39 @@
+     return TRUE;
+ }
+ 
++/* There is no service here that knows about devices. Whoever asks for these events is SDL, which then looks for game pads by itself, so it is enough to say that something has come or gone. */
+ static DWORD WINAPI device_notify_proc( void *arg )
+ {
+-    WCHAR endpoint[] = L"\\pipe\\wine_plugplay";
+-    WCHAR protseq[] = L"ncacn_np";
+-    RPC_WSTR binding_str;
+-    DWORD err = ERROR_SUCCESS;
++    static const DEV_BROADCAST_DEVICEINTERFACE_W change =
++    {
++        sizeof(change), DBT_DEVTYP_DEVICEINTERFACE, 0, { 0x4d1e55b2, 0xf16f, 0x11cf, { 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } } /* GUID_DEVINTERFACE_HID */
++    };
++    HANDLE devices = FindFirstChangeNotificationW( L"\\\\?\\unix\\dev\\input", FALSE, FILE_NOTIFY_CHANGE_FILE_NAME );
+     struct device_notify *notify, *event, *next;
+     struct list events = LIST_INIT(events);
+-    plugplay_rpc_handle handle = NULL;
+-    DWORD code = 0;
+-    unsigned int size;
+-    WCHAR *path;
+-    BYTE *buf;
+ 
+     SetThreadDescription( GetCurrentThread(), L"wine_sechost_device_notify" );
++    if (devices == INVALID_HANDLE_VALUE) return GetLastError();
+ 
+-    if ((err = RpcStringBindingComposeW( NULL, protseq, NULL, endpoint, NULL, &binding_str )))
+-    {
+-        ERR("RpcStringBindingCompose() failed, error %#lx\n", err);
+-        return err;
+-    }
+-    err = RpcBindingFromStringBindingW( binding_str, &plugplay_binding_handle );
+-    RpcStringFreeW( &binding_str );
+-    if (err)
+-    {
+-        ERR("RpcBindingFromStringBinding() failed, error %#lx\n", err);
+-        return err;
+-    }
+-
+-    __TRY
+-    {
+-        handle = plugplay_register_listener();
+-    }
+-    __EXCEPT(rpc_filter)
++    while (!WaitForSingleObject( devices, INFINITE ) && FindNextChangeNotification( devices ))
+     {
+-        err = map_exception_code( GetExceptionCode() );
+-    }
+-    __ENDTRY
+-
+-    if (!handle)
+-    {
+-        ERR("failed to open RPC handle, error %lu\n", err);
+-        return 1;
+-    }
+-
+-    for (;;)
+-    {
+-        path = NULL;
+-        buf = NULL;
+-        __TRY
+-        {
+-            code = plugplay_get_event( handle, &path, &buf, &size );
+-            err = ERROR_SUCCESS;
+-        }
+-        __EXCEPT(rpc_filter)
+-        {
+-            err = map_exception_code( GetExceptionCode() );
+-        }
+-        __ENDTRY
+-
+-        if (err)
+-        {
+-            ERR("failed to get event, error %lu\n", err);
+-            break;
+-        }
+-
+         /* Make a copy to avoid a hang if a callback tries to register or unregister for notifications. */
+         EnterCriticalSection( &service_cs );
+         LIST_FOR_EACH_ENTRY( notify, &device_notify_list, struct device_notify, entry )
+         {
+-            if (!notification_filter_matches( notify->header, notify->path, (DEV_BROADCAST_HDR *)buf, path )) continue;
+-            if (!(event = device_notify_copy( notify, (DEV_BROADCAST_HDR *)buf ))) break;
++            if (!notification_filter_matches( notify->header, notify->path, (DEV_BROADCAST_HDR *)&change, NULL )) continue;
++            if (!(event = device_notify_copy( notify, (DEV_BROADCAST_HDR *)&change ))) break;
+             list_add_tail( &events, &event->entry );
+         }
+         LeaveCriticalSection(&service_cs);
+ 
+         LIST_FOR_EACH_ENTRY_SAFE( event, next, &events, struct device_notify, entry )
+         {
+-            event->callback( event->handle, code, event->header );
++            event->callback( event->handle, DBT_DEVICEARRIVAL, event->header );
+             list_remove( &event->entry );
+             free( event );
+         }
+-
+-        MIDL_user_free(buf);
+-        MIDL_user_free(path);
+-    }
+-
+-    __TRY
+-    {
+-        plugplay_unregister_listener( handle );
+     }
+-    __EXCEPT(rpc_filter)
+-    {
+-    }
+-    __ENDTRY
+-
+-    RpcBindingFree( &plugplay_binding_handle );
+     return 0;
+ }
+ 

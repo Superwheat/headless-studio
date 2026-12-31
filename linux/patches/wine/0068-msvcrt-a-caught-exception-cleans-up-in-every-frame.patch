@@ -1,0 +1,121 @@
+msvcrt: A caught C++ exception cleans up in every frame, as on Windows.
+
+A catch block has its unwind recognised by 15 parameters with a magic number in the ninth. Microsoft's frame handler, which
+programs also link in, leaves out the clean-up of a frame when it does not see them. Wine's two handlers sent 10 and 11
+parameters without the number, and each knew only its own catch blocks. Studio's catches are of the newer kind and end up
+in Wine's vcruntime140_1. So when Studio interrupted one of its tasks, the frames of renium_backend.dll in between and
+those of the older kind in Studio's libraries were passed over: locks stayed taken, and a test stayed "running" for ever.
+
+--- a/dlls/msvcrt/cppexcept.h
++++ b/dlls/msvcrt/cppexcept.h
+@@ -32,6 +32,13 @@
+ #define CXX_FRAME_MAGIC_VC8 0x19930522
+ #define CXX_EXCEPTION       0xe06d7363
+ 
++/* A catch block unwinds with these and CXX_FRAME_MAGIC_VC6 in the ninth one. Both frame handlers, and the
++ * copies of Microsoft's that programs link in, take only such an unwind for that of a C++ exception. */
++#define CXX_CONSOLIDATE_PARAMS 15
++#define cxx_is_consolidate( rec ) ((rec)->ExceptionCode == STATUS_UNWIND_CONSOLIDATE && \
++                                   (rec)->NumberParameters == CXX_CONSOLIDATE_PARAMS && \
++                                   (rec)->ExceptionInformation[8] == CXX_FRAME_MAGIC_VC6)
++
+ typedef struct
+ {
+     UINT ip;
+--- a/dlls/msvcrt/except.c
++++ b/dlls/msvcrt/except.c
+@@ -260,13 +260,6 @@
+     return ret_addr;
+ }
+ 
+-static inline BOOL cxx_is_consolidate(const EXCEPTION_RECORD *rec)
+-{
+-    return (rec->ExceptionCode == STATUS_UNWIND_CONSOLIDATE &&
+-            rec->NumberParameters > 10 &&
+-            rec->ExceptionInformation[0] == (ULONG_PTR)call_catch_block);
+-}
+-
+ static inline void find_catch_block(EXCEPTION_RECORD *rec, CONTEXT *context,
+                                     EXCEPTION_RECORD *untrans_rec,
+                                     ULONG_PTR frame, DISPATCHER_CONTEXT *dispatch,
+@@ -323,7 +316,7 @@
+         memset(&catch_record, 0, sizeof(catch_record));
+         catch_record.ExceptionCode = STATUS_UNWIND_CONSOLIDATE;
+         catch_record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+-        catch_record.NumberParameters = 11;
++        catch_record.NumberParameters = CXX_CONSOLIDATE_PARAMS;
+         catch_record.ExceptionInformation[0] = (ULONG_PTR)call_catch_block;
+         catch_record.ExceptionInformation[1] = orig_frame;
+         catch_record.ExceptionInformation[2] = (ULONG_PTR)descr;
+@@ -333,6 +326,7 @@
+         /* tyFlow expects ExceptionInformation[6] to contain exception record */
+         catch_record.ExceptionInformation[6] = (ULONG_PTR)rec;
+         catch_record.ExceptionInformation[7] = (ULONG_PTR)context;
++        catch_record.ExceptionInformation[8] = CXX_FRAME_MAGIC_VC6;
+         catch_record.ExceptionInformation[10] = -1;
+         RtlUnwindEx((void*)frame, (void*)dispatch->ControlPc, &catch_record, NULL, &ctx, NULL);
+     }
+--- a/dlls/msvcrt/handler4.c
++++ b/dlls/msvcrt/handler4.c
+@@ -85,8 +85,6 @@
+ #define UNWIND_TYPE_DTOR_PTR   2
+ #define UNWIND_TYPE_FRAME      3
+ 
+-#define CONSOLIDATE_UNWIND_PARAMETER_COUNT 10
+-
+ typedef struct
+ {
+     cxx_frame_info frame_info;
+@@ -453,25 +451,18 @@
+ 
+     thread_set_trylevel(-2);
+     TRACE("handler returned %p, ret_addr[0] %#Ix, ret_addr[1] %#Ix.\n",
+-          ret_addr, rec->ExceptionInformation[8], rec->ExceptionInformation[9]);
++          ret_addr, rec->ExceptionInformation[9], rec->ExceptionInformation[10]);
+ 
+-    if (rec->ExceptionInformation[9])
++    if (rec->ExceptionInformation[10])
+     {
+         if ((ULONG_PTR)ret_addr > 1)
+         {
+             ERR("unexpected handler result %p.\n", ret_addr);
+             abort();
+         }
+-        return (void*)rec->ExceptionInformation[8 + (ULONG_PTR)ret_addr];
++        return (void*)rec->ExceptionInformation[9 + (ULONG_PTR)ret_addr];
+     }
+-    return rec->ExceptionInformation[8] ? (void *)rec->ExceptionInformation[8] : ret_addr;
+-}
+-
+-static inline BOOL cxx_is_consolidate(const EXCEPTION_RECORD *rec)
+-{
+-    return rec->ExceptionCode == STATUS_UNWIND_CONSOLIDATE
+-        && rec->NumberParameters == CONSOLIDATE_UNWIND_PARAMETER_COUNT
+-        && rec->ExceptionInformation[0] == (ULONG_PTR)call_catch_block4;
++    return rec->ExceptionInformation[9] ? (void *)rec->ExceptionInformation[9] : ret_addr;
+ }
+ 
+ static inline void find_catch_block4(EXCEPTION_RECORD *rec, CONTEXT *context,
+@@ -539,7 +530,7 @@
+             memset(&catch_record, 0, sizeof(catch_record));
+             catch_record.ExceptionCode = STATUS_UNWIND_CONSOLIDATE;
+             catch_record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+-            catch_record.NumberParameters = CONSOLIDATE_UNWIND_PARAMETER_COUNT;
++            catch_record.NumberParameters = CXX_CONSOLIDATE_PARAMS;
+             catch_record.ExceptionInformation[0] = (ULONG_PTR)call_catch_block4;
+             catch_record.ExceptionInformation[1] = orig_frame;
+             catch_record.ExceptionInformation[2] = tryblock.catch_level;
+@@ -549,10 +540,11 @@
+             /* 3ds Max plugin expect ExceptionInformation[6] to contain exception record */
+             catch_record.ExceptionInformation[6] = (ULONG_PTR)rec;
+             catch_record.ExceptionInformation[7] = (ULONG_PTR)context;
++            catch_record.ExceptionInformation[8] = CXX_FRAME_MAGIC_VC6;
+             if (ci.ret_addr[0])
+-                catch_record.ExceptionInformation[8] = (ULONG_PTR)cxx_rva(ci.ret_addr[0], dispatch->ImageBase);
++                catch_record.ExceptionInformation[9] = (ULONG_PTR)cxx_rva(ci.ret_addr[0], dispatch->ImageBase);
+             if (ci.ret_addr[1])
+-                catch_record.ExceptionInformation[9] = (ULONG_PTR)cxx_rva(ci.ret_addr[1], dispatch->ImageBase);
++                catch_record.ExceptionInformation[10] = (ULONG_PTR)cxx_rva(ci.ret_addr[1], dispatch->ImageBase);
+             RtlUnwindEx((void*)frame, (void*)dispatch->ControlPc, &catch_record, NULL, &ctx, NULL);
+         }
+     }

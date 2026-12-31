@@ -1,0 +1,59 @@
+llvmpipe: Reuse compiled triangle setup functions across launches.
+
+The screen remembers these functions only until the driver unloads.
+Use the shader disk cache and the same setup key as the in-memory
+cache. Keep the symbol name independent of the order in which the
+application draws. On a hit, MCJIT needs just the function declaration.
+
+--- a/src/gallium/drivers/llvmpipe/lp_state_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_setup.c
+@@ -648,10 +648,11 @@
+    variant->no = p_atomic_fetch_add(&setup_no, 1);
+
+-   char func_name[64];
+-   snprintf(func_name, sizeof(func_name), "setup_variant_%u",
+-            variant->no);
+-
++   struct llvmpipe_screen *screen = llvmpipe_screen(lp->pipe.screen);
++   struct lp_cached_code cached = { 0 };
++   /* Cached objects must export the same name regardless of draw order. */
++   const char *func_name = "setup_variant";
+    struct gallivm_state *gallivm;
+-   variant->gallivm = gallivm = gallivm_create(func_name, &lp->context, NULL);
++   variant->gallivm = gallivm = gallivm_create(func_name, &lp->context,
++                                              screen->disk_shader_cache ? &cached : NULL);
+    if (!variant->gallivm) {
+       goto fail;
+@@ -692,4 +693,18 @@
+
+    LLVMSetFunctionCallConv(function, LLVMCCallConv);
++
++   /* The in-memory setup cache uses this same variable-length key. */
++   blake3_hash cache_key;
++   blake3_hasher hash;
++   _mesa_blake3_init(&hash);
++   _mesa_blake3_update(&hash, func_name, strlen(func_name));
++   _mesa_blake3_update(&hash, key, key->size);
++   _mesa_blake3_final(&hash, cache_key);
++   lp_disk_cache_find_shader(screen, &cached, cache_key);
++   bool needs_caching = !cached.data_size;
++   if (!needs_caching) {
++      gallivm_stub_func(gallivm, function);
++      goto compile;
++   }
+
+    lp_function_add_debug_info(gallivm, function, func_type);
+@@ -731,4 +746,5 @@
+    gallivm_verify_function(gallivm, function);
+
++compile:
+    gallivm_compile_module(gallivm);
+
+@@ -737,4 +753,7 @@
+    if (!variant->jit_function)
+       goto fail;
++
++   if (needs_caching)
++      lp_disk_cache_insert_shader(screen, &cached, cache_key);
+
+    gallivm_free_ir(variant->gallivm);

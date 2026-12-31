@@ -1,0 +1,20 @@
+win32u: A window with edges to resize it by is never full screen.
+
+Wine calls every window full screen that covers a whole monitor. On a desktop without a panel, or with one that hides,
+a large Renium window then lay over everything and could be neither moved nor made smaller. F11 takes the edges away
+and still gives a full screen.
+
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2471,8 +2471,9 @@
+         else
+         {
+             MONITORINFO monitor_info = monitor_info_from_rect( new_rects->window, dpi );
+-            if (is_fullscreen( &monitor_info, &new_rects->visible )) swp_flags |= WINE_SWP_FULLSCREEN;
+-            if (is_fullscreen( &monitor_info, &new_rects->window )) swp_flags &= ~WINE_SWP_RESIZABLE;
++            /* With edges to resize it by it stays a window, however large, which the desktop may move and resize. */
++            if (!(win->dwStyle & WS_THICKFRAME) && is_fullscreen( &monitor_info, &new_rects->visible ))
++                swp_flags |= WINE_SWP_FULLSCREEN;
+             monitor_rects = map_window_rects_virt_to_raw( *new_rects, dpi );
+         }
+     }

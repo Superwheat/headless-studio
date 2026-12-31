@@ -1,0 +1,66 @@
+ntdll: Don't write zeros over the tables of page protections.
+
+The protection of each page is one byte in a table, 1 MiB for 4 GiB of address
+space. A new table is empty memory, yet reserving a large range, or freeing it,
+wrote zeros over its part of the table and so put all of that into memory. A
+program that reserves four ranges of 4 GiB kept 4 MiB of zeros. Give whole pages
+of a table back instead.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -945,6 +945,28 @@
+ }
+ 
+ /***********************************************************************
++ *           fill_vprot
++ *
++ * Fill a part of a page protection table. Whole pages of zeros are given back, not written.
++ */
++static void fill_vprot( BYTE *ptr, BYTE vprot, size_t size )
++{
++#ifdef __linux__
++    BYTE *start = (BYTE *)(((UINT_PTR)ptr + host_page_mask) & ~host_page_mask);
++    BYTE *end = (BYTE *)((UINT_PTR)(ptr + size) & ~host_page_mask);
++
++    if (!vprot && start < end && !madvise( start, end - start, MADV_DONTNEED ))
++    {
++        memset( ptr, 0, start - ptr );
++        memset( end, 0, ptr + size - end );
++        return;
++    }
++#endif
++    memset( ptr, vprot, size );
++}
++
++
++/***********************************************************************
+  *           set_page_vprot
+  *
+  * Set a range of page protection bytes.
+@@ -958,10 +980,10 @@
+     while (idx >> pages_vprot_shift != end >> pages_vprot_shift)
+     {
+         size_t dir_size = pages_vprot_mask + 1 - (idx & pages_vprot_mask);
+-        memset( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), vprot, dir_size );
++        fill_vprot( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), vprot, dir_size );
+         idx += dir_size;
+     }
+-    memset( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), vprot, end - idx );
++    fill_vprot( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), vprot, end - idx );
+ #else
+     memset( pages_vprot + idx, vprot, end - idx );
+ #endif
+@@ -983,11 +1005,11 @@
+     {
+         size_t dir_size = pages_vprot_mask + 1 - (idx & pages_vprot_mask);
+         if (pages_vprot[idx >> pages_vprot_shift])
+-            memset( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), 0, dir_size );
++            fill_vprot( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), 0, dir_size );
+         idx += dir_size;
+     }
+     if (pages_vprot[idx >> pages_vprot_shift])
+-        memset( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), 0, end - idx );
++        fill_vprot( pages_vprot[idx >> pages_vprot_shift] + (idx & pages_vprot_mask), 0, end - idx );
+ #else
+     memset( pages_vprot + idx, 0, end - idx );
+ #endif

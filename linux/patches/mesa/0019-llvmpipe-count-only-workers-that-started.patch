@@ -1,0 +1,92 @@
+llvmpipe: Finish a scene with the workers that started.
+
+A device can have fewer raster threads than requested, down to drawing
+on the calling thread. Wait for one signal per actual worker and free
+the unused caches. If a queue cannot start, undo its partial setup and
+report the allocation failure so the next device can try again.
+
+--- a/src/gallium/drivers/llvmpipe/lp_context.c
++++ b/src/gallium/drivers/llvmpipe/lp_context.c
+@@ -59,5 +59,6 @@
+    uint i;
+
+-   llvmpipe_finish(pipe, __func__);
++   if (llvmpipe->setup)
++      llvmpipe_finish(pipe, __func__);
+
+    mtx_lock(&lp_screen->ctx_mutex);
+--- a/src/gallium/drivers/llvmpipe/lp_rast.c
++++ b/src/gallium/drivers/llvmpipe/lp_rast.c
+@@ -1254,4 +1254,6 @@
+       if (thrd_success != u_thread_create(rast->threads + i, thread_function,
+                                             (void *) &rast->tasks[i])) {
++         util_semaphore_destroy(&rast->tasks[i].work_ready);
++         util_semaphore_destroy(&rast->tasks[i].work_done);
+          rast->num_threads = i; /* previous thread is max */
+          break;
+@@ -1295,4 +1297,7 @@
+
+    create_rast_threads(rast);
++   /* Task zero also serves the single-threaded fallback. */
++   for (unsigned i = MAX2(1, rast->num_threads); i < num_threads; i++)
++      align_free(rast->tasks[i].thread_data.cache);
+
+    /* for synchronizing rasterization threads */
+@@ -1306,5 +1311,5 @@
+
+ no_thread_data_cache:
+-   for (unsigned i = 0; i < MAX2(1, rast->num_threads); i++) {
++   for (unsigned i = 0; i < MAX2(1, num_threads); i++) {
+       if (rast->tasks[i].thread_data.cache) {
+          align_free(rast->tasks[i].thread_data.cache);
+--- a/src/gallium/drivers/llvmpipe/lp_screen.c
++++ b/src/gallium/drivers/llvmpipe/lp_screen.c
+@@ -996,4 +996,5 @@
+    if (!screen->cs_tpool) {
+       lp_rast_destroy(screen->rast);
++      screen->rast = NULL;
+       ret = false;
+       goto out;
+--- a/src/gallium/drivers/llvmpipe/lp_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup.c
+@@ -51,5 +51,5 @@
+ #include "lp_fence.h"
+ #include "lp_query.h"
+-#include "lp_rast.h"
++#include "lp_rast_priv.h"
+ #include "lp_setup_context.h"
+ #include "lp_screen.h"
+@@ -1411,5 +1411,6 @@
+    setup->pipe = pipe;
+
+-   setup->num_threads = screen->num_threads;
++   /* A worker can fail to start. Only actual rasterizers signal the fence. */
++   setup->num_threads = screen->rast->num_threads;
+    setup->vbuf = draw_vbuf_stage(draw, &setup->base);
+    if (!setup->vbuf) {
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -1955,9 +1955,23 @@
+
+    queue->ctx = device->pscreen->context_create(device->pscreen, NULL, PIPE_CONTEXT_ROBUST_BUFFER_ACCESS);
++   if (!queue->ctx)
++      goto fail;
+    queue->cso = cso_create_context(queue->ctx, CSO_NO_VBUF);
++   if (!queue->cso)
++      goto fail;
+    queue->uploader = u_upload_create(queue->ctx, 1024 * 1024, PIPE_BIND_CONSTANT_BUFFER, PIPE_USAGE_STREAM, 0);
++   if (!queue->uploader)
++      goto fail;
+
+    queue->vk.driver_submit = lvp_queue_submit;
+
+    return VK_SUCCESS;
++
++fail:
++   if (queue->cso)
++      cso_destroy_context(queue->cso);
++   if (queue->ctx)
++      queue->ctx->destroy(queue->ctx);
++   vk_queue_finish(&queue->vk);
++   return VK_ERROR_OUT_OF_HOST_MEMORY;
+ }

@@ -1,0 +1,40 @@
+{
+  "series": {
+    "ours": "Headless Studio",
+    "roblox": "Roblox Headless"
+  },
+  "places": [
+    {
+      "id": "empty",
+      "label": "Empty place",
+      "memory_mib": [
+        { "label": "Edit", "ours": 129, "roblox": 565 },
+        { "label": "Play", "ours": 365, "roblox": 1074 },
+        { "label": "Edit after Stop", "ours": 147, "roblox": 688 }
+      ],
+      "time_s": [
+        { "label": "Open", "ours": 2.51, "roblox": 3.97, "decimals": 2 },
+        { "label": "Play", "ours": 1.64, "roblox": 3.02, "decimals": 2 },
+        { "label": "Stop", "ours": 0.02, "roblox": 1.53, "decimals": 2 },
+        { "label": "Idle CPU (20 s)", "ours": 0.16, "roblox": 2.59, "decimals": 2 }
+      ]
+    },
+    {
+      "id": "game",
+      "label": "62k-instance game",
+      "memory_mib": [
+        { "label": "Edit", "ours": 281, "roblox": 701 },
+        { "label": "Play", "ours": 768, "roblox": 1611 },
+        { "label": "Play + capture", "ours": 1500, "roblox": 2360 },
+        { "label": "Edit after Stop", "ours": 301, "roblox": 946 }
+      ],
+      "time_s": [
+        { "label": "Open", "ours": 2.79, "roblox": 5.84, "decimals": 2 },
+        { "label": "Play", "ours": 2.50, "roblox": 4.39, "decimals": 2 },
+        { "label": "First capture", "ours": 2.33, "roblox": 3.18, "decimals": 2 },
+        { "label": "Stop", "ours": 0.02, "roblox": 2.25, "decimals": 2 },
+        { "label": "Idle CPU (20 s)", "ours": 0.55, "roblox": 4.62, "decimals": 2 }
+      ]
+    }
+  ]
+}

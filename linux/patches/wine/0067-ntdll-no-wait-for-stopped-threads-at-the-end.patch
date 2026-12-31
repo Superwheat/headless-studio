@@ -1,0 +1,94 @@
+ntdll: The last thread of an ending process waits for nobody.
+
+ExitProcess stops all other threads wherever they are, also while they hold a lock, and then lets the libraries clean up.
+Windows ends the process when that needs a lock which nobody can release anymore. Wine did so only for critical sections;
+for SRW locks, condition variables and WaitOnAddress it waited forever, and so it would for its own spinlock behind them.
+The program keeps its own exit code. linux/tests/orphans.c
+
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -90,6 +90,7 @@
+ static BOOL is_prefix_bootstrap;  /* are we bootstrapping the prefix? */
+ static BOOL imports_fixup_done = FALSE;  /* set once the imports have been fixed up, before attaching them */
+ static BOOL process_detaching = FALSE;  /* set on process detach to avoid deadlocks with thread detach */
++static DWORD shutdown_tid, shutdown_status;
+ static int free_lib_count;   /* recursion depth of LdrUnloadDll calls */
+ static LONG path_safe_mode;  /* path mode set by RtlSetSearchPathMode */
+ static LONG dll_safe_mode = 1;  /* dll search mode */
+@@ -3829,6 +3830,17 @@
+     return process_detaching;
+ }
+ 
++/* The process ends and this is its last thread. The others were stopped anywhere, also while they held a lock. */
++BOOL is_last_thread(void)
++{
++    return process_detaching && shutdown_tid == GetCurrentThreadId();
++}
++
++void DECLSPEC_NORETURN end_shutdown(void)
++{
++    for (;;) NtTerminateProcess( GetCurrentProcess(), shutdown_status );
++}
++
+ /****************************************************************************
+  *              LdrResolveDelayLoadedAPI   (NTDLL.@)
+  */
+@@ -3934,8 +3946,10 @@
+     RtlEnterCriticalSection( &loader_section );
+     RtlAcquirePebLock();
+     NtTerminateProcess( 0, status );
++    shutdown_status = status;
++    shutdown_tid = GetCurrentThreadId();
+     LdrShutdownProcess();
+-    for (;;) NtTerminateProcess( GetCurrentProcess(), status );
++    end_shutdown();
+ }
+ 
+ /******************************************************************
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -84,6 +84,8 @@
+ 
+ /* init routines */
+ extern void loader_init( CONTEXT *context, void **entry );
++extern BOOL is_last_thread(void);
++extern void DECLSPEC_NORETURN end_shutdown(void);
+ extern void version_init(void);
+ extern void actctx_init(void);
+ extern void locale_init(void);
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -884,6 +884,15 @@
+     if (size != 1 && size != 2 && size != 4 && size != 8)
+         return STATUS_INVALID_PARAMETER;
+ 
++    if (is_last_thread())
++    {
++        /* Nobody is left who could change it, and a stopped thread may have the spinlock. Windows ends the process here, too. */
++        if (!compare_addr( addr, cmp, size )) return STATUS_SUCCESS;
++        if (!timeout) end_shutdown();
++        ret = NtWaitForAlertByThreadId( NULL, timeout );
++        return ret == STATUS_ALERTED ? STATUS_SUCCESS : ret;
++    }
++
+     entry.addr = addr;
+     entry.tid = GetCurrentThreadId();
+ 
+@@ -933,7 +942,7 @@
+ 
+     TRACE("%p\n", addr);
+ 
+-    if (!addr) return;
++    if (!addr || is_last_thread()) return;
+ 
+     spin_lock( &queue->lock );
+ 
+@@ -974,7 +983,7 @@
+ 
+     TRACE("%p\n", addr);
+ 
+-    if (!addr) return;
++    if (!addr || is_last_thread()) return;
+ 
+     spin_lock( &queue->lock );
+ 

@@ -1,0 +1,51 @@
+No clean-up when the process ends
+
+ExitProcess stops all other threads wherever they are. The C++ runtime in our
+DLLs then flushed its streams and waited forever for a lock that a thread of
+ours held when it was stopped: 6 of 2688 programs that ended while they drew
+never did. Their memory goes with the process. The build checks the linker's
+common options and drops one with an entry it doesn't find, so the option
+stands at the two DLLs.
+
+--- a/src/d3d11/meson.build
++++ b/src/d3d11/meson.build
+@@ -85,7 +85,7 @@
+   include_directories : dxvk_include_path,
+   install             : true,
+   vs_module_defs      : 'd3d11'+def_spec_ext,
+-  link_args           : d3d11_ld_args,
++  link_args           : d3d11_ld_args + [ '-Wl,--entry=DxvkDllEntry' ],
+   link_depends        : [ d3d11_link_depends ],
+   kwargs              : dxvk_so_version,
+ )
+--- a/src/dxgi/meson.build
++++ b/src/dxgi/meson.build
+@@ -29,7 +29,7 @@
+   include_directories : dxvk_include_path,
+   install             : true,
+   vs_module_defs      : 'dxgi'+def_spec_ext,
+-  link_args           : dxgi_ld_args,
++  link_args           : dxgi_ld_args + [ '-Wl,--entry=DxvkDllEntry' ],
+   link_depends        : [ dxgi_link_depends ],
+   kwargs              : dxvk_so_version,
+ )
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -1,4 +1,5 @@
+ util_src = files([
++  'util_entry.cpp',
+   'util_env.cpp',
+   'util_string.cpp',
+   'util_file.cpp',
+--- /dev/null
++++ b/src/util/util_entry.cpp
+@@ -0,0 +1,9 @@
++#include <windows.h>
++
++extern "C" BOOL WINAPI DllMainCRTStartup(HANDLE, DWORD, LPVOID);
++
++// When the process ends, Windows has stopped all other threads wherever they were. The clean-up of the C++ runtime
++// would wait forever for a lock that one of them held, and the process never ended.
++extern "C" BOOL WINAPI DxvkDllEntry(HANDLE module, DWORD reason, LPVOID ending) {
++  return (reason == DLL_PROCESS_DETACH && ending) || DllMainCRTStartup(module, reason, ending);
++}

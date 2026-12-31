@@ -1,0 +1,356 @@
+win32u: Read the registry's fonts once for all programs.
+
+Each program asked for every font in the registry's list, opened those it had
+not found in the file system, wrote them to the cache and read all families
+there: 500 requests to the server where the list holds nothing new, 5,100 where
+it names other fonts than the file system has. With hundreds of programs the
+server did little else. The first program that needs them now leaves what it
+found as one value in the cache's key, named after the fonts it had before. All
+later ones with the same fonts read that value. It goes when the registry's list
+changes or a program adds or removes a font. A file that a listed font names is
+looked for again only then.
+
+A family from the cache was named after what its buffer held last, the time of
+its key. It has its own name now.
+
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -48,6 +48,8 @@
+ 
+ static HKEY wine_fonts_key;
+ static HKEY wine_fonts_cache_key;
++static HANDLE font_mutex;
++static BOOL fonts_loaded;
+ HKEY hkcu_key;
+ 
+ struct font_physdev
+@@ -198,6 +200,7 @@
+ 
+ static void add_face_to_cache( struct gdi_font_face *face );
+ static void remove_face_from_cache( struct gdi_font_face *face );
++static void add_face_to_list( const struct gdi_font_face *face );
+ 
+ static CPTABLEINFO utf8_cp;
+ static CPTABLEINFO oem_cp;
+@@ -1201,7 +1204,11 @@
+     if (file) face->file = get_nt_path( file );
+     if (size) face->size = *size;
+     else face->scalable = TRUE;
+-    if (insert_face_in_family_list( face, family )) return face;
++    if (insert_face_in_family_list( face, family ))
++    {
++        add_face_to_list( face );
++        return face;
++    }
+     release_face( face );
+     return NULL;
+ }
+@@ -1339,7 +1346,7 @@
+     DWORD family_index = 0, total_size;
+     struct gdi_font_family *family;
+     HKEY hkey_family;
+-    WCHAR *second_name = (WCHAR *)info->Data;
++    WCHAR *second_name = (WCHAR *)info->Data, name[LF_FACESIZE];
+ 
+     while (!NtEnumerateKey( wine_fonts_cache_key, family_index++, KeyNodeInformation, enum_info,
+                             sizeof(buffer), &total_size ))
+@@ -1348,10 +1355,12 @@
+                                           enum_info->NameLength )))
+             continue;
+         TRACE( "opened family key %s\n", debugstr_wn(enum_info->Name, enum_info->NameLength / sizeof(WCHAR)) );
++        lstrcpynW( name, enum_info->Name, min( LF_FACESIZE, enum_info->NameLength / sizeof(WCHAR) + 1 ));
+         if (!query_reg_value( hkey_family, NULL, info, sizeof(buffer) ))
+             second_name[0] = 0;
+ 
+-        family = create_family( buffer, second_name );
++        if ((family = find_family_from_name( name ))) family->refcount++;
++        else family = create_family( name, second_name );
+ 
+         load_face_from_cache( hkey_family, family, buffer, sizeof(buffer), TRUE );
+ 
+@@ -1360,33 +1369,8 @@
+     }
+ }
+ 
+-static void add_face_to_cache( struct gdi_font_face *face )
+-{
+-    HKEY hkey_family, hkey_face;
+-    DWORD len, buffer[1024];
+-    struct cached_face *cached = (struct cached_face *)buffer;
+-
+-    if (!(hkey_family = reg_create_key( wine_fonts_cache_key, face->family->family_name,
+-                                        lstrlenW( face->family->family_name ) * sizeof(WCHAR),
+-                                        REG_OPTION_VOLATILE, NULL )))
+-        return;
+-
+-    if (face->family->second_name[0])
+-        set_reg_value( hkey_family, NULL, REG_SZ, face->family->second_name,
+-                       (lstrlenW( face->family->second_name ) + 1) * sizeof(WCHAR) );
+-
+-    if (!face->scalable)
+-    {
+-        WCHAR nameW[10];
+-        char name[10];
+-
+-        snprintf( name, sizeof(name), "%d", face->size.y_ppem );
+-        hkey_face = reg_create_key( hkey_family, nameW,
+-                                    asciiz_to_unicode( nameW, name ) - sizeof(WCHAR),
+-                                    REG_OPTION_VOLATILE, NULL );
+-    }
+-    else hkey_face = hkey_family;
+-
++static void fill_cached_face( struct cached_face *cached, const struct gdi_font_face *face )
++{
+     memset( cached, 0, sizeof(*cached) );
+     cached->index = face->face_index;
+     cached->flags = face->flags;
+@@ -1395,6 +1379,138 @@
+     cached->version = face->version;
+     cached->fs = face->fs;
+     if (!face->scalable) cached->size = face->size;
++}
++
++/* The fonts that a process took from the registry and from the cache, as one value of the cache's
++ * key for all later ones that found the same fonts in the file system before. In front of them is
++ * when the registry's list was last changed. */
++
++static BYTE *font_list;  /* while it is being made */
++static DWORD font_list_size, font_list_max;
++
++static void append_to_list( const void *data, DWORD size )
++{
++    BYTE *new_list;
++
++    if (!font_list) return;
++    if (size > font_list_max - font_list_size)
++    {
++        font_list_max = 2 * (font_list_size + size);
++        if (!(new_list = realloc( font_list, font_list_max ))) free( font_list );
++        if (!(font_list = new_list)) return;
++    }
++    memcpy( font_list + font_list_size, data, size );
++    font_list_size += size;
++}
++
++static void add_face_to_list( const struct gdi_font_face *face )
++{
++    static const DWORD zero;
++    const WCHAR *names[] = { face->full_name, face->file, face->style_name,
++                             face->family->family_name, face->family->second_name };
++    struct cached_face cached;
++    unsigned int i;
++
++    if (!font_list) return;
++    fill_cached_face( &cached, face );
++    append_to_list( &cached, offsetof( struct cached_face, full_name ));
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++        append_to_list( names[i], (lstrlenW( names[i] ) + 1) * sizeof(WCHAR) );
++    append_to_list( &zero, -font_list_size % sizeof(zero) );
++}
++
++static BOOL load_font_list( const WCHAR *name, const LARGE_INTEGER *changed )
++{
++    KEY_VALUE_PARTIAL_INFORMATION *info;
++    UNICODE_STRING nameW = { lstrlenW( name ) * sizeof(WCHAR), 0, (WCHAR *)name };
++    struct gdi_font_family *family;
++    struct gdi_font_face *face;
++    const struct cached_face *cached;
++    const WCHAR *file, *style, *family_name, *second_name;
++    DWORD pos = sizeof(*changed), size = 0x10000;
++    NTSTATUS status;
++
++    while ((info = malloc( size )))
++    {
++        status = NtQueryValueKey( wine_fonts_cache_key, &nameW, KeyValuePartialInformation, info, size, &size );
++        if (status != STATUS_BUFFER_OVERFLOW) break;
++        free( info );
++    }
++    if (!info) return FALSE;
++    if (status || info->DataLength < pos || memcmp( info->Data, changed, pos ))
++    {
++        free( info );
++        return FALSE;
++    }
++    while (pos < info->DataLength)
++    {
++        cached = (const struct cached_face *)(info->Data + pos);
++        file = cached->full_name + lstrlenW( cached->full_name ) + 1;
++        style = file + lstrlenW( file ) + 1;
++        family_name = style + lstrlenW( style ) + 1;
++        second_name = family_name + lstrlenW( family_name ) + 1;
++        pos = (const BYTE *)(second_name + lstrlenW( second_name ) + 1) - info->Data;
++        pos = (pos + sizeof(DWORD) - 1) & ~(sizeof(DWORD) - 1);
++
++        if ((family = find_family_from_name( family_name ))) family->refcount++;
++        else family = create_family( family_name, second_name );
++        if ((face = create_face( family, style, cached->full_name, file, NULL, 0, cached->index, cached->fs,
++                                 cached->ntmflags, cached->weight, cached->version, cached->flags,
++                                 cached->size.y_ppem ? &cached->size : NULL )))
++            release_face( face );
++        release_family( family );
++    }
++    free( info );
++    return TRUE;
++}
++
++/* The lists that others have made are no longer right. */
++static void forget_font_lists(void)
++{
++    char buffer[FIELD_OFFSET(KEY_VALUE_BASIC_INFORMATION, Name[32])];
++    KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)buffer;
++    UNICODE_STRING name;
++    ULONG size;
++
++    if (!fonts_loaded) return;
++    NtWaitForSingleObject( font_mutex, FALSE, NULL );
++    while (!NtEnumerateValueKey( wine_fonts_cache_key, 0, KeyValueBasicInformation, info, sizeof(buffer), &size ))
++    {
++        name.Buffer = info->Name;
++        name.Length = name.MaximumLength = info->NameLength;
++        if (NtDeleteValueKey( wine_fonts_cache_key, &name )) break;
++    }
++    NtReleaseMutant( font_mutex, NULL );
++}
++
++static void add_face_to_cache( struct gdi_font_face *face )
++{
++    HKEY hkey_family, hkey_face;
++    DWORD len, buffer[1024];
++    struct cached_face *cached = (struct cached_face *)buffer;
++
++    if (!(hkey_family = reg_create_key( wine_fonts_cache_key, face->family->family_name,
++                                        lstrlenW( face->family->family_name ) * sizeof(WCHAR),
++                                        REG_OPTION_VOLATILE, NULL )))
++        return;
++
++    if (face->family->second_name[0])
++        set_reg_value( hkey_family, NULL, REG_SZ, face->family->second_name,
++                       (lstrlenW( face->family->second_name ) + 1) * sizeof(WCHAR) );
++
++    if (!face->scalable)
++    {
++        WCHAR nameW[10];
++        char name[10];
++
++        snprintf( name, sizeof(name), "%d", face->size.y_ppem );
++        hkey_face = reg_create_key( hkey_family, nameW,
++                                    asciiz_to_unicode( nameW, name ) - sizeof(WCHAR),
++                                    REG_OPTION_VOLATILE, NULL );
++    }
++    else hkey_face = hkey_family;
++
++    fill_cached_face( cached, face );
+     lstrcpyW( cached->full_name, face->full_name );
+     len = lstrlenW( face->full_name ) + 1;
+     lstrcpyW( cached->full_name + len, face->file );
+@@ -1405,6 +1521,7 @@
+ 
+     if (hkey_face != hkey_family) NtClose( hkey_face );
+     NtClose( hkey_family );
++    forget_font_lists();
+ }
+ 
+ static void remove_face_from_cache( struct gdi_font_face *face )
+@@ -1430,6 +1547,7 @@
+     else reg_delete_value( hkey_family, face->style_name );
+ 
+     NtClose( hkey_family );
++    forget_font_lists();
+ }
+ 
+ /* font links */
+@@ -6748,6 +6866,56 @@
+     NtClose( hkey );
+ }
+ 
++static UINT64 hash_font_name( UINT64 hash, const WCHAR *name )
++{
++    do hash = (hash ^ *name) * 0x100000001b3; while (*name++);
++    return hash;
++}
++
++/* What load_registry_fonts and load_font_list_from_cache do, with a few requests to the server
++ * instead of several for each font once a process has done it. */
++static void load_known_fonts(void)
++{
++    char buffer[FIELD_OFFSET(KEY_BASIC_INFORMATION, Name[64])], name[17];
++    KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)buffer;
++    struct gdi_font_family *family;
++    struct gdi_font_face *face;
++    LARGE_INTEGER changed = {{0}};
++    UINT64 hash = 0xcbf29ce484222325;
++    WCHAR nameW[17];
++    DWORD size;
++    HKEY hkey;
++
++    if (is_win9x())
++        hkey = reg_open_key( NULL, fonts_win9x_config_keyW, sizeof(fonts_win9x_config_keyW) );
++    else
++        hkey = reg_open_key( NULL, fonts_winnt_config_keyW, sizeof(fonts_winnt_config_keyW) );
++    if (hkey && !NtQueryKey( hkey, KeyBasicInformation, info, sizeof(buffer), &size )) changed = info->LastWriteTime;
++    NtClose( hkey );
++
++    WINE_RB_FOR_EACH_ENTRY( family, &family_name_tree, struct gdi_font_family, name_entry )
++    {
++        hash = hash_font_name( hash, family->family_name );
++        LIST_FOR_EACH_ENTRY( face, &family->faces, struct gdi_font_face, entry )
++        {
++            hash = hash_font_name( hash ^ face->version, face->full_name );
++            hash = hash_font_name( hash ^ face->size.y_ppem, face->file );
++        }
++    }
++    snprintf( name, sizeof(name), "%08x%08x", (UINT)(hash >> 32), (UINT)hash );
++    asciiz_to_unicode( nameW, name );
++    if (load_font_list( nameW, &changed )) return;
++
++    font_list_size = 0;
++    font_list = malloc( font_list_max = 0x10000 );
++    append_to_list( &changed, sizeof(changed) );
++    load_registry_fonts();
++    load_font_list_from_cache();
++    if (font_list) set_reg_value( wine_fonts_cache_key, nameW, REG_BINARY, font_list, font_list_size );
++    free( font_list );
++    font_list = NULL;
++}
++
+ static HKEY open_hkcu(void)
+ {
+     char buffer[256];
+@@ -6777,7 +6945,6 @@
+ {
+     OBJECT_ATTRIBUTES attr = { sizeof(attr) };
+     UNICODE_STRING name;
+-    HANDLE mutex;
+     DWORD disposition;
+     UINT dpi = 0;
+ 
+@@ -6806,8 +6973,8 @@
+     name.Buffer = wine_font_mutexW;
+     name.Length = name.MaximumLength = sizeof(wine_font_mutexW);
+ 
+-    if (NtCreateMutant( &mutex, MUTEX_ALL_ACCESS, &attr, FALSE ) < 0) return dpi;
+-    NtWaitForSingleObject( mutex, FALSE, NULL );
++    if (NtCreateMutant( &font_mutex, MUTEX_ALL_ACCESS, &attr, FALSE ) < 0) return dpi;
++    NtWaitForSingleObject( font_mutex, FALSE, NULL );
+ 
+     wine_fonts_cache_key = reg_create_key( wine_fonts_key, cacheW, sizeof(cacheW),
+                                            REG_OPTION_VOLATILE, &disposition );
+@@ -6817,14 +6984,10 @@
+         load_registry_fonts();
+         update_external_font_keys();
+     }
+-
+-    NtReleaseMutant( mutex, NULL );
+-
+-    if (disposition != REG_CREATED_NEW_KEY)
+-    {
+-        load_registry_fonts();
+-        load_font_list_from_cache();
+-    }
++    else load_known_fonts();
++
++    NtReleaseMutant( font_mutex, NULL );
++    fonts_loaded = TRUE;
+ 
+     reorder_font_list();
+     load_gdi_font_subst();

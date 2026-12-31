@@ -1,0 +1,70 @@
+iphlpapi: Closing an ICMP handle ends its requests first.
+
+The answer to a request goes into the program's own memory. IcmpCloseHandle left the request running, so the answer, or that the
+time was up, was written there later, when the program had long used that memory for something else. Studio traces the route to
+Roblox's server when it joins Team Create, and leaving at once made such a write into a freed block of 256 bytes. Windows ends the
+requests and waits for them. linux/tests/echoes.c
+
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -5091,6 +5091,7 @@
+ struct icmp_handle_data
+ {
+     HANDLE nsi_device;
++    TP_IO *io;
+ };
+ 
+ struct icmp_apc_ctxt
+@@ -5110,9 +5111,10 @@
+     free( ctx );
+ }
+ 
+-static void CALLBACK icmp_iocp_callback( DWORD error, DWORD count, OVERLAPPED *ovr )
++static void CALLBACK icmp_iocp_callback( TP_CALLBACK_INSTANCE *instance, void *arg, void *ovr,
++                                         DWORD error, ULONG_PTR count, TP_IO *io )
+ {
+-    struct icmp_apc_ctxt *ctx = (struct icmp_apc_ctxt *)ovr;
++    struct icmp_apc_ctxt *ctx = ovr;
+     HANDLE thread;
+     BOOL ret;
+ 
+@@ -5142,6 +5144,10 @@
+ 
+     data = (struct icmp_handle_data *)handle;
+ 
++    /* The caller can release its reply buffer as soon as the handle is closed. */
++    CancelIoEx( data->nsi_device, NULL );
++    WaitForThreadpoolIoCallbacks( data->io, FALSE );
++    CloseThreadpoolIo( data->io );
+     CloseHandle( data->nsi_device );
+     HeapFree( GetProcessHeap(), 0, data );
+     return TRUE;
+@@ -5167,9 +5173,10 @@
+         HeapFree( GetProcessHeap(), 0, data );
+         return INVALID_HANDLE_VALUE;
+     }
+-    if (!BindIoCompletionCallback( data->nsi_device, icmp_iocp_callback, 0 ))
++    if (!SetFileCompletionNotificationModes( data->nsi_device, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS ) ||
++        !(data->io = CreateThreadpoolIo( data->nsi_device, icmp_iocp_callback, NULL, NULL )))
+     {
+-        ERR( "BindIoCompletionCallback failed.\n" );
++        ERR( "Failed to set up ICMP completions.\n" );
+         CloseHandle( data->nsi_device );
+         HeapFree( GetProcessHeap(), 0, data );
+         return INVALID_HANDLE_VALUE;
+@@ -5280,6 +5287,7 @@
+         request_event = CreateEventW( NULL, 0, 0, NULL );
+     }
+ 
++    if (ctxt) StartThreadpoolIo( data->io );
+     status = NtDeviceIoControlFile( data->nsi_device, request_event, NULL, ctxt,
+                                     iosb, IOCTL_NSIPROXY_WINE_ICMP_ECHO,
+                                     in, in_size, reply, reply_size );
+@@ -5289,6 +5297,7 @@
+     if (request_event) CloseHandle( request_event );
+     if (ctxt && status != STATUS_PENDING)
+     {
++        CancelThreadpoolIo( data->io );
+         if (ctxt->thread) CloseHandle( ctxt->thread );
+         free( ctxt );
+     }

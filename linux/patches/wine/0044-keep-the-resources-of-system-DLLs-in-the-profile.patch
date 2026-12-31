@@ -1,0 +1,95 @@
+setupapi: Store a resource-only placeholder for each built-in system DLL.
+
+The host uses the @ source on its System32 wildcard. Wine's loader resolves
+the placeholders to the package, just as it resolves full built-in copies.
+Keep the resources at their original RVA for version and data-file queries.
+Always register from the original module. Leave executables, API sets,
+WinSxS copies and ntdll alone.
+
+--- a/dlls/setupapi/fakedll.c
++++ b/dlls/setupapi/fakedll.c
+@@ -263,3 +263,3 @@
+ /* build a complete fake dll from scratch */
+-static BOOL build_fake_dll( HANDLE file, const WCHAR *name )
++static BOOL build_fake_dll( HANDLE file, const WCHAR *name, void *module, SIZE_T length )
+ {
+@@ -358,1 +358,16 @@
++    if (module)
++    {
++        ULONG bytes;
++        BYTE *res = RtlImageDirectoryEntryToData( module, FALSE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &bytes );
++        if (res)
++        {
++            DWORD rva = RtlImageNtHeader( module )->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress;
++            if (rva < info.mem_pos || bytes > length || res - (BYTE *)module > length - bytes) goto done;
++            if (!xwrite( &info, res, bytes, info.file_pos )) goto done;
++            info.mem_pos = rva;
++            add_directory( &info, IMAGE_DIRECTORY_ENTRY_RESOURCE, rva, bytes );
++            add_section( &info, ".rsrc", bytes, IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ );
++        }
++    }
++
+     header_size += nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
+@@ -940,3 +955,3 @@
+ /* copy a fake dll file to the dest directory */
+-static int install_fake_dll( WCHAR *dest, WCHAR *file, BOOL delete, struct list *delay_copy )
++static int install_fake_dll( WCHAR *dest, WCHAR *file, const WCHAR *source, struct list *delay_copy )
+ {
+@@ -964,2 +979,2 @@
+     {
+-        HANDLE h = create_dest_file( dest, delete );
++        HANDLE h = create_dest_file( dest, !wcscmp( source, L"-" ) );
+@@ -971,2 +986,6 @@
+-            ret = (WriteFile( h, data, size, &written, NULL ) && written == size);
++            if (!wcscmp( source, L"@" ) && len > 4 && !wcsicmp( end - 4, L".dll" ) &&
++                wcsicmp( name, L"apisetschema.dll" ) && wcsicmp( name, L"ntdll.dll" ))
++                ret = build_fake_dll( h, name, data, size );
++            else
++                ret = (WriteFile( h, data, size, &written, NULL ) && written == size);
+             if (!ret) ERR( "failed to write to %s (error=%lu)\n", debugstr_w(dest), GetLastError() );
+@@ -1015,3 +1034,3 @@
+ static void install_lib_dir( WCHAR *dest, WCHAR *file, const WCHAR *wildcard,
+-                             const WCHAR *default_ext, BOOL delete )
++                             const WCHAR *default_ext, const WCHAR *source )
+ {
+@@ -1039,3 +1058,3 @@
+             lstrcatW( name, data.name );
+-            if (wcschr( data.name, '.' ) && install_fake_dll( dest, file, delete, &delay_copy ))
++            if (wcschr( data.name, '.' ) && install_fake_dll( dest, file, source, &delay_copy ))
+                 continue;
+@@ -1045,3 +1064,3 @@
+         }
+-        install_fake_dll( dest, file, delete, &delay_copy );
++        install_fake_dll( dest, file, source, &delay_copy );
+     }
+@@ -1054,3 +1073,3 @@
+ /* create fake dlls in dirname for all the files we can find */
+-static BOOL create_wildcard_dlls( const WCHAR *dirname, const WCHAR *wildcard, BOOL delete )
++static BOOL create_wildcard_dlls( const WCHAR *dirname, const WCHAR *wildcard, const WCHAR *source )
+ {
+@@ -1078,6 +1097,6 @@
+         lstrcatW( file, L"\\dlls" );
+-        install_lib_dir( dest, file, wildcard, L".dll", delete );
++        install_lib_dir( dest, file, wildcard, L".dll", source );
+         lstrcpyW( file, build_dir );
+         lstrcatW( file, L"\\programs" );
+-        install_lib_dir( dest, file, wildcard, L".exe", delete );
++        install_lib_dir( dest, file, wildcard, L".exe", source );
+     }
+@@ -1086,5 +1105,5 @@
+         swprintf( file, maxlen, L"%s%s", path, pe_dir );
+-        install_lib_dir( dest, file, wildcard, NULL, delete );
++        install_lib_dir( dest, file, wildcard, NULL, source );
+         lstrcpyW( file, path );
+-        install_lib_dir( dest, file, wildcard, NULL, delete );
++        install_lib_dir( dest, file, wildcard, NULL, source );
+     }
+@@ -1117,2 +1136,2 @@
+     }
+-    if (wcspbrk( filename, L"*?" )) return create_wildcard_dlls( name, filename, delete );
++    if (wcspbrk( filename, L"*?" )) return create_wildcard_dlls( name, filename, source );
+@@ -1126,3 +1145,3 @@
+     {
+-        ret = build_fake_dll( h, name );
++        ret = build_fake_dll( h, name, NULL, 0 );
+     }
