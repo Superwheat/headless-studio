@@ -234,7 +234,7 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026. The first five rows are real updates, which came from GitHub to installed copies with a place open, the last of them to a
+On 31 December 2026. The first six rows are real updates, which came from GitHub to installed copies with a place open, the last of them to a
 copy that had missed a release. The others are from releases packed and signed as above, and a server on the test machines that answers
 as GitHub does, redirects included:
 
@@ -244,6 +244,7 @@ as GitHub does, redirects included:
 | Release 2 updates itself to 3 | 17 s | 26 s | 35 s |
 | Release 3 updates itself to 4 | 21 s | 25.5 s | 35 s |
 | Release 4 updates itself to 5 | 25 s | 30.5 s | 40 s |
+| Release 5 updates itself to 5.1.0 | 27 s | 33.5 s | 48 s |
 | Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
 | A newer release while a place is open | found, loaded, prepared and tried in 20 s, the load cut off once on the way. The open place answered within 40 ms all the time | found, loaded, prepared and tried in 28 s. The open place answered within 22 ms all the time | the same in 37 s. The open place answered within 0.43 s |
