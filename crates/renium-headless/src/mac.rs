@@ -1132,7 +1132,13 @@ impl Engine {
                 include_str!("../../renium-backend/src/store_plugin.luau"),
                 include_str!("../../renium-backend/src/quality.luau"),
                 include_str!("../../renium-backend/src/looks.luau"),
-                include_str!("mac.luau")
+                concat!(
+                    include_str!("../../renium-backend/src/studio_tools.luau"),
+                    "\n",
+                    include_str!("../../renium-backend/src/generation.luau"),
+                    "\n",
+                    include_str!("mac.luau")
+                )
             );
             fs::write(local.join("ReniumHeadless.lua"), bridge)?;
             fs::write(
@@ -1287,7 +1293,12 @@ service:SetAttribute("ReniumClosed", nil)
                 .arg(place["version"].to_string());
         }
         let mut restored = None;
-        if let Some(path) = place.as_str() {
+        if place.is_null() {
+            // Our Mac bridge runs in Edit. Give it a blank document in this session's folder.
+            let file = self.home.join("Start.rbxlx");
+            fs::write(&file, br#"<roblox version="4"></roblox>"#).map_err(|e| e.to_string())?;
+            cmd.arg("--localPlaceFile").arg(file);
+        } else if let Some(path) = place.as_str() {
             let file = Path::new(path);
             let source = fs::File::open(file).map_err(|e| format!("{path}: {e}"))?;
             let info = source.metadata().map_err(|e| format!("{path}: {e}"))?;
@@ -1538,6 +1549,9 @@ service:SetAttribute("ReniumClosed", nil)
                 && hello["side"] == "edit"
             {
                 version = hello["engine"].clone();
+                if let Some(id) = hello["placeId"].as_u64() {
+                    self.place = crate::opened(self.place.take(), id)?;
+                }
                 self.team = hello["team"] == true;
                 self.joined = self.team.then(Instant::now);
             }
@@ -1554,6 +1568,7 @@ service:SetAttribute("ReniumClosed", nil)
         }
         let mut now = NOW.lock().unwrap();
         now["engine"] = version;
+        now["place"] = self.place.clone();
         if self.team {
             now["teamCreate"] = true.into();
         }
@@ -3512,6 +3527,23 @@ reply:Fire(told, out)"#
         Ok(())
     }
 
+    pub fn save_version(&mut self, notes: &Value, timeout: Duration) -> Result<Value, String> {
+        self.wait_cloud(Instant::now() + timeout)?;
+        self.saving();
+        let mut args = self.place.clone();
+        args["notes"] = notes.clone();
+        let saved = self.studio_tool(json!({"name":"save_place","args":args}), timeout)?;
+        self.check_edits();
+        if saved["status"] == "Saved" {
+            self.sent = true;
+            self.arrived();
+            self.changed = false;
+            self.doubt();
+            NOW.lock().unwrap()["unsaved"] = false.into();
+        }
+        Ok(saved)
+    }
+
     /// Send the open place to Roblox as a new version. Players get it with `live`.
     pub fn publish(
         &mut self,
@@ -3677,6 +3709,16 @@ reply:Fire(told, out)"#
                 }
             }
         }
+    }
+
+    pub fn studio_tool(&mut self, mut work: Value, timeout: Duration) -> Result<Value, String> {
+        if work["args"]["source"] == "local" {
+            work["args"]["home"] = json!(self.home);
+            if self.place.is_string() {
+                work["args"]["original"] = self.place.clone();
+            }
+        }
+        self.evaluate(json!({"studioTool":work}), Some("edit"), timeout, None)
     }
 
     /// What Roblox answers the signed-in user at `url`.

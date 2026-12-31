@@ -195,6 +195,8 @@ pub enum Out {
         /// Its session ended by itself, and the place still stands there.
         lost: bool,
     },
+    SavingVersion,
+    SavedVersion(bool),
     Published {
         universe_id: u64,
         failure: PublishFailure,
@@ -670,6 +672,8 @@ pub fn send(request: u64, out: &Out) {
                 reply(state)
             }
         }
+        Out::SavingVersion => crate::luau::publishing(false),
+        Out::SavedVersion(done) => crate::luau::publish_ended(*done),
         Out::Published {
             universe_id,
             failure,

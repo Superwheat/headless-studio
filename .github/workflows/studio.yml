@@ -2,7 +2,7 @@ name: Check Roblox Studio
 
 on:
   schedule:
-    - cron: '58 * * * *'
+    - cron: '27 * * * *'
   workflow_dispatch:
 
 permissions:

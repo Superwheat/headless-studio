@@ -1201,6 +1201,12 @@ impl Job {
                 name: "inspect" | "step",
                 ..
             } => Kind::Standalone,
+            // Headless place tools use the open document's Studio components.
+            Job::Lua { name: "mcp", .. }
+                if crate::headless::no_shell() && DOCUMENT.load(Relaxed) != 0 =>
+            {
+                Kind::Edit
+            }
             // The dialog bridge, settings() and the Start Page's MCP tab are application-wide:
             // the standalone session serves them.
             Job::Lua {
@@ -2447,7 +2453,6 @@ unsafe fn bootstrap(l: L, global: usize) {
                 s.service(name);
                 s.pop(2);
             }
-            let wine = crate::window::wine().is_some();
             if edit {
                 s.service(c"GroupService");
                 s.service(c"HeightmapImporterService");
@@ -2455,11 +2460,12 @@ unsafe fn bootstrap(l: L, global: usize) {
                 s.service(c"UIDragDetectorService");
                 s.service(c"VisualizationModeService");
                 compiled(s, include_str!("quality.luau"));
+                let wine = crate::window::wine().is_some();
                 s.str(if wine { "wine" } else { "windows" });
                 unsafe { (api().call)(t, 1, 2) };
                 s.set(REGISTRY, c"renium.waitForSlider");
                 s.set(REGISTRY, c"renium.restoreQuality");
-            } else if wine && client && !child {
+            } else if client && !child {
                 compiled(s, include_str!("play_quality.luau"));
                 unsafe { (api().call)(t, 0, 0) };
             }
@@ -5913,7 +5919,7 @@ static ELSEWHERE: AtomicBool = AtomicBool::new(false);
 /// The same until Studio has decided what is open after it.
 static STAYS: AtomicBool = AtomicBool::new(false);
 
-fn publishing(elsewhere: bool) {
+pub fn publishing(elsewhere: bool) {
     PUBLISHING.store(true, Relaxed);
     ELSEWHERE.store(elsewhere, Relaxed);
     STAYS.store(elsewhere, Relaxed);
@@ -5959,6 +5965,14 @@ pub fn save_ended(done: bool) {
     send_history(None);
 }
 
+pub fn publish_ended(success: bool) {
+    PUBLISHING.store(false, Relaxed);
+    if ELSEWHERE.swap(false, Relaxed) {
+        let _ = DIRTY.compare_exchange(SAVING, CHANGED, Relaxed, Relaxed);
+    }
+    save_ended(success);
+}
+
 /// Saved to Roblox, or not. The engine has its hands on the place a moment longer and would refuse
 /// the next save, so the shell hears of it after that.
 pub fn uploaded(
@@ -5971,11 +5985,7 @@ pub fn uploaded(
     if !success && message.is_empty() && crate::net::hold::upload_cut() {
         message = "the connection broke, and it may have arrived all the same".into();
     }
-    PUBLISHING.store(false, Relaxed);
-    if ELSEWHERE.swap(false, Relaxed) {
-        let _ = DIRTY.compare_exchange(SAVING, CHANGED, Relaxed, Relaxed);
-    }
-    save_ended(success);
+    publish_ended(success);
     let _ = crate::qt::on_main(move || {
         crate::qt::once_enabled("savePlaceToRobloxAction", move || {
             line(format_args!("publish: {failure:?} {message:?}"));

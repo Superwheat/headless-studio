@@ -371,6 +371,7 @@ local function wrong(e)
 		end
 	end
 	return if e.state ~= nil and not states[e.state] then "`state` is down, move or up"
+		elseif e.instance_path and (type(e.instance_path) ~= "string" or e.at or e.by or panel ~= "") then "instance_path takes a path in the viewport instead of at or by"
 		elseif trigger(e) and not pulled(e.at) then "`at` of a trigger is [a number from 0 to 1]"
 		elseif e.at ~= nil and type(e.at) ~= "string" and not trigger(e) and not pair(e.at) then "`at` is [x, y] or what is written there"
 		elseif e.by ~= nil and not pair(e.by) then "`by` is [x, y]"
@@ -466,7 +467,29 @@ local function playAll()
 	end
 	local finger
 	for _, e in events do
-		if type(e.at) == "string" then
+		if e.instance_path then
+			local target = game
+			for i, name in e.instance_path:split(".") do
+				if i == 1 and name == "game" then continue end
+				if i == 1 and name == "LocalPlayer" then
+					target = game:GetService("Players").LocalPlayer
+				elseif i == 1 and name:lower() == "workspace" then
+					target = workspace
+				else
+					target = target:FindFirstChild(name)
+				end
+				assert(target, "No instance at " .. e.instance_path)
+			end
+			local point
+			if target:IsA("GuiObject") then
+				point = target.AbsolutePosition + target.AbsoluteSize / 2 - insets:GetInsetArea(Enum.ScreenInsets.None).Min
+			else
+				local onScreen
+				point, onScreen = workspace.CurrentCamera:WorldToViewportPoint(target:GetPivot().Position)
+				assert(onScreen, e.instance_path .. " is outside the viewport")
+			end
+			e.at = {math.round(point.X), math.round(point.Y)}
+		elseif type(e.at) == "string" then
 			e.at = find(e.at)
 		end
 		if e.touch and window ~= game then

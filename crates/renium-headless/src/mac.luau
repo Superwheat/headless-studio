@@ -254,6 +254,11 @@ local assets = coroutine.create(function()
 	local devices
 	while true do
 		local job, caller = coroutine.yield()
+		if job.studioTool then
+			local work = job.studioTool
+			task.spawn(function() job.ok, job.result = pcall(studioTool, work.name, work.args) end)
+			continue
+		end
 		if job.manage then
 			task.spawn(function() job.ok, job.result = pcall(managePlugin, job.manage) end)
 			continue
@@ -469,7 +474,7 @@ local function command(c)
 			end
 		end
 		return H:JSONEncode(panels)
-	elseif c.manage or c.secrets then
+	elseif c.manage or c.secrets or c.studioTool then
 		assert(coroutine.status(assets) == "suspended", "Studio's own rights are unavailable")
 		task.spawn(assets, c)
 		while c.ok == nil do task.wait() end
@@ -546,7 +551,7 @@ end
 local function respond(c)
 	-- Anything that looks up NetworkClient makes it, only Team Create connects it.
 	local team = edit and not run:IsServer() and #game:GetService("NetworkClient"):GetChildren() > 0
-	local answer = { engine = version(), team = team }
+	local answer = { engine = version(), team = team, placeId = game.PlaceId }
 	answer.clients = if process ~= 0 then test:GetAttribute("ReniumClients") else nil
 	answer.run = side == "server" and run:IsRunMode() or nil
 	answer.apart = c.clients and true or nil -- another request waits for commands meanwhile

@@ -21,35 +21,21 @@ local function levels()
 end
 local edit, level, quality = levels()
 
--- Scripts set QualityLevel silently. Some Wine sessions lack Studio's
--- half-second copy to the slider. Let Studio go first. Writing ahead of
--- an active renderer can round a level such as 9 down to 8.
-local syncSlider
-if platform == "wine" then
-	local saved = user.SavedQualityLevel
-	local assisted = false
-	syncSlider = function()
-		if user.SavedQualityLevel ~= saved then
-			syncSlider = nil
-			return
-		end
-		local n = rendering.QualityLevel.Value
-		-- Studio puts 3 on step 2. Writing 3 directly selects step 1.
-		local target = if n == 3 then 4 else n
-		if n > 0 and slider() ~= target then
-			user.GraphicsQualityLevel = target
-			saved = user.SavedQualityLevel
-			assisted = true
-		end
-	end
+-- Studio puts 3 on step 2. Writing 3 directly selects step 1.
+local function target(n)
+	return if n == 3 then 4 else n
+end
+
+-- Scripts set QualityLevel silently. Studio can stop copying it to the
+-- slider after device simulation. Give it two of its 250 ms ticks first.
+-- Writing ahead of an active renderer can round a level such as 9 down to 8.
+if not native then
 	task.defer(function()
 		local last
-		while task.wait(.5) and syncSlider do
-			if not borrowed and test.EditModeActive then
-				local current = rendering.QualityLevel
-				if assisted or last == current then syncSlider() end
-				last = current
-			end
+		while task.wait(.5) do
+			local n = if not borrowed and test.EditModeActive then target(rendering.QualityLevel.Value) else 0
+			if n > 0 and n == last and slider() ~= n then user.GraphicsQualityLevel = n end
+			last = n
 		end
 	end)
 end
@@ -107,8 +93,10 @@ end)
 test:GetPropertyChangedSignal("EditModeActive"):Connect(function()
 	if test.EditModeActive then return end
 	if not simulated then
-		if syncSlider then syncSlider() end
 		edit, level, quality = levels()
+		-- Play can start before the slider moves. Remember where it belongs
+		-- for Stop, but let the client set it once the test starts.
+		if not native and level.Value ~= 0 then quality = target(level.Value) end
 	end
 	borrowed = true
 end)

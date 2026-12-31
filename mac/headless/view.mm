@@ -6433,6 +6433,32 @@ extern "C" bool queueTexture(void *provider, const std::weak_ptr<void> &origin, 
         provider, origin, id, callback, context, resume, pending, kind, request, fromInstance);
 }
 
+// The last timer tick can still be reading the beta features when aboutToQuit
+// destroys their provider. Drain it before teardown, leaving the report and
+// its final flush to Studio.
+static uintptr_t detailsLock = 1;
+static bool detailsEnded;
+__attribute__((naked)) static void studioRefreshDetails() {
+    __asm__("sub sp, sp, #0xf0\nstp x24, x23, [sp, #0xb0]\n"
+            "adrp x16, _updatingDetails@PAGE\nldr x16, [x16, _updatingDetails@PAGEOFF]\nbr x16");
+}
+extern "C" void refreshDetails() {
+    StudioLock hold(detailsLock);
+    if (!detailsEnded) studioRefreshDetails();
+}
+static void endDetails() {
+    StudioLock hold(detailsLock);
+    detailsEnded = true;
+}
+extern "C" void aboutToQuit(void *service) {
+    endDetails();
+    ((decltype(&aboutToQuit))(base + 0x7346cac))(service);
+}
+extern "C" void saveFinalSettings() {
+    endDetails(); // main can tear down the injectors itself if the signal did not.
+    ((decltype(&saveFinalSettings))(base + 0x4645e10))();
+}
+
 // Each network rate read refreshes the same counters and rewrites their strings,
 // even when parallel Actors ask for different rates.
 static uintptr_t networkRates = 1;
@@ -8987,6 +9013,9 @@ uintptr_t scriptCompiled = base + 0x474953c;
 uintptr_t scriptLoaded = base + 0x474958c;
 uintptr_t moduleLoaded = base + 0x480122c;
 uintptr_t settingsRead = base + 0x3248;
+uintptr_t updatingDetails = base + 0x863bfbc;
+uintptr_t leavingLoop = base + 0xb438;
+uintptr_t loopEnded = base + 0x3a4c;
 uintptr_t settingsFetched = base + 0x256c340;
 uintptr_t textPut = base + 0x17720;
 uintptr_t treeAsked = base + 0x1875978;
@@ -9378,6 +9407,9 @@ __attribute__((naked)) static void studioCall() {
             FROM(mouseWatched, 338)
             FROM(dragWatched, 338)
             FROM(settingsRead, 340)
+            FROM(updatingDetails, 427)
+            FROM(leavingLoop, 428)
+            FROM(loopEnded, 429)
             FROM(settingsFetched, 324)
             FROM(historyOpened, 330)
             FROM(historyStarted, 330)
@@ -9726,6 +9758,9 @@ __attribute__((naked)) static void studioCall() {
             "28: mov x1, x8\nb _closeJsonWriter\n"
             "425: b _storageJson\n"
             "426: b _closeStorageJson\n"
+            "427: mov x30, x9\nb _refreshDetails\n"
+            "428: b _aboutToQuit\n"
+            "429: b _saveFinalSettings\n"
             "70: mov x1, x8\nb _runTask\n"
             "71: mov x30, x9\nb _putText\n"
             "72: b _askTree\n"

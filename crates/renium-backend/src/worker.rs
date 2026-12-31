@@ -641,6 +641,7 @@ fn dispatch(frame: &Frame<'_>, asset_data: Vec<u8>) -> Result<(), String> {
             line(format_args!("command {request} PublishWithNotes"))
         }
         Message::SaveAssistant(_) => line(format_args!("command {request} SaveAssistant")),
+        Message::Mcp(_) => line(format_args!("command {request} Mcp")),
         Message::CloudRequest { .. } => line(format_args!("command {request} CloudRequest")),
         _ => line(format_args!("command {request} {:?}", frame.message)),
     }
@@ -693,13 +694,17 @@ fn dispatch(frame: &Frame<'_>, asset_data: Vec<u8>) -> Result<(), String> {
             universe_id,
             place_id,
         } => Job::Template(*universe_id, *place_id),
-        Message::SaveAssistant(data) => Job::Lua {
-            name: "saveAssistant",
+        Message::SaveAssistant(data) | Message::Mcp(data) => Job::Lua {
+            name: if matches!(frame.message, Message::Mcp(_)) {
+                "mcp"
+            } else {
+                "saveAssistant"
+            },
             args: if asset_data.is_empty() {
                 (*data).to_owned()
             } else {
                 let Ok(json) = String::from_utf8(asset_data) else {
-                    return refuse(request, "invalid Assistant message encoding");
+                    return refuse(request, "invalid message encoding");
                 };
                 json
             },
@@ -947,11 +952,6 @@ fn dispatch(frame: &Frame<'_>, asset_data: Vec<u8>) -> Result<(), String> {
             name: "localization",
             args: (*args).into(),
             raw: Raw(asset_data),
-        },
-        Message::Mcp(args) => Job::Lua {
-            name: "mcp",
-            args: (*args).into(),
-            raw: Raw(Vec::new()),
         },
         Message::AssetImport(args) | Message::AssetExport(args) => Job::Lua {
             name: if matches!(frame.message, Message::AssetImport(_)) {

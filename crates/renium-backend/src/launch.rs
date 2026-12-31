@@ -1718,6 +1718,8 @@ extern "C" fn main_loop() -> i32 {
         Some(stack) => unsafe { stack.run(run) },
         None => run(),
     }
+    // If aboutToQuit didn't tear down the runtime, main does it after exec returns.
+    crate::spare::end_details();
     crate::headless::leave();
     crate::stacks::OVER.store(crate::headless::tested(), Relaxed);
     let name = over(std::process::id());

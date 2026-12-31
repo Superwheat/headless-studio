@@ -24,6 +24,43 @@ Point an MCP client at `renium-headless`. Roblox's separate `StudioMCP.exe` is o
 With Studio 0.751.0.7511605 on Windows, that program answered `initialize` but listed no tools while a
 headless place was open in a fresh profile.
 
+The same server accepts Studio's tool names alongside the original requests. Call
+`list_roblox_studios` and use the returned `studios[0].id` as `studio_id` on this connection.
+Each driver has its own ID and can open one place. `get_studio_state` reports the available
+data models. For example, with a place open, call `execute_luau` with `datamodel_type` set
+to `Edit` and `code` set to `return game.PlaceId`. `start_stop_play` with `is_start` true
+starts a Solo test where `Client` and `Server` are available. Send false to stop.
+`get_console_output` reads the last 20,000 bytes of output across requests.
+`store_image` takes a local `filePath` to a PNG or JPEG up to 5 MiB. Its `IMAGEID_` reference
+lasts until the driver exits.
+
+With a place open in Edit, `generate_mesh` takes a `textPrompt` or a stored `hintImage`
+and inserts a textured model in Workspace. `generate_material` makes a MaterialVariant
+in MaterialService. For example, give it `materialDescription` "Weathered limestone",
+`baseMaterial` "Limestone", `materialPattern` "Regular" and `materialId` "Weathered".
+Use the returned `BaseMaterial` and `Name` as a part's Material and MaterialVariant.
+In our tries on 31 December 2026 Roblox never finished a material, also when Studio's own `MaterialGenerationService`
+asked for it. Such a job stays `Running`.
+
+Generation sends the prompt and any reference to Roblox under the signed-in creator's
+account. Roblox's permissions and generation quotas apply. By default the call waits
+and returns the result. With `"async":true`, pass its `jobId` to `wait_job_finished`
+in the same open place. `timeout` counts seconds (45 by default, zero to poll). Call
+again while `status` is `Running`. A `Completed` job has its result in `jobResult`,
+a `Failed` one has `jobResult.error`. The last 32 finished jobs stay available.
+
+`script_read`, `script_search`, `script_grep`, `multi_edit`, `search_game_tree` and
+`inspect_instance` use Studio's dot paths and argument names. `multi_edit` checks all
+changes in sequence before writing to the editor. Set `className` to create a script.
+Tree searches default to three levels and 200 results. The `text` of a tree or
+inspection is JSON. See `tools/list` for the argument shapes and limits.
+
+`user_keyboard_input` and `user_mouse_input` take a list of `actions`. A target such as
+`LocalPlayer.PlayerGui.Menu.Start` is resolved at that step, after any earlier waits.
+A keyboard action with an `instance_path` clicks the target first. For a plugin panel use
+`plugin_gui_id` and the coordinates from `look`. `character_navigation` walks the client
+to a part, a model or coordinates along a path computed by Studio.
+
 **Where it is.** After the [installation](../README.md#install) the command `renium-headless` works in every new terminal.
 
 | | Program | Studio, settings and logs |
@@ -112,7 +149,7 @@ player’s name and the height. These replies came from a Linux run with paths s
 
 | Method | Does |
 |---|---|
-| `open`, `save`, `close` | One place at a time. `open` takes a `path`, or `placeId` and `universeId` of a published place, and answers like `status`. With its `version` too, an older one of a published place opens, as a copy of its own. A file that is empty, cut off or no place at all is refused before an engine starts. With `changes`, the copy that an earlier session of the place at `path` left with what was not saved, the place opens with those changes, still unsaved, and its file stays as it is until a `save`; another Studio isn't warned before that `save` that the place is open here. `save` with a `path` writes to that file, which is the place's file from then on, and answers with that `place`: a name without a place's ending gets `.rbxl`. A place opened from Roblox has no file, so its first `save` needs the `path`; what is on Roblox stays as it is until `publish`. While Studio writes its own recovery copy, a `save` waits for that; ordinary Studio refuses it then. During a test it saves the place as it is in Edit, without what the test changed. `close` does not save the place. It ends a test first, as the program does when it exits on its own. Studio gives the game about 30 s to finish. Time spent in `PlayerRemoving` can leave less for `BindToClose`. The `close` reply includes any output still waiting, even if the game printed it after `stop` returned. When Studio logs a failed or timed-out close handler, its error appears in the server output. `close` ends a running test that stays unresponsive for 12 s. |
+| `open`, `save`, `close` | One place at a time. `open` takes a `path`, or the `placeId` of a published place, and answers like `status`. Passing `universeId` as well skips the lookup on Roblox. With its `version` too, an older one of a published place opens, as a copy of its own. A file that is empty, cut off or no place at all is refused before an engine starts. With `changes`, the copy that an earlier session of the place at `path` left with what was not saved, the place opens with those changes, still unsaved, and its file stays as it is until a `save`; another Studio isn't warned before that `save` that the place is open here. `save` with a `path` writes to that file, which is the place's file from then on, and answers with that `place`: a name without a place's ending gets `.rbxl`. A place opened from Roblox has no file, so its first `save` needs the `path`; what is on Roblox stays as it is until `publish`. While Studio writes its own recovery copy, a `save` waits for that; ordinary Studio refuses it then. During a test it saves the place as it is in Edit, without what the test changed. `close` does not save the place. It ends a test first, as the program does when it exits on its own. Studio gives the game about 30 s to finish. Time spent in `PlayerRemoving` can leave less for `BindToClose`. The `close` reply includes any output still waiting, even if the game printed it after `stop` returned. When Studio logs a failed or timed-out close handler, its error appears in the server output. `close` ends a running test that stays unresponsive for 12 s. |
 | `publish` | Sends the open place to Roblox as a new version, as Publish to Roblox does, and answers once Roblox has it. With `"live":false` as Save to Roblox: players keep the version they have. It goes to where the place was opened from, or to the `placeId` and `universeId` given with it, which it replaces; a local file or an older version needs them. A file or a published place that was sent to another one stays open as what it was: `save` and a `publish` without numbers go where it is from, and its changes stay `unsaved` until then. An older version becomes the place it was sent to. An error during a test, and with Roblox's reason when it does not take the place. It has ten minutes unless a `timeout` says otherwise. After a timeout the place may still get there. The next `publish` or `teamCreate` waits for that result within its own timeout. |
 | `teamCreate` | Turns Team Create `on` or off for the open published place; Studio then opens it again from Roblox. See Published places below. |
 | `secrets` | Outside a test, list or update the open experience's local secrets. Studio shares them on this computer for this account. The test server can use them with `HttpService:GetSecret`. Use `{"set":[{"name":"key","value":"example","domain":"api.example.com"}]}` to add a secret. An existing secret keeps its value or domain if omitted. Use `{"remove":["key"]}` to delete it. Replies contain only names and domains, as in `{"secrets":[{"name":"key","domain":"api.example.com"}]}`. |
@@ -813,10 +850,56 @@ next answer's output as a warning; if the engine ends with it, it is the error.
 | Any other box | its default button, as Enter would press; without one it is closed, as Escape would |
 | Any other dialog, and Windows' own message boxes | closed, never agreed to |
 
+### Open Cloud through Studio
+
+Open a published place, then use `get_permissions` to check the experience's MCP permissions.
+Only the user can change these in Studio's MCP Permissions tab. An optional `experience_id`
+reads another experience's settings. With no place open or id specified you get the user's defaults.
+
+For example, replace 123 with the open experience's universe id and pass the required scopes.
+
+    {"id":2,"method":"get_permissions"}
+    {"id":3,"method":"open_cloud_invoke","params":{"method":"GET","endpoint":"/cloud/v2/universes/123","scopes":["universe:read"]}}
+
+Studio authorizes the call. Supply no API key or headers. The endpoint is a path under
+`https://apis.roblox.com` including its query string. For POST, PUT or PATCH, `body` is a
+JSON string. Writes affect live data. The result includes `statusCode`, `success`, and `body`.
+Use pagination when `truncated` is true. If Studio lacks MCP permissions or denies a scope,
+the request fails without trying another way to sign it.
+Uploading a file (a multipart body) does not work yet.
+
 ### Published places
 
-A place opened by its numbers runs, takes edits and tests, and goes to a file with `save`, like any other. What is on
-Roblox changes only with `publish`, or in Team Create.
+`list_place` asks the signed-in Studio for the same lists as its start page. No key is needed.
+When no place is open the engine closes after the reply. Give `source` one of these values.
+
+| Source | Results |
+|---|---|
+| `recent`, `local` | Recently opened Roblox places or local files |
+| `mine`, `shared` | Experiences you own or that others shared with you |
+| `groups`, `group` | Groups you can create in, or experiences of the given `group_id` |
+| `templates` | Templates for new unpublished places |
+| `universe_places` | Every place in the experience with the given `universe_id` |
+
+Use `query` to filter names. The first page has `page_index` 0. The default `page_size` is 25,
+with up to 100 per page. Each reply includes `results`, `total` and `has_more`.
+Pass a result's `place_id` or absolute `file_path` to `open_place`. It checks an optional
+`universe_id` against Roblox. Opening a template gives an unpublished copy with a `templateId`
+in `status`. Use `save` with a file path for that copy. `close_place` keeps the driver available
+for another place. It refuses to discard edits unless you pass `discard_unsaved_changes` as true.
+Team Create keeps changes as usual.
+
+`save_place` saves to the open file or makes a Roblox version without publishing to players.
+For a version history title, pass `notes` only when asked. With no edits a title can replace the
+latest version's notes. For example, after opening a place from Roblox, send
+
+    {"id":2,"method":"save_place","params":{"notes":"Before the lighting changes"}}
+
+Check `status` for `Saved`, `NotNeeded`, `NeedsUserAction`, `Busy` or `Failed`. A successful
+Roblox save returns its `version`. If `notesSaved` is false, read `notesError` before doing
+anything else. Saving again might create another version. Studio shortens long titles
+(`notesTruncated`) and checks the text before saving. Local files have no version history.
+Use `save` with a path to save a file copy, including for a template or an older version.
 
 **Versions.** Each `publish` makes a version. `open` with a `version` gives that one as a copy that belongs to no place
 yet; `publish` with the numbers of the place brings it back as the newest. A version that does not exist is an error.

@@ -139,6 +139,9 @@ pub fn rva(rva: usize, moved: bool) -> usize {
         // What moves a rig: `IKMoveTo`, and the IKControls of a step.
         0xc0eb40 => 0xa0,
         0x5fbb490 => 0xf0,
+        // StudioCrashDetails and the start of aboutToQuit.
+        0x8899710 | 0x75cd4a0 => 0x980,
+        0x8200fc => 0xa0,
         _ => unreachable!("unchecked Studio location {rva:#x}"),
     };
     rva + by

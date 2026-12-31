@@ -15,9 +15,9 @@ use std::sync::atomic::{
 use std::sync::{Mutex, OnceLock};
 
 /// Studio's own functions behind the hooks, in the order of [`hooks`].
-static OWN: [AtomicUsize; 75] = [const { AtomicUsize::new(0) }; 75];
+static OWN: [AtomicUsize; 76] = [const { AtomicUsize::new(0) }; 76];
 
-fn hooks() -> [(usize, usize, usize); 75] {
+fn hooks() -> [(usize, usize, usize); 76] {
     [
         (0xc38890, 16, spawn_leaves as *const () as usize),
         (0x5129660, 15, camera_moves as *const () as usize),
@@ -94,6 +94,7 @@ fn hooks() -> [(usize, usize, usize); 75] {
         (0x652eec0, 15, queue_text as *const () as usize),
         (0x4d40350, 16, network_rate::<73> as *const () as usize),
         (0x4d41eb0, 16, network_rate::<74> as *const () as usize),
+        (0x8899710, 15, refresh_details as *const () as usize),
     ]
 }
 
@@ -145,6 +146,7 @@ pub fn install(base: usize) {
         (0x54c64bd, asked_again as *const () as usize),
         (0x4668acb, debugger_pauses as *const () as usize),
         (0x4b4d89b, objects_checked as *const () as usize),
+        (0x8200fc, about_to_quit as *const () as usize),
         // What is in the mesh of an operand, and that as a union takes it.
         (0x492ae97, mesh_itself as *const () as usize),
         (0x492aea6, operand_taken as *const () as usize),
@@ -1700,6 +1702,37 @@ unsafe extern "C-unwind" fn network_rate<const N: usize>(stats: usize, name: usi
             own::<unsafe extern "C-unwind" fn(usize, usize) -> f32>(N)(stats, name)
         })
     }
+}
+
+// The timer reads beta features through the runtime that aboutToQuit destroys.
+// Drain any refresh already running, then leave the report and its final flush to Studio.
+static DETAILS_ENDED: AtomicBool = AtomicBool::new(false);
+
+fn with_details_lock(f: impl FnOnce()) {
+    static LOCK: AtomicUsize = AtomicUsize::new(1);
+    // SAFETY: 1 is unlocked. A Studio task can resume on a different thread.
+    unsafe { crate::unknown::with_lock_at(LOCK.as_ptr() as usize, f) }
+}
+
+unsafe extern "C-unwind" fn refresh_details() {
+    with_details_lock(|| {
+        if !DETAILS_ENDED.load(Relaxed) {
+            // SAFETY: Studio's parameterless report updater.
+            unsafe { own::<unsafe extern "C-unwind" fn()>(75)() }
+        }
+    });
+}
+
+pub(crate) fn end_details() {
+    if fixed::has(0x8899710) {
+        with_details_lock(|| DETAILS_ENDED.store(true, Relaxed));
+    }
+}
+
+unsafe extern "C-unwind" fn about_to_quit(service: usize) {
+    end_details();
+    // SAFETY: forward the original call before the handler tears down the runtime.
+    unsafe { studio::<unsafe extern "C-unwind" fn(usize)>(0x75cd4a0)(service) }
 }
 
 /// The layouts that sort right now, and whether each has to do it once more.

@@ -3,11 +3,14 @@
 local rendering = settings().Rendering
 local user = UserSettings().GameSettings
 local level = rendering.QualityLevel
-local step = user.SavedQualityLevel.Value
-local rounded = if step == 1 then 1 elseif step == 10 then 21 else step * 2
+if level.Value == 0 then return end
+-- A script can start Play immediately after setting the level in Edit.
 -- Studio puts 3 on step 2, the same as 4.
 local slider = if level.Value == 3 then 4 else level.Value
-if step == 0 or level.Value == rounded or user.GraphicsQualityLevel ~= slider then return end
+if user.GraphicsQualityLevel ~= slider then user.GraphicsQualityLevel = slider end
+local step = user.SavedQualityLevel.Value
+local rounded = if step == 1 then 1 elseif step == 10 then 21 else step * 2
+if level.Value == rounded then return end
 
 local run = game:GetService("RunService")
 local watch, expires

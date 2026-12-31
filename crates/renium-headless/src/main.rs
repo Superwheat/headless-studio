@@ -10,6 +10,7 @@ mod adrift;
 mod broken;
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 mod engine;
+mod generation;
 #[cfg_attr(target_os = "macos", path = "mac_studio.rs")]
 mod installed;
 #[cfg(target_os = "macos")]
@@ -21,6 +22,7 @@ mod rejoin;
 #[cfg(windows)]
 mod room;
 mod secrets;
+pub mod studio;
 mod trial;
 
 use engine::Engine;
@@ -153,8 +155,23 @@ struct Session {
     closed: bool,
     /// An agent works here, over MCP. Its program can end at any moment, also in the middle of its work.
     agent: bool,
+    studio: studio::Studio,
     /// How long the renderer stays after a capture.
     linger: u32,
+}
+
+// A template opens as an unpublished copy. Its source is never a default save destination.
+fn opened(place: Value, actual: u64) -> Result<Value, String> {
+    if let Some(id) = place["placeId"].as_u64()
+        && place["version"].is_null()
+        && actual != id
+    {
+        return match actual {
+            0 => Ok(json!({"templateId":id})),
+            _ => Err(format!("Studio opened place {actual} instead of {id}")),
+        };
+    }
+    Ok(place)
 }
 
 fn tools() -> Value {
@@ -179,10 +196,51 @@ fn tools() -> Value {
     let start = seconds("Seconds, default 180.");
     let side = json!({ "type": "integer", "minimum": 1, "maximum": 16384 });
     let linger = json!({ "type": "number", "minimum": 0, "maximum": u32::MAX as f64 / 1000.0, "description": "Seconds the renderer stays afterwards, default 10." });
-    json!([
+    let mut list = json!([
+        tool(
+            "get_permissions",
+            "Read Studio's MCP permissions for the open experience, another experience_id, or the user's defaults when no place is open. Only the user can change these in Studio.",
+            json!({ "experience_id": { "type": "integer", "minimum": 1 } }),
+            &[]
+        ),
+        tool(
+            "open_cloud_invoke",
+            "Call Open Cloud under the open experience's MCP permissions. Pass a path under https://apis.roblox.com with its query string, the required scopes and an optional JSON body. Never supply credentials. Writes affect live data.",
+            json!({ "method": { "type": "string", "enum": ["GET","POST","PUT","PATCH","DELETE"] },
+                "endpoint": { "type": "string" },
+                "scopes": { "type": "array", "items": { "type": "string" } },
+                "body": { "type": "string" } }),
+            &["method", "endpoint"]
+        ),
+        tool(
+            "list_place",
+            "List recent Roblox places, local files, experiences you own, a group's, shared ones, groups you can create in, templates or all places of a universe. Pass a result's place_id or file_path to open_place.",
+            json!({
+                "source": { "type": "string", "enum": ["recent", "local", "mine", "group", "shared", "groups", "templates", "universe_places"] },
+                "query": { "type": "string", "description": "Filter names by this text." },
+                "page_index": { "type": "integer", "minimum": 0, "description": "Zero-based, default 0." },
+                "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 25." },
+                "group_id": { "type": "integer", "minimum": 1, "description": "Required for group." },
+                "universe_id": { "type": "integer", "minimum": 1, "description": "Required for universe_places." }
+            }),
+            &["source"]
+        ),
+        tool(
+            "open_place",
+            "Open a Roblox place by place_id or a local .rbxl or .rbxlx by file_path. An optional universe_id is checked against Roblox.",
+            json!({ "file_path": { "type": "string" }, "place_id": { "type": "integer", "minimum": 1 },
+                "universe_id": { "type": "integer", "minimum": 1 } }),
+            &[]
+        ),
+        tool(
+            "close_place",
+            "Close this place. Save first or explicitly discard unsaved changes. Team Create keeps changes.",
+            json!({ "discard_unsaved_changes": { "type": "boolean" } }),
+            &[]
+        ),
         tool(
             "open",
-            "Open a .rbxl or .rbxlx file, or a published place by its numbers. Starts the engine if it is not running.",
+            "Open a .rbxl or .rbxlx file, or a published place by placeId. Studio looks up a missing universeId.",
             json!({ "path": { "type": "string" }, "placeId": { "type": "integer", "minimum": 1 }, "universeId": { "type": "integer", "minimum": 1 },
                 "changes": { "type": "string", "description": "A copy that a session of the place at path left with its unsaved changes. The place opens with them, and its file stays as it is until a save." },
                 "version": { "type": "integer", "minimum": 1, "description": "An older version of the published place, as a copy that is not on Roblox." }, "timeout": start }),
@@ -254,6 +312,7 @@ fn tools() -> Value {
                     "wheel": { "type": "integer", "description": "Notches, up is positive." },
                     "text": { "type": "string", "description": "Typed into the focused TextBox." },
                     "at": { "type": ["array", "string"], "items": { "type": "number" }, "description": "Where a mouse or touch event is: x, y, or the text of what is there, or its name, as `look` tells it. Default: where the mouse is." },
+                    "instance_path": { "type": "string", "description": "Instead of at, a dot path to an on-screen object. Resolved when the event runs." },
                     "by": { "type": "array", "items": { "type": "number" }, "description": "Instead of `at`: how far the mouse moves. While the game holds it still, as in first person or with the right button down, this turns the camera, and so does the way from one `at` to the next." },
                     "controller": { "type": "string", "enum": ["Generic", "PS4", "PS5", "XboxOne", "Quest2", "Quest3", "GenericHandheld", "TVRemote", "none"], "description": "Connect Studio's simulated controller of this kind; the buttons and sticks after it are its own. Quest2 and Quest3 are headsets, which turn VR on. It stays until `none` or the end of the test." },
                     "part": { "type": "string", "enum": ["Head", "LeftHand", "RightHand"], "description": "Of a simulated headset: move it `at` [x, y, z] in studs and `turn` it to [x, y, z] in degrees, as VRService:GetUserCFrame tells it." },
@@ -298,6 +357,12 @@ fn tools() -> Value {
                         "asset": { "type": "integer", "description": "The number of an asset to overwrite." } } },
                 "on": on, "files": files, "timeout": timeout }),
             &["id"]
+        ),
+        tool(
+            "save_place",
+            "Save the open Roblox place without publishing, or write a local place to its file. Only include notes if asked to label this version. Even with no edits a title can replace notes on the latest version. Check notesSaved separately from status.",
+            json!({ "notes": { "type": "string", "description": "Optional version history title. Studio shortens long titles. Local files have no version history." } }),
+            &[]
         ),
         tool(
             "save",
@@ -358,7 +423,10 @@ fn tools() -> Value {
             json!({}),
             &[]
         ),
-    ])
+    ]);
+    generation::extend(list.as_array_mut().unwrap(), tool);
+    studio::extend(list.as_array_mut().unwrap(), tool);
+    list
 }
 
 impl Session {
@@ -374,7 +442,19 @@ impl Session {
         // can also discard edits or stop every recording when given no arguments.
         let strict = matches!(
             name,
-            "save" | "publish" | "close" | "stop" | "finish" | "managePlugin" | "secrets"
+            "save"
+                | "publish"
+                | "close"
+                | "stop"
+                | "finish"
+                | "managePlugin"
+                | "secrets"
+                | "list_place"
+                | "open_place"
+                | "close_place"
+                | "save_place"
+                | "get_permissions"
+                | "open_cloud_invoke"
         );
         if strict {
             let extra = |v: &Value, keys: &[&str]| {
@@ -420,7 +500,7 @@ impl Session {
                 _ => true,
             };
             if !fits && (strict || !v.is_null()) {
-                if name == "secrets" {
+                if matches!(name, "secrets" | "open_cloud_invoke") {
                     return Err(format!("{key} takes {kind}"));
                 }
                 return Err(format!("{key} cannot be {v}, it takes {kind}"));
@@ -605,9 +685,10 @@ impl Session {
         };
         // On a busy or slow computer the programs of a place or a test take minutes to start.
         let usual = match name {
-            "open" | "play" => 180.0,
+            "open" | "play" | "list_place" | "open_place" | "get_permissions"
+            | "open_cloud_invoke" => 180.0,
             // A big place takes minutes on a slow line, and Studio itself says when nothing moves.
-            "publish" => 600.0,
+            "publish" | "save_place" => 600.0,
             _ => 60.0,
         };
         let timeout = seconds("timeout", usual);
@@ -650,22 +731,115 @@ impl Session {
             engine.leave_menu()?;
         }
         let about = match name {
-            "open" => {
+            "list_place" | "get_permissions" => {
+                if name == "list_place" {
+                    match text("source")? {
+                        "group" if a["group_id"].is_null() => {
+                            return Err("group_id is required".into());
+                        }
+                        "universe_places" if a["universe_id"].is_null() => {
+                            return Err("universe_id is required".into());
+                        }
+                        _ => {}
+                    }
+                }
+                let mut work = json!({"name":name, "args":a});
+                if let Some(engine) = &mut self.engine {
+                    if name == "get_permissions" {
+                        if a["experience_id"].is_null() && !engine.place["universeId"].is_u64() {
+                            return Err("open a Roblox place or pass experience_id".into());
+                        }
+                        work["args"]["open"] = engine.place["universeId"].clone();
+                    }
+                    engine.studio_tool(work, timeout)?
+                } else {
+                    self.changes = None;
+                    let mut start = self.start(&Value::Null, timeout, asked.from)?;
+                    let result = start.studio_tool(work, timeout);
+                    start.shutdown()?;
+                    result?
+                }
+            }
+            "open_cloud_invoke" => {
+                let method = text("method")?;
+                let path = text("endpoint")?;
+                if !path.starts_with('/')
+                    || path.starts_with("//")
+                    || path.contains(['\\', '#'])
+                    || path
+                        .split('?')
+                        .next()
+                        .unwrap()
+                        .split('/')
+                        .any(|p| p == "..")
+                    || path.bytes().any(|b| b <= b' ' || b == 127)
+                {
+                    return Err("endpoint must be a path under https://apis.roblox.com".into());
+                }
+                if matches!(method, "GET" | "DELETE") && !a["body"].is_null() {
+                    return Err(format!("{method} takes no body"));
+                }
+                if let Some(scopes) = a["scopes"].as_array()
+                    && scopes.iter().any(|s| !s.is_string())
+                {
+                    return Err("scopes must be a list of strings".into());
+                }
+                let engine = self.engine()?;
+                if !engine.place["placeId"].is_u64() || !engine.place["version"].is_null() {
+                    return Err("Open Cloud needs an open Roblox place".into());
+                }
+                let mut args = a.clone();
+                args["open"] = engine.place["universeId"].clone();
+                args["place"] = engine.place["placeId"].clone();
+                engine.studio_tool(json!({"name":name,"args":args}), timeout)?
+            }
+            "open" | "open_place" => {
                 if self.engine.is_some() {
                     return Err("a place is already open; close it first".into());
                 }
                 if timeout.is_zero() {
                     return Err("timed out".into());
                 }
-                let place = if a["placeId"].is_u64() {
-                    let mut place =
-                        json!({ "placeId": a["placeId"], "universeId": a["universeId"] });
+                let mcp = name == "open_place";
+                let (path, id) = if mcp {
+                    if a["place_id"].is_null() == a["file_path"].is_null()
+                        || a["place_id"].is_null() && !a["universe_id"].is_null()
+                    {
+                        return Err("give either place_id or file_path".into());
+                    }
+                    ("file_path", a["place_id"].as_u64())
+                } else {
+                    ("path", a["placeId"].as_u64())
+                };
+                let place = if let Some(id) = id {
+                    let universe = match a["universeId"].as_u64() {
+                        Some(id) => id,
+                        None => renium_fetch::universe(id).map_err(|e| e.to_string())?,
+                    };
+                    if mcp && a["universe_id"].as_u64().is_some_and(|u| u != universe) {
+                        return Err(format!("place {id} belongs to experience {universe}"));
+                    }
+                    let mut place = json!({ "placeId": id, "universeId": universe });
                     if a["version"].is_u64() {
                         place["version"] = a["version"].clone();
                     }
                     place
                 } else {
-                    let path = whole(text("path")?)?;
+                    let path = text(path)?;
+                    if mcp {
+                        let file = Path::new(path);
+                        let ext = file
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default();
+                        if !file.is_absolute() && !path.starts_with('/')
+                            || !ext.eq_ignore_ascii_case("rbxl")
+                                && !ext.eq_ignore_ascii_case("rbxlx")
+                        {
+                            return Err("file_path needs an absolute .rbxl or .rbxlx path".into());
+                        }
+                    }
+                    let path = whole(path)?;
                     if !Path::new(&path).is_file() {
                         return Err(format!("{path} is not a file"));
                     }
@@ -701,8 +875,30 @@ impl Session {
                     }
                     about
                 };
+                let mut about = about;
+                if mcp {
+                    about["opened"] = true.into();
+                    about["studio_id"] = self.studio.id.clone().into();
+                    about["datamodel_type"] = "Edit".into();
+                    if let Some(template) = about["place"]["templateId"].as_u64() {
+                        about["template_id"] = template.into();
+                        about["published"] = false.into();
+                    } else if let Some(id) = id {
+                        about["place_id"] = id.into();
+                    } else {
+                        about["file_path"] = place;
+                    }
+                }
                 about
             }
+            "wait_job_finished" => {
+                // The caller's timeout is for the job. A zero-second poll still needs a reply.
+                self.engine()?.studio_tool(
+                    json!({"name":name, "args":a}),
+                    timeout + Duration::from_secs(10),
+                )?
+            }
+            "generate_material" | "generate_mesh" => self.generate(name, a)?,
             "run" => {
                 let values = self.engine()?.run(text("code")?, on, timeout);
                 let values = values.map_err(|e| match &e[..] {
@@ -857,6 +1053,32 @@ impl Session {
             "press" => self
                 .engine()?
                 .press(text("id")?, &a["saveAs"], on, timeout)?,
+            "save_place" => {
+                let engine = self.engine()?;
+                let now = engine::status()?;
+                let mut result = if now["play"] != "Stopped" {
+                    json!({"status":"Busy","message":"Stop the playtest before saving."})
+                } else if engine.place.is_string() {
+                    let status = if now["unsaved"] == true {
+                        engine.save(None, timeout)?;
+                        "Saved"
+                    } else {
+                        "NotNeeded"
+                    };
+                    json!({"status":status,"location":"LocalFile","filePath":engine.place})
+                } else if engine.place["placeId"].is_u64() && engine.place["version"].is_null() {
+                    engine.save_version(&a["notes"], timeout)?
+                } else {
+                    json!({"status":"NeedsUserAction","location":"Unsaved","message":"Use save with a path to save this copy."})
+                };
+                if a["notes"].is_string() && result["notesSaved"].is_null() {
+                    result["notesSaved"] = false.into();
+                    result["notesError"] = "No Roblox version was saved.".into();
+                }
+                #[cfg(windows)]
+                engine.mark();
+                result
+            }
             "save" => {
                 let path = a["path"].as_str();
                 let name = path.and_then(|p| p.rsplit(std::path::is_separator).next());
@@ -898,18 +1120,30 @@ impl Session {
                 engine::status()?
             }
             "status" => engine::status()?,
-            "close" => {
-                self.closed = true;
+            "close" | "close_place" => {
+                if name == "close_place"
+                    && !self.engine()?.team
+                    && engine::status()?["unsaved"] == true
+                    && a["discard_unsaved_changes"] != true
+                {
+                    return Err("save first or pass discard_unsaved_changes to drop changes".into());
+                }
+                self.closed = name == "close";
+                let mut result = if self.closed {
+                    json!({})
+                } else {
+                    json!({"closed":true})
+                };
                 #[cfg(windows)]
                 self.settle(asked.at + timeout, asked.from)?;
                 if let Some(mut engine) = self.engine.take() {
                     engine.shutdown()?;
                     let output = engine.output.take();
                     if !output.is_empty() {
-                        return Ok(json!({ "output": output }).into());
+                        result["output"] = output.into();
                     }
                 }
-                json!({})
+                result
             }
             _ => return Err(format!("no tool {name:?}")),
         };
@@ -947,6 +1181,7 @@ impl Session {
         }
         // MCP's result for a tool, with the picture of a single capture.
         let mut content = vec![json!({ "type": "text", "text": match &result {
+            Ok(v) if v.about["text"].is_string() => v.about["text"].as_str().unwrap().to_owned(),
             Ok(v) => serde_json::to_string(v).expect("every key is a text"),
             Err(e) => e.clone(),
         } })];
@@ -977,9 +1212,14 @@ impl Session {
             "tools/list" => return Some(Ok(json!({ "tools": tools() }).into())),
             _ => listen::tool(&asked.request),
         };
-        let result = self.tool(name, arguments, asked);
-        if let ("open" | "play" | "run" | "input" | "press", Ok(_), Some(engine)) =
-            (name, &result, &mut self.engine)
+        let result = if studio::named(name) {
+            self.studio_call(name, arguments, asked)
+        } else {
+            self.tool(name, arguments, asked)
+        };
+        if (studio::named(name) || matches!(name, "open" | "play" | "run" | "input" | "press"))
+            && result.is_ok()
+            && let Some(engine) = &mut self.engine
         {
             engine.acted = Instant::now();
         }
@@ -1283,6 +1523,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         begun: None,
         closed: false,
         agent: false,
+        studio: studio::Studio::new()?,
         linger: 10_000,
     };
     let (mut port, mut idle) = (None, Duration::from_secs(600));

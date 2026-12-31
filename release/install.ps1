@@ -14,9 +14,19 @@
     $id = [guid]::NewGuid().ToString('N')
     $new = "$to.new-$id"
     [void][IO.Directory]::CreateDirectory($new)
+    # A hard stop releases the handle but leaves the marker. Never reap a live installer.
+    $owner = [IO.File]::Open("$new\.installing", 'CreateNew', 'Write', 'None')
     # Windows PowerShell interprets brackets in -OutFile as wildcards.
     Push-Location -LiteralPath $new
     try {
+        foreach ($old in [IO.Directory]::GetParent($new).EnumerateDirectories('Headless Studio.new-*')) {
+            if ($old.Name -cnotmatch '^Headless Studio\.new-[0-9a-f]{32}$' -or
+                ($old.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            try {
+                [IO.File]::Open("$($old.FullName)\.installing", 'Open', 'Write', 'None').Dispose()
+                $old.Delete($true)
+            } catch [IO.IOException] {} catch [UnauthorizedAccessException] {}
+        }
         Write-Host "Downloading $file"
         # Again after a lost connection, which Windows PowerShell may only show by a file that is too short, but not when the server says no.
         foreach ($left in 4..0) {
@@ -45,7 +55,8 @@
         # A running program can be renamed. Keep each previous file until the
         # whole set is in place, with the build number last.
         [void][IO.Directory]::CreateDirectory($to)
-        $lock = [IO.FileStream]::new("$to\.install.lock", 'OpenOrCreate', 'Write', 'None', 4096, 'DeleteOnClose')
+        $lock = [IO.FileStream]::new("$to\.install.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write,
+            [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
         $saved = @()
         $placed = @()
         try {
@@ -70,6 +81,7 @@
         }
     } finally {
         Pop-Location
+        $owner.Dispose()
         Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Host "Installed Headless Studio in $to"

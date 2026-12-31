@@ -145,6 +145,16 @@ fn text(url: &str) -> Result<String> {
     ask()
 }
 
+/// Studio needs the experience even when a caller has only a place id.
+pub fn universe(place: u64) -> Result<u64> {
+    let url = format!("https://apis.roblox.com/universes/v1/places/{place}/universe");
+    let answer: serde_json::Value = serde_json::from_str(&text(&url)?)?;
+    answer["universeId"]
+        .as_u64()
+        .filter(|&id| id > 0)
+        .with_context(|| format!("Roblox found no experience for place {place}"))
+}
+
 fn manifest(version: &str) -> Result<Vec<Package>> {
     let text = text(&format!("{SERVER}/{version}-rbxPkgManifest.txt"))?;
     let mut lines = text.lines().map(str::trim);

@@ -250,7 +250,7 @@ pub struct Engine {
     signed_out: bool,
     /// The place is edited together with others in Team Create.
     pub team: bool,
-    team_known: bool,
+    opened_id: Option<u64>,
     /// When a session of it began last.
     pub joined: Option<Instant>,
     /// Whether that session was a new one, if it is known.
@@ -696,7 +696,7 @@ impl Engine {
             restored: None,
             signed_out: false,
             team: false,
-            team_known: false,
+            opened_id: None,
             joined: None,
             began: None,
             same: None,
@@ -1263,8 +1263,12 @@ impl Engine {
                 self.unsaved = *dirty && !self.team;
                 self.tell();
             }
-            Message::CloudState { team_create, .. } if name == "edit" => {
-                self.team_known = true;
+            Message::CloudState {
+                team_create,
+                place_id,
+                ..
+            } if name == "edit" => {
+                self.opened_id = Some(*place_id);
                 let lost = self.team && !team_create && self.ends_team.is_none();
                 if *team_create && !self.team {
                     self.joined = Some(Instant::now());
@@ -1773,6 +1777,11 @@ impl Engine {
         timeout: Duration,
     ) -> Result<(), String> {
         let until = Instant::now() + timeout;
+        if place.is_null() {
+            // Start page only. Wait for sign-in before asking Studio for the user's lists.
+            self.pump(until, |e, _| e.signed_in.then(|| Ok(Vec::new())))?;
+            return Ok(());
+        }
         let id = |key: &str| place[key].as_u64().ok_or(format!("{key} is missing"));
         let changed = changes
             .map(|from| {
@@ -1816,8 +1825,8 @@ impl Engine {
         }
         self.said = None;
         // The first step reports Team Create as well as giving the camera and UI their size.
-        self.pump(until, |e, _| e.team_known.then(|| Ok(Vec::new())))?;
-        self.place = place;
+        self.pump(until, |e, _| e.opened_id.map(|_| Ok(Vec::new())))?;
+        self.place = crate::opened(place, self.opened_id.unwrap())?;
         self.unsaved |= changed.is_some();
         self.restored = changed;
         self.crowd.place = room::held(self.peers[0].process);
@@ -1916,6 +1925,15 @@ impl Engine {
                 "timed out" => "timed out waiting for the previous publish".into(),
                 _ => e,
             })
+    }
+
+    pub fn save_version(&mut self, notes: &Value, timeout: Duration) -> Result<Value, String> {
+        self.wait_cloud(Instant::now() + timeout)?;
+        let mut args = self.place.clone();
+        args["notes"] = notes.clone();
+        let saved = self.studio_tool(json!({"name":"save_place","args":args}), timeout)?;
+        self.sent |= saved["status"] == "Saved";
+        Ok(saved)
     }
 
     /// Send the open place to Roblox as a new version of `to`, its experience and its number there.
@@ -2057,6 +2075,26 @@ impl Engine {
         self.began = Some(on);
         self.wait(Duration::from_millis(50))?;
         Ok(true)
+    }
+
+    pub fn studio_tool(&mut self, work: Value, timeout: Duration) -> Result<Value, String> {
+        // A reference image can be larger than one IPC frame.
+        let json = work.to_string();
+        let page = MAX_PAYLOAD / 2;
+        let data = if json.len() > page {
+            for bytes in json.as_bytes().chunks(page) {
+                self.send(0, Message::AssetDataChunk(bytes))?;
+            }
+            ""
+        } else {
+            &json
+        };
+        let id = self.send(0, Message::Mcp(data))?;
+        let answer = self.answer_awake(id, timeout, None)?;
+        match decode_body(&answer).map(|f| f.message) {
+            Ok(Message::Mcp(result)) => serde_json::from_str(result).map_err(|e| e.to_string()),
+            _ => Err("unexpected reply from Studio".into()),
+        }
     }
 
     /// What Roblox answers the signed-in user at `url`.

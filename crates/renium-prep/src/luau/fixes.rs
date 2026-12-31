@@ -174,6 +174,10 @@ const GROUPS: &[(&str, &[Need])] = &[
     ("queue_text", &[Hook(0x652eec0)]),
     ("network_rate", &[Hook(0x4d40350), Hook(0x4d41eb0)]),
     (
+        "crash_details",
+        &[Hook(0x8899710), Call(0x8200fc), Address(0x75cd4a0)],
+    ),
+    (
         "humanoid",
         &[
             Call(0x5cf7d69),
@@ -410,7 +414,7 @@ impl Image<'_> {
                         && w[1].near_branch_target() < u64::from(p.at)
                 })
             }),
-            0x4d40350 | 0x4d41eb0 => !render.unknown.lock.contains(&0),
+            0x4d40350 | 0x4d41eb0 | 0x8899710 => !render.unknown.lock.contains(&0),
             0xa0f5800 => self.view_task(p.at).is_some(),
             _ => true,
         });

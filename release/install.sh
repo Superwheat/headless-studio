@@ -27,12 +27,32 @@ cleanup() {
 
 # Take the launcher's locks in its order, only for the switch. Wine can take
 # a few seconds to finish after the last place closes.
-replace() {
+lock() {
   state=${XDG_DATA_HOME:-$HOME/.local/share}/renium-studio
   mkdir -p -m 700 "$state"
   exec 6>"$state/update.lock" 9>"$state/setup.lock" 8>"$state/run.lock"
   flock -w 20 6 && flock -w 20 9 && flock -w 20 8 ||
     stop "Headless Studio is at work. Close its places, then run this again."
+}
+
+# After a hard stop, reclaim only folders marked by an installer that has gone.
+recover() {
+  for owner in "$to".??????/.install-*; do
+    new=${owner%/*} pid=${owner##*/.install-}
+    [ ! -L "$new" ] && [ -f "$owner" ] && [ ! -L "$owner" ] || continue
+    case $pid in ''|*[!0-9]*) continue;; esac
+    kill -0 "$pid" 2>/dev/null && continue
+    if [ -e "$new/previous" ] || [ -L "$new/previous" ]; then
+      [ ! -e "$to" ] || [ -f "$to/renium-headless" ] || stop "The previous installation is in $new/previous."
+      (lock; cleanup)
+    else
+      cleanup
+    fi
+  done
+}
+
+replace() {
+  lock
   if [ -e "$to" ]; then
     [ -f "$to/renium-headless" ] || stop "Move $to aside before installing."
     mv "$to" "$new/previous"
@@ -53,7 +73,9 @@ main() {
   bin=$HOME/.local/bin
   [ ! -e "$bin/renium-headless" ] || [ -L "$bin/renium-headless" ] || stop "Move $bin/renium-headless aside before installing."
   mkdir -p "$bin" "$(dirname "$to")"
+  recover
   new=$(mktemp -d "$to.XXXXXX"); trap cleanup EXIT; trap 'exit 1' HUP INT TERM
+  : > "$new/.install-$$"
 
   echo "Downloading $file"
   if [ -t 2 ]; then bar=--progress-bar; else bar=-sS; fi

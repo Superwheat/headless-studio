@@ -148,6 +148,7 @@ CALLS = {
     0x3cd0f64: 0x3cd9214, 0x73b7368: 0x8926210, 0x47d5f64: 0x47d38ec, 0x7a10d94: 0x42d7680, 0x7a10dac: 0x42d7680,
     0x1875974: 0x4baf4a0, 0x18759ac: 0x4bb2618, 0x4bae974: 0x4baf3d8, 0x4749538: 0x35d7e44, 0x4749588: 0x361cee8,
     0x4801228: 0x47493d4, 0x3244: 0x2568410, 0x256c33c: 0x8376030,
+    0xb434: 0x7346cac, 0x3a48: 0x4645e10,
     0x637cff0: 0x42e369c, 0x637d07c: 0x42e369c, 0x639802c: 0x42e369c, 0x63980b8: 0x42e369c,
     0x1892c4: 0x4b690f0, 0x8509d64: 0x4eb1444, 0x2fd6ba8: 0x341104, 0x2fde9f0: 0x341104, 0x4b76c6c: 0x3676b04, 0x4b778c8: 0x3676b04,
     0x7dde444: 0x5989c38, 0xe00a30: 0xe00a8c, 0xe00774: 0xdff1ec, 0x69559dc: 0x6930a50, 0x6acf344: 0x6930a50,
@@ -181,6 +182,7 @@ VIA = {0x681c4: 0x63c4304, 0x682a4: 0x63c4304, 0x640dc: 0x63c4304, 0x6415c: 0x63
        0x37afc0: 0x63c4304, 0x3614c4: 0x63c4304, 0x217e38: 0x63c4304, 0x2036a0: 0x2ad9938, 0x1801c: 0x2ad9938,
        0x25a114: 0x2ad9938, 0x3824cc: 0x2ad9938, 0x3810e0: 0x2ad9938, 0x1771c: 0x2ad9938, 0x36d770: 0x63c4304, 0x179680: 0x63c4304, 0x4fccbc: 0x63c4304,
        0x2347fc: 0x63c4304, 0x234864: 0x63c4304, 0x234910: 0x63c4304, 0x234814: 0x63c4304, 0x234934: 0x63c4304, 0x33696c: 0x63c4304, 0x5472a8: 0x63c4304, 0x2d528: 0x2ad993c,
+       0xb434: 0x2ad9938, 0x3a48: 0x2ad9938,
        0x1892c4: 0x2ad9938, 0x3244: 0x2ad9938, 0x383b1c: 0x2ad9938}
 # A function's last call has no return address of its own. The word before it saves the caller in x9
 # across the import, which uses x16.
@@ -195,6 +197,7 @@ TAILS = {
 # Other instructions that come to view.mm.
 INSTEAD = {
     0x63853d8: 0xa90967fa,    # stp x26, x25, [sp, #0x90]: see STARTS
+    0x863bfb8: 0xa90b5ff8,  # stp x24, x23, [sp, #0xb0]: see STARTS
     0x2f2978c: 0x54000180,  # b.eq to the return when the last list is empty
     0x46e3930: 0xa9402408,  # ldp x8, x9, [x0]: a callback may have no argument list
     0xd34b44: 0xf9400100,   # ldr x0, [x8]: a move may have no parts in the world
@@ -225,6 +228,7 @@ INSTEAD = {
 # Ours does all of a function that starts at the word before, which saves the caller in x9 instead.
 STARTS = {0x1771c: 0xd101c3ff,   # sub sp, sp, #0x70. Writes every text to a stream.
           0x63853d8: 0xd10383ff,  # sub sp, sp, #0xe0. Updates a ScreenGui for hit tests.
+          0x863bfb8: 0xd103c3ff,  # sub sp, sp, #0xf0. Refreshes the crash report.
           0x727fc60: 0xd10203ff,  # sub sp, sp, #0x80. Gives the descriptions of the classes.
           0x42c3e90: 0xd103c3ff,  # sub sp, sp, #0xf0. Sets a setting.
           0x62c71ac: 0x6db923e9,  # stp d9, d8, [sp, #-0x70]!. Gives the objects of an interface their places.
@@ -379,6 +383,7 @@ TOGETHER = [
     ["copyLocalPlace", "preparePlace", "takePlace"],
     ["joinStorage"],
     ["storageJson", "closeStorageJson"],
+    ["refreshDetails", "aboutToQuit", "saveFinalSettings"],
     ["pictureAnswer", "retryPicture"], ["countFile", "askFile", "takeFile", "filesThere"], ["placeShown", "askedAgain"],
     ["clientImage", "imageRequest", 0x682a4],
     ["textBounds"], ["findSetting", "changeSetting"], ["readTexts", "translateText"], ["keepTable", "tellOfTable", "openTable"], ["giveDescriptions", "loadDocs", 0x4645d40],

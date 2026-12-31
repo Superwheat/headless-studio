@@ -56,11 +56,11 @@ Charts are generated from [`benchmarks/numbers.json`](benchmarks/numbers.json) w
 | Input | Keyboard, mouse, touch, gamepad, VR controllers | Keyboard, mouse |
 | Recordings | Edit & Play, PNG + WAV, over 30 s | Play only, up to 30 s |
 | `StudioTestService`, purchase prompts, attribute-only saves | Yes | No |
-| Built-in Open Cloud & `list_place` without an API key | No | Yes |
-| Built-in AI generation (meshes, textures, animations, models) | No | Yes |
-| Open published place by `placeId` alone / version save notes | Driver also takes `universeId` / No | Yes |
+| Built-in Open Cloud & `list_place` without an API key | Yes, but no file uploads yet | Yes |
+| Built-in AI generation (meshes, textures, animations, models) | Textured meshes. Roblox never finished a material in our tries. Animations and models: not yet | Yes |
+| Open published place by `placeId` alone / version save notes | Yes | Yes |
 
-Our MCP tool names (`run`, `play`, `capture`, …) also differ from Roblox's (`execute_luau`, …).
+Our MCP server also takes Roblox's tool names for sessions, places, scripts, tests, input and output (`list_roblox_studios`, `open_place`, `execute_luau`, `multi_edit`, `start_stop_play`, …) beside its own (`run`, `play`, `capture`, …).
 
 ---
 

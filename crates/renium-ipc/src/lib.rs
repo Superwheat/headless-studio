@@ -2977,7 +2977,7 @@ pub enum Message<'a> {
     },
     FlagsSaved(bool),
     AssetImport(&'a str),
-    /// Contiguous pages preceding AssetImport, CloudRequest, Localization or SaveAssistant.
+    /// Contiguous pages preceding AssetImport, CloudRequest, Localization, Mcp or SaveAssistant.
     AssetDataChunk(&'a [u8]),
     AssetExport(&'a str),
     ExportProgress(f32),

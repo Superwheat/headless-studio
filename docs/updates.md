@@ -210,7 +210,7 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026. The first three rows are real updates, which came from GitHub to installed copies with a place open, the third to a
+On 31 December 2026. The first four rows are real updates, which came from GitHub to installed copies with a place open, the last of them to a
 copy that had missed a release. The others are from releases packed and signed as above, and a server on the test machines that answers
 as GitHub does, redirects included:
 
@@ -218,13 +218,14 @@ as GitHub does, redirects included:
 |---|---|---|---|
 | Release 1 updates itself to 2 from GitHub | 23 s after the place was open | 24.5 s after the place was open | 36 s after the place was open |
 | Release 2 updates itself to 3 | 17 s | 26 s | 35 s |
+| Release 3 updates itself to 4 | 21 s | 25.5 s | 35 s |
 | Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
 | A newer release while a place is open | found, loaded, prepared and tried in 20 s, the load cut off once on the way. The open place answered within 40 ms all the time | found, loaded, prepared and tried in 28 s. The open place answered within 22 ms all the time | the same in 37 s. The open place answered within 0.43 s |
 | The next start | the new release, with what the old one had saved, after 2 s | the new release, with what the old one had saved, after 2 s | the same, after 5 s |
 | The installer when the connection is lost | loads again | goes on where it was | goes on where it was |
 | The installer when a file is missing (404) or was changed | says so, and what is installed stays as it is | the same | the same |
-| The installer killed during the download | what is installed stays as it is | the same | the same, also when killed while it prepares Studio |
+| The installer killed during the download | what is installed stays as it is, and the next installation removes what was left over | the same | the same, also when killed while it prepares Studio |
 | The installer killed while it changes the files | the command can be missing until you install again. Studio's files and your settings stay | the same | |
 
 The installer ran on a new Windows 11, the updates with a signed-in account on Windows Server 2025, which is built on the same

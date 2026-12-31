@@ -142,7 +142,7 @@ class Program:
         link, out = (sock.makefile(way, encoding="utf8", newline="\n") for way in "rw")
         link.write, link.flush = out.write, out.flush; link.write(a["token"] + "\n"); return link
 
-    def ask(self, method, **params):
+    def ask(self, method, /, **params):
         """Sends it. Its answer may come behind that of a later one."""
         # A driver using stdin supplies its own link without calling connect().
         if not hasattr(self.link, "pending"): self.link.pending = set()
@@ -183,7 +183,7 @@ class Program:
         shutil.copy2(self.root / "trace.log", to / f"{name}.trace")
         for pid in pids: subprocess.run(["sample", pid, "1", "-mayDie", "-file", str(to / f"{name}-{pid}.txt")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def __call__(self, method, **params):
+    def __call__(self, method, /, **params):
         late = threading.Timer(12, self.look) if method == "stop" and sys.platform == "darwin" else None
         if late: late.start()
         try: r = self.answer(self.ask(method, **params))
@@ -192,6 +192,10 @@ class Program:
         if sys.platform == "darwin" and "timed out" in r.get("error", {}).get("message", ""): self.look()
         if "error" in r: raise RuntimeError(f"{method} {str(params)[:200]}: {r['error']['message'][:600]}")
         if method == "status": self.pids |= {p["pid"] for p in r["result"].get("processes", [])}
+        if method == "tools/call" and not r["result"]["isError"]:
+            name = params["name"]
+            SEEN.add(name)
+            SEEN.update(f"{name} {k}" for k in params.get("arguments", {}))
         return r["result"]
 
     def leftovers(self, bundle):
@@ -199,7 +203,7 @@ class Program:
         names = [f"{kind}{pid}" for pid in self.pids for kind in ("RBX_STUDIO_NS-", "Roblox/ContentProvider_")]
         return [name for name in names if Path(bundle, "home/tmp", name).exists()]
 
-    def refused(self, method, **params): return self.answer(self.ask(method, **params)).get("error", {}).get("message", "")
+    def refused(self, method, /, **params): return self.answer(self.ask(method, **params)).get("error", {}).get("message", "")
 
     def wait_play(self, state):
         end = time.monotonic() + 15
@@ -856,8 +860,29 @@ def deep_file(h, root):
     check("too many objects inside one another" in r, "a file with 300,000 objects inside one another is refused", round(time.monotonic() - at, 1), r)
 
 
+def generation(h):
+    # Exercise the actual job runner without using a generation from the account's quota.
+    studio = h("list_roblox_studios")["studios"][0]["id"]
+    mesh = dict(studio_id=studio, textPrompt="Chair", maxTriangles=100, size=dict(x=1, y=0, z=2), partNames="back,seat", segmentation="explicit")
+    check("size" in h.refused("generate_mesh", **mesh), "a mesh needs positive dimensions")
+    check("image URI" in h.refused("generate_mesh", hintImage="unknown", **{"async": True}), "a missing image is refused before generation")
+    job = h("generate_material", studio_id=studio, materialDescription="", materialId="Blue", baseMaterial="Slate", materialPattern="Organic", **{"async": True})
+    result = h("wait_job_finished", studio_id=studio, jobId=job["jobId"], timeout=5)
+    check(result["status"] == "Failed" and "materialDescription" in result["jobResult"]["error"], "generation reports the reason a job failed", result)
+    check("Unknown generation jobId" in h.refused("wait_job_finished", jobId="absent", timeout=0), "a poll knows an absent job")
+
+
 def edit(h, root):
     place, other = root / "place.rbxlx", root / "étage.rbxlx"; place.write_text('<roblox version="4"></roblox>', "utf8")
+    studio = h("list_roblox_studios")["studios"][0]["id"]
+    denied = h("tools/call", name="get_permissions", arguments=dict(studio_id=studio, grant=True))
+    check(denied["isError"] and "takes no argument" in denied["content"][0]["text"], "MCP cannot grant itself access")
+    check("experience_id" in h.refused("get_permissions", studio_id=studio, experience_id=0), "permission targets must be real ids")
+    cloud = dict(studio_id=studio, method="POST", endpoint="//example.com", scopes=["universe:read"], body="{}")
+    check("endpoint" in h.refused("open_cloud_invoke", **cloud), "Open Cloud stays on Roblox")
+    check(h.refused("open_place", studio_id=studio, file_path=str(place), place_id=1, universe_id=1), "a file and a Roblox place cannot both open")
+    check("universe_id" in h.refused("list_place", studio_id=studio, source="universe_places", group_id=1)
+          and "group_id" in h.refused("list_place", studio_id=studio, source="group", universe_id=1), "group and experience lists need the right id")
     check("no place is open" in h.refused("run", code="return 1"), "run without a place is refused")
     for what, why in (b"", "is empty"), (b"no place", "is no Roblox place"), (b"<roblox!\x89\xff\r\n\x1a\n" + bytes(40), "is damaged or not whole"):
         bad = root / "broken.rbxl"; bad.write_bytes(what); r = h.refused("open", path=str(bad), timeout=.01); check(str(bad) in r and why in r, "a file that can't be a place is refused before an engine starts", r)
@@ -873,12 +898,19 @@ def edit(h, root):
     r = h.answer(n)["result"]; s = h("status"); check({"preparing": "Roblox Studio is starting."} in early and early[-1]["processes"][0]["pid"] == s["processes"][0]["pid"], "status names an engine only once it has signed in", early[0], early[-1], s)
     check(r["place"] == s["place"] == str(place) and s["play"] == "Stopped" and [p["name"] for p in s["processes"]] == ["edit"] and s["processes"][0]["private_mb"] > 50, "open and status", r, s)
     check(r["unsaved"] and s["unsaved"], "Studio adds missing services when it opens an empty file")
+    check(h.refused("close_place", studio_id=studio, discard_unsaved_changes=False), "closing from MCP cannot discard unsaved changes by default")
+    page = h("list_place", studio_id=studio, source="local", query="place", page_size=1, page_index=0)
+    check(len(page["results"]) <= 1 and page["has_more"] == (page["total"] > 1), "local place list respects the page size")
     a = h("save"); check(not h("status")["unsaved"], "the first save of an untouched place leaves it clean")
+    note = h("save_place", studio_id=studio, notes="Local file")
+    check(note["status"] == "NotNeeded" and note["location"] == "LocalFile" and not note["notesSaved"],
+          "asking for notes cannot turn a clean local file into a cloud save")
     saved_services(place)
     c = h("capture", path=str(root / "first.png"), width=320, height=180, timeout=30, linger=1); time.sleep(1); s = h("status"); check(not s["unsaved"], "a picture changes nothing in a place without Studio's services", s)
     first_line(r, a, c)
     first_service(h, "PluginConnectionService")
     first_fonts(h)
+    generation(h)
     plugin_settings(h)
     if sys.platform != "darwin":
         values = h("run", code="""local t = {}
@@ -1111,7 +1143,10 @@ return result""")["values"][0]
 
 def panel_input(h, panel):
     r = h("look", panel=panel, on="edit", timeout=20)["shows"]; check([(v["class"], v.get("placeholder") or v["text"], v["at"], v["size"]) for v in r] == [("TextBox", "a word", [50, 50], [80, 20]), ("TextButton", "Take", [150, 50], [80, 8]), ("TextButton", "Load", [150, 90], [80, 20])], "look tells what the panel shows and where, excluding scrollbars", r)
-    h("input", panel=panel, events=[{"mouse": "left", "at": "a word"}, {"text": "typed"}, {"mouse": "left", "at": "Take"}])
+    target = dict(plugin_gui_id=panel, datamodel_type="Edit", studio_id=h("list_roblox_studios")["studios"][0]["id"])
+    h("user_mouse_input", **target, actions=[dict(action="mouseButtonClick", mouse_button="left", x=50, y=50)])
+    h("user_keyboard_input", **target, actions=[dict(action="textInput", text_inputs="typed")])
+    h("input", panel=panel, events=[{"mouse": "left", "at": "Take"}])
 
 
 def open_panel(h, panel):
@@ -1457,11 +1492,11 @@ run:UnbindFromRenderStep("lock") mouse.MouseBehavior = Enum.MouseBehavior.Defaul
 
 def moved_text(h):
     """A text wider than its box moves along with the cursor as it is drawn, and a click finds the letter there."""
-    at = h("run", on="client", code="""local box = Instance.new("TextBox") _G.held = Instance.new("ScreenGui") _G.held.DisplayOrder, _G.held.IgnoreGuiInset = 9, true
+    at = h("run", on="client", code="""local box = Instance.new("TextBox") _G.held = Instance.new("ScreenGui") _G.held.Name = "Held" _G.held.DisplayOrder, _G.held.IgnoreGuiInset = 9, true
 box.AnchorPoint, box.Position, box.Size, box.TextXAlignment = Vector2.one / 2, UDim2.fromScale(.5, .5), UDim2.fromOffset(60, 30), Enum.TextXAlignment.Left
 box.Text, box.ClearTextOnFocus, box.Parent, _G.held.Parent = ("word "):rep(20), false, _G.held, game.Players.LocalPlayer.PlayerGui
 box:CaptureFocus() task.wait(.2) local size = workspace.CurrentCamera.ViewportSize return size.X // 2 - 20, size.Y // 2""")["values"]
-    h("input", on="client", events=[{"mouse": "left", "at": at}])
+    h("input", on="client", events=[{"state": "move", "instance_path": "LocalPlayer.PlayerGui.Held.TextBox"}, {"mouse": "left", "at": at}])
     r = h("run", on="client", code="local at = _G.held.TextBox.CursorPosition _G.held:Destroy() return at")["values"]; check(80 < r[0] < 100, "a click finds its letter in a text that has moved with the cursor", r)
 
 
@@ -2434,6 +2469,12 @@ end return true""")["values"]
     r = h("plugins"); check("question" not in r, "what a plugin still asked for goes with its test", r)
     check(any("keepScripts" in o["text"] for o in stopped["output"]) and h("run", code=EDITED)["values"] == [False], "stop warns when it discards a script edit", stopped)
     cut_early(h, root)
+    h("run", code="""settings().Rendering.QualityLevel = Enum.QualityLevel.Level05
+task.spawn(function() game:GetService("StudioTestService"):ExecutePlayModeAsync(0) end)""")
+    inherited = h("run", on="client", code="task.wait(.75) " + LEVELS, timeout=30)["values"]
+    h("stop")
+    after = h("run", code=LEVELS)["values"]
+    check(inherited[1:] == after[1:] == [5, 2], "a script starts Solo immediately at its chosen graphics level and keeps it after Stop", inherited, after)
 
 
 def out_of_view(h, root):
@@ -3604,7 +3645,23 @@ devices:StopSimulationAsync()""")
     indoor(h, root, "edit")
 
 
-def last(h, root):
+def studio_scripts(h, sid):
+    def call(tool, **args): return h(tool, studio_id=sid, datamodel_type="Edit", **args)["text"]
+    path = "ServerScriptService.StudioQueryTest"
+    call("multi_edit", file_path=path, className="ModuleScript", edits=[
+        dict(old_string="", new_string="-- sample\n\nreturn 'old old'"),
+        dict(old_string="old", new_string="changed", replace_all=True)])
+    why = h.refused("multi_edit", studio_id=sid, datamodel_type="Edit", file_path=path,
+                    edits=[dict(old_string="changed", new_string="bad"), dict(old_string="absent", new_string="")])
+    line = call("script_read", target_file=path, should_read_entire_file=False, start_line_one_indexed=3, end_line_one_indexed_inclusive=3)
+    check(why and line.strip() == "3→return 'changed changed'", "a failed later edit leaves the first unapplied", line)
+    check(path in call("script_search", keywords="querytest") and path in call("script_grep", query="changed%s+changed"), "search by name and pattern")
+    tree = call("search_game_tree", path="ServerScriptService", keywords="querytest", instance_type="LuaSourceContainer", max_depth=1, head_limit=1)
+    check(json.loads(tree)[0]["fullPath"] == path and json.loads(call("inspect_instance", path=path))["className"] == "ModuleScript", "inspect a filtered tree", tree)
+    h("run", code=f"game.{path}:Destroy()")
+
+
+def last(h, root, sid):
     """A game that saves something after `stop`. Its place is closed right behind that."""
     got = []
     busy, release = threading.Semaphore(0), threading.Event()
@@ -3622,7 +3679,10 @@ def last(h, root):
             check(all(busy.acquire(timeout=20) for _ in range(5)), "all five web requests can run beside the Mac's command channel")
         finally:
             release.set()
-    h("play", mode="solo", timeout=90)
+    h("start_stop_play", studio_id=sid, is_start=True)
+    check("Client" in h("get_studio_state", studio_id=sid)["datamodel_types"], "Studio sees the Solo client")
+    why = h.refused("character_navigation", studio_id=sid, datamodel_type="Client", instance_path="Workspace.MissingTarget", x=0, y=0, z=0, speed_multiplier=2)
+    check(why, "a missing navigation target never sends the character to default coordinates")
     return got, h("stop")
 
 
@@ -3843,7 +3903,18 @@ def main(exe, bundle, root):
             h("initialize"); r = h("tools/call", name="status", arguments={}); check(json.loads(r["content"][0]["text"])["play"] == "Stopped" and not r["isError"], "the same as an MCP server", r); tools = h("tools/list")["tools"]
             clients = next(t for t in tools if t["name"] == "play")["inputSchema"]["properties"]["clients"]
             check((clients["minimum"], clients["maximum"]) == (1, 50), "a server takes one to fifty clients", clients)
-            got, stopped = last(h, root)
+            sid = json.loads(h("tools/call", name="list_roblox_studios")["content"][0]["text"])["studios"][0]["id"]
+            command = dict(datamodel_type="Edit", code="print('studio-output-42') return 42", timeout=15)
+            for target in ("wrong", sid):
+                reply = h("tools/call", name="execute_luau", arguments=dict(command, studio_id=target))
+                check(reply["isError"] == (target != sid), "target the listed Studio", reply)
+            log = h("tools/call", name="get_console_output", arguments=dict(studio_id=sid))
+            check(log["content"][0]["text"].count("studio-output-42") == 1, "read the previous command's output once")
+            studio_scripts(h, sid)
+            picture_path = str(root / "reference.png")
+            h("capture", path=picture_path, width=160, height=90, on="edit")
+            check(h("store_image", studio_id=sid, filePath=picture_path)["text"].startswith("IMAGEID_"), "keep an image for generation")
+            got, stopped = last(h, root, sid)
             if mac in parts:
                 for wait in .15, 1, 5:  # Studio has not even taken it by then on a busy Mac.
                     late = h.refused("run", on="edit", code="task.wait(30)", timeout=wait)
