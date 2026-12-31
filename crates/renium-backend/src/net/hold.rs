@@ -700,6 +700,9 @@ unsafe extern "C" fn finished(multi: usize, left: *mut i32) -> *const Message {
             again::give(m.handle);
             Request::of(m.handle)
         };
+        if request.refusal == 0 && crate::headless::no_shell() {
+            crate::signin::user_answer(request.url, request.status);
+        }
         if request.does == Does::Set && request.url.starts_with(UPLOADS) {
             UPLOAD_CUT.store(m.result != 0, Relaxed);
         }

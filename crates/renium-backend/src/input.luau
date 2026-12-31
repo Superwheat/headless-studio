@@ -551,8 +551,6 @@ local function playAll()
 				if _G.ReniumFinger and e.mouse == "left" and state == "up" then
 					_G.ReniumFinger = nil
 					lifted += 1
-				elseif adapter and state == "down" and e.mouse == "left" and window == game and not U.MouseEnabled then
-					_G.ReniumFinger = true
 				end
 				vim:SendMouseButtonEvent(x, y, buttons[e.mouse], state == "down", target, 1)
 			end
@@ -623,7 +621,8 @@ local function playAll()
 			for _ = 1, math.abs(e.wheel) do
 				vim:SendMouseWheelEvent(x, y, e.wheel > 0, window)
 			end
-		elseif not adapter and e.mouse and (not e.state or e.state == "down") then
+		elseif e.mouse and (not e.state or e.state == "down")
+			and (not adapter or window == game and e.mouse == "left" and U.TouchEnabled) then
 			-- Unless set otherwise, Studio drops a press within 16 ms of the button's last.
 			-- Listen on the whole window and drain the queue before replacing a missing press.
 			local source = if window == game then U else window
@@ -642,15 +641,20 @@ local function playAll()
 			repeat
 				to("down")
 				step()
-				if not pressed then
+				if adapter then
+					-- The Mac delivers a phone's touch after the first PreRender, even
+					-- with MouseEnabled still true. VirtualInput needs no retries.
+					step()
+					break
+				elseif not pressed then
 					vim:WaitForInputEventsProcessed()
 					step()
 				end
 			until pressed or closed() or os.clock() >= till
 			watch:Disconnect()
-			if e.state and pressed then continue end
+			if e.state and (pressed or adapter) then continue end
 			to("up")
-			if not pressed and not closed() then
+			if not adapter and not pressed and not closed() then
 				step()
 				error(`Studio did not receive the {e.mouse} mouse press{if U.MouseEnabled then "" else ". The simulated device has no mouse, and only the left button is a finger there"}`, 0)
 			end

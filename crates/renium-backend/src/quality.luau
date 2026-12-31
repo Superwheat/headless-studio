@@ -1,7 +1,7 @@
 -- Studio copies manual render levels to UserGameSettings. Returning the
 -- renderer alone to Automatic only lasts until Studio reads that copy.
 -- On Mac the native renderer already restores the slider and Edit level.
-local platform = ...
+local platform, passLevel, step = ...
 local native = platform == "mac"
 local test = game:GetService("StudioTestService")
 local devices = game:GetService("StudioDeviceSimulatorService")
@@ -26,16 +26,27 @@ local function target(n)
 	return if n == 3 then 4 else n
 end
 
--- Scripts set QualityLevel silently. Studio can stop copying it to the
--- slider after device simulation. Give it two of its 250 ms ticks first.
--- Writing ahead of an active renderer can round a level such as 9 down to 8.
+-- Scripts set QualityLevel silently. Assist only until Studio moves the
+-- slider itself. Even after two ticks, writing ahead of a busy renderer
+-- can make it copy the rounded slider over the next choice.
+local saved, assisted
 if not native then
+	saved = user.SavedQualityLevel
 	task.defer(function()
-		local last
+		local pending
 		while task.wait(.5) do
-			local n = if not borrowed and test.EditModeActive then target(rendering.QualityLevel.Value) else 0
-			if n > 0 and n == last and slider() ~= n then user.GraphicsQualityLevel = n end
-			last = n
+			if saved ~= user.SavedQualityLevel then saved = nil end
+			local n = if not borrowed and test.EditModeActive then rendering.QualityLevel.Value else 0
+			if n == 0 or user.SavedQualityLevel.Value == math.max(1, target(n) // 2) then
+				pending = nil
+			elseif saved and (assisted or pending == n) then
+				user.GraphicsQualityLevel = target(n)
+				saved, assisted = user.SavedQualityLevel, true
+			elseif pending ~= n then
+				-- Let Studio move the slider even if the script has gone idle.
+				pending = n
+				step(500)
+			end
 		end
 	end)
 end
@@ -74,7 +85,11 @@ local function restore()
 			remember()
 		end)
 	end
-	if not native then user.GraphicsQualityLevel = quality end
+	if not native then
+		user.GraphicsQualityLevel = quality
+		-- Studio can stop moving the slider after device simulation in a test.
+		saved, assisted = user.SavedQualityLevel, false
+	end
 	rendering.QualityLevel = level
 	if not native then rendering.EditQualityLevel = edit end
 end
@@ -90,6 +105,9 @@ rendering:GetPropertyChangedSignal("QualityLevel"):Connect(function()
 	returning = nil
 end)
 
+local function soloLevel()
+	return if simulated then 0 else level.Value
+end
 test:GetPropertyChangedSignal("EditModeActive"):Connect(function()
 	if test.EditModeActive then return end
 	if not simulated then
@@ -98,6 +116,7 @@ test:GetPropertyChangedSignal("EditModeActive"):Connect(function()
 		-- for Stop, but let the client set it once the test starts.
 		if not native and level.Value ~= 0 then quality = target(level.Value) end
 	end
+	if passLevel then passLevel(soloLevel()) end
 	borrowed = true
 end)
 devices.ConfigurationChanged:Connect(function()
@@ -131,4 +150,4 @@ local function waitForSlider()
 		task.wait()
 	end
 end
-return restore, waitForSlider
+return restore, waitForSlider, soloLevel

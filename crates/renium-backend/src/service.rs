@@ -667,7 +667,9 @@ pub fn send(request: u64, out: &Out) {
             };
             if lost {
                 // Studio writes a recovery copy now, which can be the only one with the last changes.
-                crate::worker::once_saved(move || crate::luau::reply(request, state));
+                crate::worker::after_test(move || {
+                    crate::worker::once_saved(move || crate::luau::reply(request, state))
+                });
             } else {
                 reply(state)
             }

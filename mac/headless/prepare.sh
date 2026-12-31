@@ -217,6 +217,7 @@ cat > "$flags" <<'JSON'
     "FFlagReplicatorClearPprTasksOnRemoval": "True",
     "FFlagPerformanceControlEraseSecondaryMetricsOnUnregister": "True",
     "FFlagStudioLoadInBuilderSans": "True",
+    "FFlagGenerationServiceEnableGenerateAnimation": "True",
     "FFlagStudioUseFastCollisionDetector": "True",
     "FFlagExtractPackageDefinition_Dehydration": "False",
     "FFlagGraphicsMetalTransientDynamicStaging": "True",

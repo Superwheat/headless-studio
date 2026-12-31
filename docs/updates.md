@@ -26,7 +26,7 @@ The release you installed stays as it is, and its folder may be read-only. Newer
 | Linux | `~/.local/share/renium-studio/builds-headless/N` |
 | Mac | `~/.headless-studio/builds-headless/N` while it is loaded, then `~/.headless-studio/studio-*` with the link `now` |
 
-N is the number in `build.txt` beside the programs. Files in the folder say how far a release is: `ready` when it is complete and has
+N is the internal build number in `build.txt` beside the programs. Files in the folder say how far a release is: `ready` when it is complete and has
 a copy of Studio, `tried` when its trial began, and `worked-headless` when it passed. Whichever release is started gives way to the
 newest that passed. Of the older ones the last stays, without its copy of Studio.
 
@@ -74,19 +74,26 @@ It leaves out parts whose layout the backend cannot use. On the Mac `mac/headles
 | Studio | Windows engine on Windows and Linux | Mac engine |
 |---|---|---|
 | 0.751.0.7511587, .7511598, .7511605, .7511608 | all | all |
-| 0.750.0.7502041 | view fits, 12 omissions | view fits, 24 omissions |
-| 0.749.0.7491426 | view fits, 32 omissions | view fits, 54 omissions |
-| 0.748.0.7481526 | view fits, 38 omissions | view fits, 63 omissions |
-| 0.747, 0.746 | view fits both, 52 omissions each | view fits 0.747.0.7471481, 70 omissions. 0.746 untested |
+| 0.750.0.7502041 | all | all |
+| 0.749.0.7491426 | view fits, 26 omissions | view fits, 17 omissions |
+| 0.748.0.7481526 | view fits, 33 omissions | view fits, 30 omissions |
+| 0.747, 0.746 | view fits both, 51 and 52 omissions | view fits 0.747.0.7471481, 40 omissions. 0.746 untested |
 
 The Windows column counts the groups the preparer reported missing after scanning each program,
 including groups of fixes. All nine programs yielded the required Luau and headless view locations.
-Only 0.751.0.7511608 was run as an unfamiliar Studio on Windows and Linux.
+Preparing all four 0.751 programs gave byte-for-byte the same rules as before.
+For 0.750 the preparer found the older font loader and line layout, the three mesh calls that
+engine uses and the positions of its GUI and material fields. Only 0.751.0.7511608 was run
+as an unfamiliar Studio on Windows and Linux.
 
-The Mac column counts the distinct omissions reported by `layout.py` when preparing copies
-of the arm64 programs. Each can cover several related changes. All eight copies kept the
-19 methods of the headless view. These checks did not start the older Studios. Builds
-0.747 through 0.750 also have a different allocator and keep its original page sizes.
+The Mac column counts the distinct omissions reported by `layout.py`. Each can cover several
+related changes, grouped differently from Windows. On all eight arm64 programs, the packaged
+and development preparers made identical edits and kept all 19 methods of the headless view.
+The smaller allocation pages fit all eight. Both versions of the allocator passed separate
+tests on the Mac for size, alignment and freeing memory from another thread.
+We ran only Studio 0.751.0.7511608 on the Mac. Checks included undo and redo, localization,
+dragging, text measurements, pictures, two play sessions, saving, reopening and shutdown.
+We also tested the older font path on that build. The older Studios were only prepared.
 
 On the Mac, even with Studio's normal graphics, Headless Studio still handles sign-in renewal and gives each session its own signal
 to end a test when it recognizes those parts of Studio.
@@ -197,13 +204,17 @@ and disables the schedule after 60 days without repository activity. Re-enable i
 
 ## Making a release
 
-A release is a number, one higher than the one before, and one folder with everything that belongs on its page. All programs come
-from one commit and carry that number in `build.txt`.
+Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Headless Studio 5.1.0 has tag `v5.1.0`.
+Releases 1 through 5 keep their original names. To let those installations update, the signed list carries both
+`version` (the public name) and `build` (the integer in `build.txt`). All programs come from one commit.
+
+For `N` use `MAJOR * 1000000 + MINOR * 1000 + PATCH`, so 5.1.0 uses 5001000. Minor and patch each fit in
+three digits and the build must fit in an unsigned 32-bit integer.
 
 1. Build the programs of all three systems: [building.md](building.md), `linux/build.sh`, and on a Mac `BUILD=N bash mac/headless/package.sh`.
 2. Pack them on Linux or a Mac, with the oldest Studio that this release works with:
 
-       python3 release/release.py pack OUT N 0.751.0.7511608 --windows DIR --linux DIR --mac KIT.tar.gz
+       python3 release/release.py pack OUT 5.1.0 0.751.0.7511608 --windows DIR --linux DIR --mac KIT.tar.gz
 
 3. Sign the list where the key is, and nowhere else: `python3 release/release.py sign OUT KEY.pem`. Without `feed` nobody's
    copy takes the release.
@@ -219,7 +230,7 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026. The first four rows are real updates, which came from GitHub to installed copies with a place open, the last of them to a
+On 31 December 2026. The first five rows are real updates, which came from GitHub to installed copies with a place open, the last of them to a
 copy that had missed a release. The others are from releases packed and signed as above, and a server on the test machines that answers
 as GitHub does, redirects included:
 
@@ -228,6 +239,7 @@ as GitHub does, redirects included:
 | Release 1 updates itself to 2 from GitHub | 23 s after the place was open | 24.5 s after the place was open | 36 s after the place was open |
 | Release 2 updates itself to 3 | 17 s | 26 s | 35 s |
 | Release 3 updates itself to 4 | 21 s | 25.5 s | 35 s |
+| Release 4 updates itself to 5 | 25 s | 30.5 s | 40 s |
 | Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
 | A newer release while a place is open | found, loaded, prepared and tried in 20 s, the load cut off once on the way. The open place answered within 40 ms all the time | found, loaded, prepared and tried in 28 s. The open place answered within 22 ms all the time | the same in 37 s. The open place answered within 0.43 s |

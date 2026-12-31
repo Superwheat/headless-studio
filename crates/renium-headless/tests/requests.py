@@ -80,10 +80,6 @@ def check(good, what, *more):
     if not good: BAD.append(what)
 
 
-def first_line(*answers):
-    said = [o["text"] for a in answers for o in a.get("output", [])]; check(said.count("Given starts") == 1, "a plugin's first line comes once", said)
-
-
 def changed_by(h):
     """On the Mac the engine notes what first made the place differ from its file."""
     return [f.read_text() for f in Path(h.p.args[2]).glob(f"s-{h.p.pid:x}-*/edited")]
@@ -111,6 +107,7 @@ def settings_of(file):
 
 class Program:
     pids = frozenset()
+    given_starts = 0
 
     def __init__(self, exe, bundle, root, *more, idle=60, profile=None, env={}):
         port = root / "port.json"; env = dict(os.environ, **{k: str(root) for k in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP")}, **env)
@@ -162,14 +159,19 @@ class Program:
         if "the process crashed (0x" in str(r):
             traces = [f.read_text(errors="replace").partition("Roblox engine crashed")[2][:3000] for f in self.root.glob("trace.log*")]
             check(False, "no process of a test crashes", *filter(None, traces), r)
-        # Play can succeed even when Studio reports an error during startup.
         for line in r.get("result", {}).get("output", []):
+            # The plugin's first line can arrive with a later reply such as list_place.
+            if line["text"] == "Given starts": self.given_starts += 1
+            # Play can succeed even when Studio reports an error during startup.
             if line["level"] != "error": continue
             if "bytecode version mismatch" in line["text"]:
                 check(False, "Studio loads its bundled scripts", line)
             if "Could not access place metadata" in line["text"]:
                 check(False, "Studio can save file sync settings between tests", line)
         return r
+
+    def first_line(self):
+        check(self.given_starts == 1, "a plugin's first line comes once", self.given_starts)
 
     def look(self):
         """Solo's Stop has taken 13 s and more on the Mac a few times. Whoever sees it next has the stacks of all its programs."""
@@ -545,7 +547,10 @@ def outside_edit(h, file):
         check(link.is_symlink() and file.stat().st_ino != old, "a save through a link writes the file behind it"); h("save", path=str(file)); link.unlink()
 
 
-def saved_services(place):
+def saved_place(h, studio, place):
+    note = h("save_place", studio_id=studio, notes="Local file")
+    check(note["status"] == "NotNeeded" and note["location"] == "LocalFile" and not note["notesSaved"],
+          "asking for notes cannot turn a clean local file into a cloud save")
     doc = ElementTree.parse(place)
     check(doc.find("./Item[@class='LodDataService']") is not None, "a save before the first picture includes LodDataService")
     # With Lighting omitted, ordinary Studio converts it on Mac but leaves it alone on Windows and Wine.
@@ -566,7 +571,6 @@ def edit_services(h):
     if not game:FindService(name) then return name end
 end return true""")
     check(r["values"] == [True], "Edit services exist before the first frame", r["values"])
-    return r
 
 
 def first_service(h, name):
@@ -860,29 +864,51 @@ def deep_file(h, root):
     check("too many objects inside one another" in r, "a file with 300,000 objects inside one another is refused", round(time.monotonic() - at, 1), r)
 
 
-def generation(h):
+def generation(h, studio, image):
     # Exercise the actual job runner without using a generation from the account's quota.
-    studio = h("list_roblox_studios")["studios"][0]["id"]
     mesh = dict(studio_id=studio, textPrompt="Chair", maxTriangles=100, size=dict(x=1, y=0, z=2), partNames="back,seat", segmentation="explicit")
     check("size" in h.refused("generate_mesh", **mesh), "a mesh needs positive dimensions")
     check("image URI" in h.refused("generate_mesh", hintImage="unknown", **{"async": True}), "a missing image is refused before generation")
+    why = h.refused("generate_procedural_model", studio_id=studio, prompt="Chair", attachedImageUri=image, segmentation="explicit", partNames="seat,,back", **{"async": False})
+    check("partNames" in why, "a stored image reaches the procedural generator and an empty part name fails", why)
+    why = h.refused("generate_texture", studio_id=studio, instance_path="Workspace", textPrompt="Metal", hintImage=image, keepExistingUv=True, model="Fast", **{"async": False})
+    check("MeshPart" in why, "a texture cannot upload the whole workspace", why)
+    avatar = dict(studio_id=studio, avatarName="Pilot", pipelineName="npc", r15Plus=False, dynamicHead=True, **{"async": False})
+    check("textPrompt" in h.refused("generate_avatar", textPrompt="", **avatar), "an avatar needs text or an image")
+    check("image URI" in h.refused("generate_avatar", attachedImageUri="absent", **avatar), "the avatar reference must be stored")
+    why = h.refused("generate_animation", studio_id=studio, generationMode="new", textPrompt="Walk", duration=3, instance_path="Workspace", **{"async": False})
+    check("rig Model" in why, "an animation target must be a rig", why)
+    check("inputAssetId" in h.refused("generate_animation", inputAssetId="one"), "an R6 animation needs a numeric asset id")
     job = h("generate_material", studio_id=studio, materialDescription="", materialId="Blue", baseMaterial="Slate", materialPattern="Organic", **{"async": True})
     result = h("wait_job_finished", studio_id=studio, jobId=job["jobId"], timeout=5)
     check(result["status"] == "Failed" and "materialDescription" in result["jobResult"]["error"], "generation reports the reason a job failed", result)
     check("Unknown generation jobId" in h.refused("wait_job_finished", jobId="absent", timeout=0), "a poll knows an absent job")
 
 
-def edit(h, root):
-    place, other = root / "place.rbxlx", root / "étage.rbxlx"; place.write_text('<roblox version="4"></roblox>', "utf8")
+def before_open(h, place):
     studio = h("list_roblox_studios")["studios"][0]["id"]
     denied = h("tools/call", name="get_permissions", arguments=dict(studio_id=studio, grant=True))
     check(denied["isError"] and "takes no argument" in denied["content"][0]["text"], "MCP cannot grant itself access")
     check("experience_id" in h.refused("get_permissions", studio_id=studio, experience_id=0), "permission targets must be real ids")
-    cloud = dict(studio_id=studio, method="POST", endpoint="//example.com", scopes=["universe:read"], body="{}")
+    cloud = dict(studio_id=studio, method="POST", endpoint="//example.com", scopes=["universe:read"], body="{}", bodyEncoding="multipart", files=[])
     check("endpoint" in h.refused("open_cloud_invoke", **cloud), "Open Cloud stays on Roblox")
+    cloud.update(method="GET", endpoint="/cloud/v2/universes/1", files=[dict(name="file", path=str(place))])
+    check("no body" in h.refused("open_cloud_invoke", **cloud), "a GET cannot attach a file")
     check(h.refused("open_place", studio_id=studio, file_path=str(place), place_id=1, universe_id=1), "a file and a Roblox place cannot both open")
     check("universe_id" in h.refused("list_place", studio_id=studio, source="universe_places", group_id=1)
           and "group_id" in h.refused("list_place", studio_id=studio, source="group", universe_id=1), "group and experience lists need the right id")
+    return studio
+
+
+def unsaved_place(h, studio):
+    check(h.refused("close_place", studio_id=studio, discard_unsaved_changes=False), "closing from MCP cannot discard unsaved changes by default")
+    page = h("list_place", studio_id=studio, source="local", query="place", page_size=1, page_index=0)
+    check(len(page["results"]) <= 1 and page["has_more"] == (page["total"] > 1), "local place list respects the page size")
+
+
+def edit(h, root):
+    place, other = root / "place.rbxlx", root / "étage.rbxlx"; place.write_text('<roblox version="4"></roblox>', "utf8")
+    studio = before_open(h, place)
     check("no place is open" in h.refused("run", code="return 1"), "run without a place is refused")
     for what, why in (b"", "is empty"), (b"no place", "is no Roblox place"), (b"<roblox!\x89\xff\r\n\x1a\n" + bytes(40), "is damaged or not whole"):
         bad = root / "broken.rbxl"; bad.write_bytes(what); r = h.refused("open", path=str(bad), timeout=.01); check(str(bad) in r and why in r, "a file that can't be a place is refused before an engine starts", r)
@@ -898,19 +924,13 @@ def edit(h, root):
     r = h.answer(n)["result"]; s = h("status"); check({"preparing": "Roblox Studio is starting."} in early and early[-1]["processes"][0]["pid"] == s["processes"][0]["pid"], "status names an engine only once it has signed in", early[0], early[-1], s)
     check(r["place"] == s["place"] == str(place) and s["play"] == "Stopped" and [p["name"] for p in s["processes"]] == ["edit"] and s["processes"][0]["private_mb"] > 50, "open and status", r, s)
     check(r["unsaved"] and s["unsaved"], "Studio adds missing services when it opens an empty file")
-    check(h.refused("close_place", studio_id=studio, discard_unsaved_changes=False), "closing from MCP cannot discard unsaved changes by default")
-    page = h("list_place", studio_id=studio, source="local", query="place", page_size=1, page_index=0)
-    check(len(page["results"]) <= 1 and page["has_more"] == (page["total"] > 1), "local place list respects the page size")
-    a = h("save"); check(not h("status")["unsaved"], "the first save of an untouched place leaves it clean")
-    note = h("save_place", studio_id=studio, notes="Local file")
-    check(note["status"] == "NotNeeded" and note["location"] == "LocalFile" and not note["notesSaved"],
-          "asking for notes cannot turn a clean local file into a cloud save")
-    saved_services(place)
-    c = h("capture", path=str(root / "first.png"), width=320, height=180, timeout=30, linger=1); time.sleep(1); s = h("status"); check(not s["unsaved"], "a picture changes nothing in a place without Studio's services", s)
-    first_line(r, a, c)
+    unsaved_place(h, studio)
+    h("save"); check(not h("status")["unsaved"], "the first save of an untouched place leaves it clean")
+    saved_place(h, studio, place)
+    h("capture", path=str(root / "first.png"), width=320, height=180, timeout=30, linger=1); time.sleep(1); s = h("status"); check(not s["unsaved"], "a picture changes nothing in a place without Studio's services", s)
+    h.first_line()
     first_service(h, "PluginConnectionService")
     first_fonts(h)
-    generation(h)
     plugin_settings(h)
     if sys.platform != "darwin":
         values = h("run", code="""local t = {}
@@ -1842,15 +1862,25 @@ return told""")["values"][0]
         check(r[0] == r[1] and '"TextFits":19' in r[0], f"what a text's reader changes in parallel is told as in step, on the {on}", r)
     r = h("run", on="client", timeout=30, code="""local gui = Instance.new('ScreenGui', game.Players.LocalPlayer.PlayerGui)
 gui.ResetOnSpawn = false
+local frame = Instance.new('Frame', gui)
+for _, class in {'TextLabel', 'TextButton', 'TextBox'} do
+    local x = Instance.new(class, frame) x.Text, x.TextWrapped = 'Open menu now', true
+end
 for i = 1, 4 do
     local actor, s = Instance.new('Actor', gui), Instance.new('LocalScript')
     s.Source = [[local gui, buttons = script.Parent.Parent, {}
+local shared = gui.Frame:GetChildren()
 local stats = game:GetService('Stats')
 for i = 1, 24 do buttons[i] = Instance.new('TextButton', gui) buttons[i].Text = 'Open menu' end
 for frame = 1, 30 do
     task.wait()
     for _, button in buttons do button.Size = UDim2.fromOffset(120 + frame, 36) end
+    for _, x in shared do x.Size = if frame % 2 == 0 then UDim2.fromOffset(180, 48) else UDim2.fromOffset(20, 8) end
     task.desynchronize()
+    for _, x in shared do
+        local wide = x.Size.X.Offset == 180
+        assert(x.TextFits == wide and (x.TextBounds.X > 40) == wide)
+    end
     for _, button in buttons do assert(button.TextBounds.X > 0) end
     assert(stats.DataReceiveKbps >= 0 and stats.DataSendKbps >= 0)
     assert(stats.PhysicsReceiveKbps >= 0 and stats.PhysicsSendKbps >= 0)
@@ -1862,7 +1892,7 @@ end
 local t = os.clock()
 repeat task.wait() until not gui:FindFirstChildOfClass('Actor') or os.clock() - t > 9
 local count = #gui:GetChildren() gui:Destroy() return count""")["values"]
-    check(r == [96], "four Actors can read network rates and measure buttons in one ScreenGui in parallel", r)
+    check(r == [97], "four Actors can read network rates and measure separate and shared text in parallel", r)
     r = h("run", on="server", timeout=30, code="""local pack = string.pack
 local function chunk(name, data) return pack('<c4I4I4I4', name, 0, #data, 0) .. data end
 local function read(class, properties)
@@ -2469,12 +2499,6 @@ end return true""")["values"]
     r = h("plugins"); check("question" not in r, "what a plugin still asked for goes with its test", r)
     check(any("keepScripts" in o["text"] for o in stopped["output"]) and h("run", code=EDITED)["values"] == [False], "stop warns when it discards a script edit", stopped)
     cut_early(h, root)
-    h("run", code="""settings().Rendering.QualityLevel = Enum.QualityLevel.Level05
-task.spawn(function() game:GetService("StudioTestService"):ExecutePlayModeAsync(0) end)""")
-    inherited = h("run", on="client", code="task.wait(.75) " + LEVELS, timeout=30)["values"]
-    h("stop")
-    after = h("run", code=LEVELS)["values"]
-    check(inherited[1:] == after[1:] == [5, 2], "a script starts Solo immediately at its chosen graphics level and keeps it after Stop", inherited, after)
 
 
 def out_of_view(h, root):
@@ -2517,6 +2541,26 @@ def cut_early(h, root):
     # On Wine, writing ahead of a running renderer used to turn 9 into 8.
     top, again = choose(21), choose(9)
     check(top[1:] == [21, 10] and again[1:] == [9, 4], "Edit keeps the exact level selected from maximum quality", top, again)
+    h("run", code="""settings().Rendering.QualityLevel = Enum.QualityLevel.Level05
+task.spawn(function() game:GetService("StudioTestService"):ExecutePlayModeAsync(0) end)""")
+    inherited = h("run", on="client", code="task.wait(.75) " + LEVELS, timeout=30)["values"]
+    h("stop")
+    after = h("run", code=LEVELS)["values"]
+    check(inherited[1:] == after[1:] == [5, 2], "a script starts Solo immediately at its chosen graphics level and keeps it after Stop", inherited, after)
+    if sys.platform != "darwin":
+        # Reproduce Studio's late copy of the previous slider between Edit and the Solo client.
+        choose(15)
+        before = h("run", code="""local r = settings().Rendering
+r.QualityLevel = Enum.QualityLevel.Level08
+game:GetService("StudioTestService"):GetPropertyChangedSignal("EditModeActive"):Once(function()
+    task.defer(function() r.QualityLevel = Enum.QualityLevel.Level14 end)
+end)
+""" + LEVELS)["values"]
+        h("play", mode="solo")
+        server, client = [h("run", on=k, code=LEVELS)["values"] for k in ("server", "client")]
+        h("stop")
+        after = h("run", code=LEVELS)["values"]
+        check(before[1:] == [8, 7] and server[1:] == client[1:] == after[1:] == [8, 4], "a late copy of Edit's old slider cannot choose Solo's level", before, server, client, after)
 
 
 def automatic_again(bundle):
@@ -3151,7 +3195,7 @@ def killed_driver(exe, bundle, root):
 
 def comes_back(exe, bundle, root):
     """A place that closed because nobody used it opens again with what was not saved, also when its driver is killed before anything else changed."""
-    place = root / "left.rbxlx"; place.write_text('<roblox version="4"></roblox>'); empty = place.read_bytes(); note = root / "port.json.recovered"
+    place = root / "left.rbxlx"; place.write_text(PLACE % ""); empty = place.read_bytes(); note = root / "port.json.recovered"
     make = "Instance.new('Folder', game.ServerStorage).Name = '{}'"
     h = Program(exe, bundle, root, "--no-plugins", idle=1); h("open", path=str(place), timeout=90); h("run", code=make.format("NotSaved"))
     h.socket.shutdown(socket.SHUT_RDWR); h.p.wait(60)
@@ -3162,8 +3206,19 @@ def comes_back(exe, bundle, root):
             got = h("run", code="return game.Name:match('^left%.') ~= nil, game.ServerStorage:FindFirstChild('NotSaved') ~= nil")["values"]
             check(got == [True, True] and at["place"] == left["place"] and at["unsaved"], "a place opens again with the changes that nobody saved", kill, got, at)
             if kill:
+                web, got, _, _ = save_receiver()
+                h("play", mode="server", clients=1, timeout=60)
+                h("run", on="server", code=f"""
+local function save(reason)
+    task.wait(.25)
+    game:GetService("HttpService"):PostAsync("http://localhost:{web.server_port}/", reason)
+end
+game.Players.PlayerRemoving:Connect(function() save("left") end)
+game:BindToClose(function() save("closed") end)""")
                 h.p.kill(); h.p.wait(); h.port.unlink(); end = time.monotonic() + 90
                 while not note.exists() and time.monotonic() < end: time.sleep(.1)
+                web.shutdown(); web.server_close()
+                check(sorted(got) == ["closed", "left"], "the server saves before a killed driver's editor recovers the place", got)
                 check(note.exists(), "they are kept when the driver is killed then"); continue
             h("play", mode="solo", timeout=60); h("stop"); check(h("status")["unsaved"] and place.read_bytes() == empty, "they stay unsaved until somebody saves")
             h("save"); at = h("status"); check("NotSaved" in text_of(place) and not at["unsaved"] and at["place"] == left["place"], "a save puts them into the place's own file", at)
@@ -3253,13 +3308,16 @@ return game:GetService("RunService"):IsClient(), script == nil, plugin == nil"""
     deep_file(h, root); place = root / "place.rbxlx"
     place.write_text(PLACE % ('<Item class="ServerStorage"><Properties><string name="Name">ServerStorage</string></Properties><Item class="UnionOperation"><Properties>'
                               '<string name="Name">Kept</string><Content name="AssetId"><url>rbxassetid://390000001</url></Content></Properties></Item></Item>'))
+    studio = before_open(h, place)
     o = h("open", path=str(place), timeout=90)
     check(o["unsaved"] and h("status")["unsaved"], "Studio adds missing services when it opens a partial place file")
+    unsaved_place(h, studio)
     home, = Path(h.p.args[2]).glob(f"s-{h.p.pid:x}-*")
     check(Path(o["logs"]) == home / "Library/Logs/Roblox" and Path(o["logs"]).is_dir(), "open names this session's log folder", o.get("logs"))
     autosaves = home / "Library/Application Support/Roblox/RobloxStudio/AutoSaves"
-    w = h("wait", seconds=.1)
-    first_line(o, w, edit_services(h))
+    h("wait", seconds=.1)
+    edit_services(h)
+    h.first_line()
     command_bar("edit")
     edit = beside(h, "run", code="task.wait(1.6) return 7")
     check(h.refused("stop") and edit()["values"] == [7], "Stop with no test leaves another program's edit alone")
@@ -3409,7 +3467,7 @@ p.Size = Vector3.new(2, 2, 2) p.Position = Vector3.new(0, 30, 0)""")
     h("save", timeout=10)
     check(not pending.exists(), "saving again clears the pending copy")
     check(b"Ball" in place.read_bytes() and not h("status")["unsaved"], "saved the edited XML place", changed_by(h))
-    saved_services(place)
+    saved_place(h, studio, place)
     check(h("run", code="return game.Name")["values"] == [place.name], "Save keeps the place name")
     not_on_roblox(h)
     unsaved_edits(h)
@@ -3429,7 +3487,7 @@ p.Size = Vector3.new(2, 2, 2) p.Position = Vector3.new(0, 30, 0)""")
     while len(heard()) < 2 and time.monotonic() < end: answers.append(h("wait", seconds=.2))
     answers.append(h("wait", seconds=.4)); messages = heard()
     check(messages == [("server", "server started"), ("client", "player ready")], "Solo reports startup and delayed output exactly once", messages)
-    early_read(h); not_luau(h); phone_input(h); style_rules(h); cut_texts(h); turned_drag(h); modal_buttons(h); moved_text(h); board_text(h); surface_layout(h); server_hits(h); hidden_selection(h)
+    early_read(h); not_luau(h); style_rules(h); cut_texts(h); turned_drag(h); modal_buttons(h); moved_text(h); board_text(h); surface_layout(h); server_hits(h); hidden_selection(h)
     solo_arguments(h); bare_hands(h); left_object(h)
     r = [h("run", on=on, code="return game:GetService('StudioTestService'):GetAttribute('TestRuns')")["values"] for on in ("server", "client")]
     check([1] in r, "a plugin finds its settings in a test", r)
@@ -3472,10 +3530,19 @@ button.Activated:Connect(function() workspace:SetAttribute("OverlayClicked", tru
     check(r["loaded"] and green(picture(root / "back.png").getpixel((320, 180))), "a picture shows the player again after a command on the server", r)
     h("run", on="server", code="""local c, sign = workspace.CurrentCamera, Instance.new("Part", workspace)
 c.CameraType, c.CFrame = Enum.CameraType.Scriptable, CFrame.new(0, 950, 20)
+local screen = Instance.new("ScreenGui", game:GetService("CoreGui"))
+c:GetPropertyChangedSignal("ViewportSize"):Once(function()
+    c:GetPropertyChangedSignal("ViewportSize"):Once(function()
+        workspace:SetAttribute("RestoredWidth", screen.AbsoluteSize.X)
+        screen:Destroy()
+    end)
+end)
 sign.Anchored, sign.Size, sign.CFrame, sign.Material, sign.Color = true, Vector3.new(8, 8, 1), CFrame.new(0, 950, 0), Enum.Material.Neon, Color3.new(1, 0, 0)""")
     for on, sees, size in (("server", red, (640, 360)), ("server", red, (500, 300)), ("client", green, (640, 360))):
         r = h("capture", on=on, path=str(root / "side.png"), width=size[0], height=size[1], timeout=10); p = picture(root / "side.png")
         check(r["loaded"] and p.size == size and sees(p.getpixel((size[0] // 2, size[1] // 2))), f"a picture of Solo's {on} shows what its camera sees", r, p.size, p.getpixel((size[0] // 2, size[1] // 2)))
+    width = h("run", on="server", code="return workspace:GetAttribute('RestoredWidth')")["values"]
+    check(width == [640], "Solo's server sees the restored GUI when its camera changes back", width)
     film = beside(h, "capture", on="server", path=str(root / "watched.png"), width=320, height=180, frames=20, fps=20, timeout=5)
     h("run", on="client", code="return 1"); r = film(); check(r["frames"] == 20 and red(picture(root / "watched-00019.png").getpixel((160, 90))), "a recording of Solo's server goes on beside a command on the client", r)
     out_of_view(h, root); indoor(h, root); quiet(h, root)
@@ -3487,10 +3554,12 @@ sign.Anchored, sign.Size, sign.CFrame, sign.Material, sign.Color = true, Vector3
     check("the test ended before the code did" in error, "ending a test interrupts a running client command", error)
     r = film(); check(5 < r["frames"] < 100, "a recording ends with its test", r)
     film = root / "film.png"
-    recording = h.ask("capture", path=str(film), width=320, height=180, frames=2, fps=5, sound=True, on="edit", timeout=10, linger=0)
-    panel = h("capture", path=str(root / "panel.png"), panel="Probe panel", width=200, height=120, linger=0)
+    recording = beside(h, "capture", path=str(root / "panel.png"), panel="Probe panel", width=200, height=120, frames=100, fps=5, linger=0)
+    r = h("capture", path=str(film), width=320, height=180, frames=2, fps=5, sound=True, on="edit", timeout=10, linger=0)
+    size = h("run", code="local v = workspace.CurrentCamera.ViewportSize return v.X, v.Y")["values"]
+    h("finish", of="capture"); panel = recording()
+    check(size == [640, 360], "the game gets its screen back while a panel is still being filmed", size)
     check((panel["width"], panel["height"]) == (200, 120), "panel capture has its own viewport", panel)
-    r = h.answer(recording)["result"]
     check(r["frames"] == 2 and all((root / f"film-{n:05}.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" for n in range(2)), "Metal emitted both frames")
     if r.get("sound"):
         import wave
@@ -3607,6 +3676,10 @@ def behind_scripted(h):
 
 
 def mac_tests(h, root):
+    # Device simulation can stop the slider from tracking Edit for this session.
+    h("play", mode="solo")
+    phone_input(h)
+    h("stop")
     cut_early(h, root)
     early_ends(h)
     behind_scripted(h)
@@ -3658,11 +3731,20 @@ def studio_scripts(h, sid):
     check(path in call("script_search", keywords="querytest") and path in call("script_grep", query="changed%s+changed"), "search by name and pattern")
     tree = call("search_game_tree", path="ServerScriptService", keywords="querytest", instance_type="LuaSourceContainer", max_depth=1, head_limit=1)
     check(json.loads(tree)[0]["fullPath"] == path and json.loads(call("inspect_instance", path=path))["className"] == "ModuleScript", "inspect a filtered tree", tree)
+    # Keep this deterministic, including in suites without a connection to the Creator Store.
+    search = h("search_asset", studio_id=sid, scope="auto", query="wind", includeSources=["creator_store"],
+               excludeSources=["creator_store"], assetType="Audio", groupId="1", groupName="Group",
+               maxResults=2, verifiedCreatorsOnly=True, priceFilter="free", minPriceCents=0,
+               maxPriceCents=0, audioMinDuration=1, audioMaxDuration=15, facets=["air"], tags=["wind"])
+    check(search["resultCount"] == 0 and not search["searchSources"], "an excluded source is never searched")
+    asset = h("insert_asset", studio_id=sid, assetId="12345678", assetType="Audio", assetName="Wind", parentPath=path)
+    sound = json.loads(call("inspect_instance", path=path+".Wind"))
+    check(asset["insertedInstances"][0]["className"] == "Sound" and sound["properties"]["SoundId"] == "rbxassetid://12345678", "insert an asset at the exact parent")
+    check("HTTP" in h.refused("upload_image", studio_id=sid, imagePaths=["file:///example.png"]), "an upload cannot read local paths")
     h("run", code=f"game.{path}:Destroy()")
 
 
-def last(h, root, sid):
-    """A game that saves something after `stop`. Its place is closed right behind that."""
+def save_receiver():
     got = []
     busy, release = threading.Semaphore(0), threading.Event()
 
@@ -3670,7 +3752,13 @@ def last(h, root, sid):
         def do_GET(self): busy.release(); release.wait(60); self.send_response(200); self.end_headers()
         def do_POST(self): got.append(self.rfile.read(int(self.headers["Content-Length"])).decode()); self.send_response(200); self.end_headers()
         def log_message(self, *a): pass
-    web = ThreadingHTTPServer(("127.0.0.1", 0), Store); threading.Thread(target=web.serve_forever, daemon=True).start(); http = "game:GetService('HttpService')"
+    web = ThreadingHTTPServer(("127.0.0.1", 0), Store); threading.Thread(target=web.serve_forever, daemon=True).start()
+    return web, got, busy, release
+
+
+def last(h, root, sid):
+    """A game that saves something after `stop`. Its place is closed right behind that."""
+    web, got, busy, release = save_receiver(); http = "game:GetService('HttpService')"
     h("run", on="edit", code=f"if not {http}.HttpEnabled then {http}.HttpEnabled = true end Instance.new('Script', game:GetService('ServerScriptService')).Source = [[game:BindToClose(function() task.wait(2) {http}:PostAsync('http://localhost:{web.server_port}/', 'saved') print('last save') end)]]")
     if sys.platform == "darwin":
         try:
@@ -3680,9 +3768,16 @@ def last(h, root, sid):
         finally:
             release.set()
     h("start_stop_play", studio_id=sid, is_start=True)
+    record = dict(studio_id=sid, datamodel_type="Client")
+    h("video_capture", **record, is_start=True)
     check("Client" in h("get_studio_state", studio_id=sid)["datamodel_types"], "Studio sees the Solo client")
     why = h.refused("character_navigation", studio_id=sid, datamodel_type="Client", instance_path="Workspace.MissingTarget", x=0, y=0, z=0, speed_multiplier=2)
     check(why, "a missing navigation target never sends the character to default coordinates")
+    movie = h("video_capture", **record, is_start=False)
+    path = Path(movie["artifacts"]["video"])
+    with path.open("rb") as f:
+        check(movie["frames"] and f.read(12)[8:] == b"AVI ", "video closes after other requests")
+    path.unlink()
     return got, h("stop")
 
 
@@ -3897,6 +3992,15 @@ def main(exe, bundle, root):
         h = Program(exe, bundle, root, *supplied(root))
         try:
             check("timed out" in h.refused("adapter", timeout=0), "an expired adapter query leaves a retry")
+            sid = h("list_roblox_studios")["studios"][0]["id"]
+            for listing, lookup in (("list_skills","skill"), ("list_roblox_skills","get_roblox_skill")):
+                check("rbx-docs-search" in h(listing, studio_id=sid)["text"] and "http_get" in
+                      h(lookup, studio_id=sid, skill_name="rbx-docs-search")["text"], "read a listed skill before opening a place")
+            check(h.refused("http_get", studio_id=sid, url="https://create.roblox.com/docs/../other.md", query="Part",
+                            context_lines=2, return_full=True), "a documentation request stays within the docs tree")
+            check(h.refused("submit_feedback", studio_id=sid, feedback=" "), "empty feedback stays local")
+            check("task is missing" in h.refused("subagent", studio_id=sid, subagent_type="playtest", task=" ",
+                  description="Testing a menu", context="Menu"), "an empty subagent task cannot start a test or contact a model")
             a = h("adapter"); check(a["name"] and a["graphics_card"] in (True, False), "adapter names what draws, before a place is open", a)
             for part in parts: part(h, root); told(part)
             for path in neighbors: check(path.exists() and path.read_bytes() == b"unrelated", f"kept {path.name}")
@@ -3911,9 +4015,16 @@ def main(exe, bundle, root):
             log = h("tools/call", name="get_console_output", arguments=dict(studio_id=sid))
             check(log["content"][0]["text"].count("studio-output-42") == 1, "read the previous command's output once")
             studio_scripts(h, sid)
-            picture_path = str(root / "reference.png")
-            h("capture", path=picture_path, width=160, height=90, on="edit")
-            check(h("store_image", studio_id=sid, filePath=picture_path)["text"].startswith("IMAGEID_"), "keep an image for generation")
+            view = "local c=workspace.CurrentCamera return c.CameraType.Name,tostring(c.CFrame),tostring(c.Focus)"
+            before = h("run", code=view, on="edit")["values"]
+            shot = h("screen_capture", studio_id=sid, datamodel_type="Edit", capture_id="reference",
+                     camera_position=[15,16,20], look_at_position=[0,5,0])
+            check(h("run", code=view, on="edit")["values"] == before, "a temporary camera restores its focus too")
+            picture_path = shot["path"]
+            image = h("store_image", studio_id=sid, filePath=picture_path)["text"]
+            check(image.startswith("IMAGEID_"), "keep an image for generation")
+            Path(picture_path).unlink()
+            generation(h, sid, image)
             got, stopped = last(h, root, sid)
             if mac in parts:
                 for wait in .15, 1, 5:  # Studio has not even taken it by then on a busy Mac.

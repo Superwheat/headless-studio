@@ -220,6 +220,10 @@ static TASK_LOCAL: AtomicUsize = AtomicUsize::new(0);
 /// of the document need the UI thread. Interrupting either can leave the model destroyed and the
 /// document locked. Set aside just this fiber's stop token until both finish.
 unsafe extern "C-unwind" fn close_place(task: usize, result: usize) -> usize {
+    // A script's EndTest can close the server before it hears from the editor.
+    if crate::launch::test_server() {
+        luau::last_threads::leaving();
+    }
     crate::beat::closes();
     crate::worker::closes();
     struct Restore(*mut [usize; 2], [usize; 2]);
@@ -487,12 +491,13 @@ fn player_leaves() {
     PLAYER.lock().unwrap()[1] = [0; 2];
 }
 
-/// A game may wait before it saves what the player did. While one of its scripts does, the server ends
-/// only behind the client, as when the engine destroys that first. Whether one still waits then.
+/// The client can finish while the game is still saving for the player. In a published
+/// game give those scripts their time even then. Whether one still waits afterwards.
 fn last_scripts() -> bool {
     let asked = Instant::now();
+    let published = crate::headless::no_shell() && luau::PLACE_ID.load(Relaxed) != 0;
     while luau::last_threads::wait()
-        && DETACHED_CLIENT.load(Acquire) != 0
+        && (published || DETACHED_CLIENT.load(Acquire) != 0)
         && asked.elapsed() < Duration::from_secs(30)
     {
         std::thread::sleep(Duration::from_millis(1));
@@ -505,6 +510,10 @@ fn last_scripts() -> bool {
 /// The server's side of a player's connection comes to a DataModel or leaves it, and takes the player along.
 /// Studio frees it up to a third of a second later.
 unsafe extern "C-unwind" fn left(connection: usize, old: usize, new: usize) {
+    // A single client can leave while the server keeps running.
+    if new == 0 && old != 0 && crate::launch::test_server() {
+        luau::last_threads::leaving();
+    }
     // SAFETY: the engine's own function and arguments.
     unsafe {
         std::mem::transmute::<usize, Provide>(REPLICATOR[0].load(Relaxed))(connection, old, new)

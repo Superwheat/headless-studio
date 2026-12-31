@@ -1919,6 +1919,9 @@ unsafe extern "C" fn other_studio(stream: *mut c_void, bytes: *mut *mut u8) -> *
                     || event.as_bytes() == crate::launch::end_test()
             })
         {
+            if crate::launch::test_server() {
+                crate::luau::last_threads::leaving();
+            }
             crate::spare::test_ends();
         }
         // The server of a test ends its players' programs with its own, a second after this and

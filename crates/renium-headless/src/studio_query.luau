@@ -134,12 +134,25 @@ if op == "search_game_tree" then
 	return out
 end
 
+-- A direct answer to an attribute question needs no generated interpretation.
+if op == "attribute" then
+	assert(a.attribute, "Supply the attribute name")
+	local value = resolve(a.path):GetAttribute(a.attribute)
+	assert(value ~= nil, "No such attribute")
+	return tostring(value)
+end
+
 local function inspect(item)
+	-- The agent can read attributes without receiving unrelated properties.
+	if op == "inspect" then
+		return {name=item.Name, className=item.ClassName, attributes=item:GetAttributes()}
+	end
 	local props, children = {}, {}
 	for _, field in game:GetService("ReflectionService"):GetPropertiesOfClass(item.ClassName) do
 		local ok, v = pcall(function() return item[field.Name] end)
 		if ok then props[field.Name] = v end
 	end
+	if op == "properties" then return props end
 	for _, child in item:GetChildren() do
 		table.insert(children, {name=child.Name, className=child.ClassName, path=child:GetFullName()})
 	end

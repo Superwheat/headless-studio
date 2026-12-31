@@ -261,6 +261,8 @@ pub struct Engine {
     pub sent: bool,
     /// It changed since it last became a version there.
     changed: bool,
+    /// Studio hasn't finished the step that distinguishes a local mark from an edit.
+    team_mark: bool,
     /// Its Team Create session is over, and Studio tries to come back.
     lost: bool,
     /// While Team Create is switched: whether Studio still has to ask if it really ends.
@@ -281,8 +283,6 @@ pub struct Engine {
     kept: Vec<File>,
     keep_scripts: bool,
     stops: bool,
-    /// The last stop waited for its test in vain.
-    stands: bool,
     /// The test DataModel the commands go to.
     focus: Option<PlayRole>,
     /// A switch can take effect after the request that asked for it timed out.
@@ -702,6 +702,7 @@ impl Engine {
             same: None,
             sent: false,
             changed: false,
+            team_mark: false,
             lost: false,
             ends_team: None,
             loaded: None,
@@ -712,7 +713,6 @@ impl Engine {
             kept,
             keep_scripts: false,
             stops: false,
-            stands: false,
             test_copy: None,
             focus: None,
             switching: None,
@@ -1249,7 +1249,9 @@ impl Engine {
                 self.refused = true;
                 self.gone = Some("Roblox no longer accepts this version of Studio".into());
             }
+            Message::TeamMark(pending) if name == "edit" => self.team_mark = *pending,
             Message::Edited { at } if name == "edit" => {
+                self.team_mark = false;
                 self.changed_at = *at;
                 self.changed = true;
                 self.unsaved = !self.team;
@@ -1335,16 +1337,18 @@ impl Engine {
             }
             Message::LoginRequested { ended } => {
                 let why = match ended {
-                    true => {
-                        "Roblox has ended the sign-in that was saved here, as it can when the account signs in to Studio on another computer"
-                    }
+                    true => "Roblox rejected the saved Studio sign-in",
                     false => "nobody is signed in to Studio here",
                 };
                 if !self.sign_in {
-                    return Err(format!(
+                    let why = format!(
                         "{why}: sign in with {} --sign-in, then open again",
                         crate::installed::command()
-                    ));
+                    );
+                    if self.begins && peer != 0 {
+                        return self.fail_start(format!("{name}: {why}"));
+                    }
+                    return Err(why);
                 }
                 println!("{}{}.", why[..1].to_uppercase(), &why[1..]);
                 self.send(0, Message::QuickSignIn(true))?;
@@ -1638,6 +1642,7 @@ impl Engine {
                 if name == "edit" {
                     // Also when Studio opened it again by itself, as it does for Team Create.
                     (self.changed, self.unsaved, self.same) = (false, false, None);
+                    self.team_mark = false;
                 }
                 if !self.peers[peer].opened {
                     self.peers[peer].opened = true;
@@ -2030,7 +2035,7 @@ impl Engine {
         let left = until.saturating_duration_since(Instant::now());
         if on && let Some(next) = self.next_team() {
             self.wait(next.saturating_duration_since(Instant::now()).min(left))?;
-        } else if !on && self.changed {
+        } else if !on && (self.changed || self.team_mark) {
             // Studio opens the last version again, and that lacks what was changed right before.
             self.publish(None, false, left)?;
         }
@@ -2080,6 +2085,7 @@ impl Engine {
     pub fn studio_tool(&mut self, work: Value, timeout: Duration) -> Result<Value, String> {
         // A reference image can be larger than one IPC frame.
         let json = work.to_string();
+        drop(work);
         let page = MAX_PAYLOAD / 2;
         let data = if json.len() > page {
             for bytes in json.as_bytes().chunks(page) {
@@ -2090,6 +2096,7 @@ impl Engine {
             &json
         };
         let id = self.send(0, Message::Mcp(data))?;
+        drop(json);
         let answer = self.answer_awake(id, timeout, None)?;
         match decode_body(&answer).map(|f| f.message) {
             Ok(Message::Mcp(result)) => serde_json::from_str(result).map_err(|e| e.to_string()),
@@ -2133,7 +2140,7 @@ impl Engine {
     /// complete by now.
     fn team_ended(&mut self) -> String {
         self.team = false;
-        self.unsaved = self.changed;
+        self.unsaved = self.changed || self.team_mark;
         let changes = self.own.as_ref().map(|own| own.join(TEAM_CHANGES));
         self.keep_copy();
         self.lost = true;
@@ -2156,14 +2163,15 @@ impl Engine {
     fn leave_team(&mut self) -> (Option<Instant>, Result<(), String>) {
         let limit = Duration::from_secs(120);
         let mut saved = Ok(());
-        if self.team && self.changed && self.gone.is_none() {
+        let changed = self.changed || self.team_mark;
+        if self.team && changed && self.gone.is_none() {
             if self.play != PlayState::Stopped {
                 let _ = self.stop(limit);
             }
             self.sent = true;
             saved = self.publish(None, false, limit);
         } else if self.team
-            && !self.changed
+            && !changed
             && !self.sent
             && let (Some(same), Some(place)) = (self.same, self.place["placeId"].as_u64())
         {
@@ -2582,16 +2590,11 @@ impl Engine {
         let why = self.crowd.why.take().filter(|_| self.gone.is_none())?;
         self.crowd.gives = true;
         // If the memory runs out meanwhile, `crowded` ends the wait.
-        let limit = Duration::from_secs(30);
         let test = self.play != PlayState::Stopped;
-        let ended = if test && self.peers.len() == 1 {
-            self.stop(limit)
+        let ended = if test {
+            self.stop(Duration::from_secs(50))
         } else {
-            for p in &self.peers[1..] {
-                p.terminate_if_opened();
-            }
-            let over = |e: &mut Self| (e.play == PlayState::Stopped).then(|| Ok(Vec::new()));
-            self.pump(Instant::now() + limit, |e, _| over(e)).map(drop)
+            Ok(())
         };
         if test && ended.is_ok() && !self.crowd.ends {
             self.crowd.gives = false;
@@ -2599,7 +2602,7 @@ impl Engine {
             self.tell();
             return self.ended.clone();
         }
-        let still = ended.is_err() || !self.answers(limit);
+        let still = ended.is_err() || !self.answers(Duration::from_secs(30));
         if (still || self.rescue(Duration::from_secs(60)).is_err()) && self.gone.is_none() {
             self.end_now();
         }
@@ -2892,8 +2895,7 @@ impl Engine {
         let stopped = self.pump(until, |e, _| {
             (e.play == PlayState::Stopped).then(|| Ok(Vec::new()))
         });
-        self.stands = matches!(&stopped, Err(e) if e == "timed out");
-        if self.stands {
+        if matches!(&stopped, Err(e) if e == "timed out") {
             return Err("timed out waiting for the test to end".into());
         }
         stopped.map(drop)
@@ -4040,19 +4042,11 @@ reply({id}, text) end)"#
         let (next, saved) = self.leave_team();
         *NOW.lock().unwrap() = self.gone.take().into();
         if !self.peers.is_empty() {
-            // A game may save for 30 s after its test, unless the engine stands still.
+            // Send Shutdown even when the command bar is stuck. Stop interrupts
+            // the script and starts the game's 30 s to save.
             let over = |at: Instant| at.elapsed() > Duration::from_secs(30);
             let saves = self.play != PlayState::Stopped || self.played.is_some_and(|at| !over(at));
-            // A new Play can be waiting on the last game's saves. There is no
-            // command bar to answer until it starts, and Stop can take an
-            // answer with it. Only judge a test that stayed running throughout,
-            // or one that no stop could end.
-            let started = self.played;
-            let still = late.as_deref() == Some("timed out")
-                || (matches!(self.play, PlayState::Running(_))
-                    || self.stands && self.play == PlayState::Stopping)
-                    && !self.answers(ANSWER)
-                    && self.played == started;
+            let still = late.as_deref() == Some("timed out");
             let sent = self.send(0, Message::Shutdown).is_ok();
             let limit = if still {
                 0
@@ -4063,7 +4057,7 @@ reply({id}, text) end)"#
             } else {
                 10
             };
-            if saves && !still && sent {
+            if saves && sent {
                 self.last_output(Duration::from_secs(50));
             }
             let (editor, limit) = (&self.peers[0], Duration::from_secs(limit));

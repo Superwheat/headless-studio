@@ -87,6 +87,13 @@ local function studioTool(name, a, event)
 		end
 		return grants
 	end
+	if name == "upload_access" then
+		local grants = {}
+		for _, grant in uploadAccess() do
+			table.insert(grants, {path = grant.RealPath, folder = grant.IsDirectory})
+		end
+		return {grants = grants}
+	end
 	if name == "get_permissions" then
 		local b = plugin:GetPluginComponent("AssistantPermissionsBridge")
 		local id = a and (a.experience_id or a.open)
@@ -147,6 +154,41 @@ local function studioTool(name, a, event)
 				error("Scope '" .. scope .. "' has not been granted in Studio's MCP Permissions.", 0)
 			end
 		end
+		local body, contentType = a.body, "application/json"
+		if a.bodyEncoding == "multipart" or a.files and #a.files > 0 then
+			local boundary, parts = H:GenerateGUID(false), {}
+			local function field(name)
+				assert(string.match(name, "^[%w_%.%-]+$"), "Invalid form field name")
+				table.insert(parts, "--" .. boundary)
+				return 'Content-Disposition: form-data; name="' .. name .. '"'
+			end
+			if body then
+				assert(string.match(body, "^%s*{"), "Multipart body must be a JSON object")
+				for k, v in H:JSONDecode(body) do
+					table.insert(parts, field(k))
+					table.insert(parts, "")
+					table.insert(parts, if type(v) == "table" then H:JSONEncode(v) else tostring(v))
+				end
+			end
+			local types = {bmp="image/bmp", fbx="model/fbx", flac="audio/flac", glb="model/gltf-binary", gltf="model/gltf+json",
+				jpeg="image/jpeg", jpg="image/jpeg", mov="video/mov", mp3="audio/mpeg", mp4="video/mp4", ogg="audio/ogg",
+				png="image/png", rbxm="model/x-rbxm", rbxmx="model/x-rbxmx", tga="image/tga", wav="audio/wav"}
+			for _, file in a.files or {} do
+				local filename = string.match(file.path, "[^/\\]+$")
+				local mime = types[string.lower(string.match(filename, "%.([^.]+)$") or "")]
+				assert(mime, "Unsupported upload extension")
+				mime = file.contentType or mime
+				assert(string.match(mime, "^[%w%.%+%-]+/[%w%.%+%-]+$"), "Invalid upload contentType")
+				table.insert(parts, field(file.name) .. '; filename="' .. string.gsub(filename, '[%c"\\]', "_") .. '"')
+				table.insert(parts, "Content-Type: " .. mime)
+				table.insert(parts, "")
+				local ok, limit = pcall(function() return game:GetFastInt("AssistantOpenCloudInvokeMaxFileSize") end)
+				local bytes = plugin:GetPluginComponent("AssistantApplication"):ImportFileBinaryAsync(file.path, if ok then limit else 20971520)
+				table.insert(parts, bytes)
+			end
+			table.insert(parts, "--" .. boundary .. "--\r\n")
+			body, contentType = table.concat(parts, "\r\n"), "multipart/form-data; boundary=" .. boundary
+		end
 		-- The fixed chunk runs as an external MCP request. Only Studio handles authorization.
 		local bridge = plugin:GetPluginComponent("AssistantBridge")
 		local id = bridge:BindCodeAsync([=[
@@ -167,7 +209,7 @@ local function studioTool(name, a, event)
 				body = body, truncated = truncated}
 		]=], true)
 		local result = bridge:RunCodeAsync(id, {method = a.method, endpoint = a.endpoint,
-			scopes = H:JSONEncode(a.scopes or {}), body = a.body, contentType = "application/json"})
+			scopes = H:JSONEncode(a.scopes or {}), body = body, contentType = contentType})
 		if result.error then error(result.error, 0) end
 		return result
 	end

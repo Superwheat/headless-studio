@@ -8,9 +8,11 @@ use std::mem::transmute;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
-/// See `Headless::slides` in renium-prep; the first 17 with the image's address.
+/// See `Headless::slides` in renium-prep. Only newer engines also
+/// move text laid out as a set, independently of the line layout.
 struct Rules {
-    steps: [usize; 22],
+    steps: [usize; 14],
+    set: Option<[usize; 8]>,
     measure: usize,
     indices: Option<[usize; 2]>,
 }
@@ -61,14 +63,21 @@ struct Lines {
 
 static METHODS: OnceLock<[usize; 128]> = OnceLock::new();
 
-pub(crate) fn install(base: usize, rules: [u32; 22], measure: u32, indices: Option<[u32; 2]>) {
-    if rules[0] == 0 {
+pub(crate) fn install(base: usize, rules: &[u32], measure: u32, indices: Option<[u32; 2]>) {
+    if !matches!(rules.len(), 14 | 22) || rules.contains(&0) {
         return;
     }
+    let mut steps = [0; 14];
+    let last = rules.len() - 12;
+    steps[..2].copy_from_slice(&rules[..2]);
+    steps[2..].copy_from_slice(&rules[last..]);
+    let set = <[u32; 8]>::try_from(&rules[2..last])
+        .ok()
+        .map(|set| set.map(|at| base + at as usize));
     let mut n = 0;
-    let rules = rules.map(|r| {
+    let rules = steps.map(|r| {
         n += 1;
-        r as usize + if n <= 17 { base } else { 0 }
+        r as usize + if n <= 9 { base } else { 0 }
     });
     let [.., find, _, _, seek, of_find, of_seek, takes, _, _] = rules;
     let mut methods = [nothing as *const () as usize; 128];
@@ -78,6 +87,7 @@ pub(crate) fn install(base: usize, rules: [u32; 22], measure: u32, indices: Opti
     let measure = if measure == 0 { 0x680 } else { measure };
     let _ = RULES.set(Rules {
         steps: rules,
+        set,
         measure: measure as usize,
         indices: indices.map(|pair| pair.map(|at| base + at as usize)),
     });
@@ -104,7 +114,7 @@ unsafe fn method(object: usize, n: usize) -> usize {
 
 /// What has the fonts of the locked place that `object` is in.
 unsafe fn fonts(rules: &Rules, object: usize) -> Option<usize> {
-    let [there, get, _, _, _, _, _, _, _, _, _, tracker, ..] = rules.steps;
+    let [there, get, _, tracker, ..] = rules.steps;
     // SAFETY: the engine's own functions and fields. Only a DataModel has a tracker.
     unsafe {
         if transmute::<usize, Get>(tracker)(object) == 0 {
@@ -132,7 +142,7 @@ pub(crate) unsafe fn fit(place: usize, layout: usize) {
 
 /// The boxes with the cursor, one for the game, one for Studio's own interfaces and so on.
 unsafe fn focused(rules: &Rules, place: usize) -> Vec<(usize, Strong)> {
-    let [_, _, _, _, _, _, _, _, _, _, class, tracker, .., map, text] = rules.steps;
+    let [_, _, class, tracker, .., map, text] = rules.steps;
     let mut found = Vec::new();
     // SAFETY: the engine's own function and its `std::map` by name, in a locked place. What counts a
     // box that is there cannot go meanwhile.
@@ -232,7 +242,7 @@ unsafe extern "C-unwind" fn seek(text: usize, letter: usize, at: usize) -> usize
 }
 
 unsafe fn draw(rules: &Rules, fonts: usize, text: usize) {
-    let draw = rules.steps[12];
+    let draw = rules.steps[4];
     type Measure = extern "C-unwind" fn(usize, &mut [f32; 2], &[u32; 3], usize, bool);
     let mut canvas = Canvas {
         methods: METHODS.get().unwrap().as_ptr(),
@@ -258,25 +268,7 @@ unsafe extern "C-unwind" fn text(
     layout: usize,
 ) -> *mut [f32; 2] {
     let rules = RULES.get().unwrap();
-    let [
-        _,
-        _,
-        lock,
-        unlock,
-        whole,
-        fit,
-        size,
-        letters,
-        cursor,
-        slide,
-        _,
-        _,
-        _,
-        _,
-        lines,
-        shift,
-        ..,
-    ] = rules.steps;
+    let [_, _, _, _, _, _, lines, shift, ..] = rules.steps;
     let fonts = canvas.fonts;
     let number = |field: usize| unsafe { *((layout + field) as *const f32) };
     let kind = |field: usize| unsafe { *((layout + field) as *const i32) };
@@ -318,6 +310,9 @@ unsafe extern "C-unwind" fn text(
             }
             return drawn;
         }
+        let Some([lock, unlock, whole, fit, size, letters, cursor, slide]) = rules.set else {
+            return drawn;
+        };
         let [mut x, mut y, width, height] = [0x240, 0x244, 0x248, 0x24c].map(number);
         // How much of the room is before the point.
         let share = |of: [f32; 3], field| of.get(kind(field) as usize).copied().unwrap_or(0.);

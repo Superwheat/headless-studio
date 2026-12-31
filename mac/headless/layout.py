@@ -13,6 +13,7 @@ has moved, that saving is left out and the rest stays. Ends with 20 if the adapt
 
 To add something: put the address into view.mm and into the lists below, then run --write."""
 from bisect import bisect_left
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 import marshal
@@ -196,13 +197,15 @@ TAILS = {
 }
 # Other instructions that come to view.mm.
 INSTEAD = {
+    0x63b82dc: 0x6d012beb, 0x63bc3e0: 0x6d012beb,  # stp d11, d10, [sp, #0x10]: see STARTS
+    0x63f5bac: 0xa90157f6,  # stp x22, x21, [sp, #0x10]: see STARTS
     0x63853d8: 0xa90967fa,    # stp x26, x25, [sp, #0x90]: see STARTS
     0x863bfb8: 0xa90b5ff8,  # stp x24, x23, [sp, #0xb0]: see STARTS
     0x2f2978c: 0x54000180,  # b.eq to the return when the last list is empty
     0x46e3930: 0xa9402408,  # ldp x8, x9, [x0]: a callback may have no argument list
     0xd34b44: 0xf9400100,   # ldr x0, [x8]: a move may have no parts in the world
-    # ldr x0, [x20, #960] and ldr x0, [x19, #472]: a script may have ended the drag of a DragDetector or UIDragDetector
-    0x70528ac: 0xf941e280, 0x706a494: 0xf940ee60,
+    # A script may have ended the drag. Let Studio itself load the DragDetector at its current offset.
+    0x70528b0: 0xf9400008, 0x706a494: 0xf940ee60,
     **{site: 0xf940ee60 for site in (0x706d8ec, 0x706f964, 0x706fcc8, 0x706fcd8, 0x706fcf4)},
     0x4fccbc: 0x39406038,  # ldrb w24, [x1, #24]: the next part of a style's selector
     0x33696c: 0x52a7f008,  # mov w8, #0x3f800000: a union has no key for its upload
@@ -221,12 +224,14 @@ INSTEAD = {
     0x2d528: 0xa9bb67fa,    # stp x26, x25, [sp, #-0x50]!: see ASIDE
     0x312edf4: None,        # a call of UTF8String, on the version of macOS
     # Where the functions of a LocalizationTable that need its entries take the table: mov x20, x0 and so on.
-    0xe01fa0: 0xaa0003f4, 0xe008dc: 0xaa0003f4, 0xe081c0: 0xaa0003f4, 0xe05624: 0xaa0003f4, 0xe04c34: 0xaa0003f3,
+    0xe01fa0: 0xaa0003f4, 0xe008d8: 0x910143fd, 0xe081c0: 0xaa0003f4, 0xe05624: 0xaa0003f4, 0xe04c34: 0xaa0003f3,
     0xe078f8: 0xaa0003f3, 0xe05c44: 0xaa0003fc, 0xe0185c: 0xaa0003f5, 0xe0126c: 0xaa0203f4, 0xe0569c: 0xaa0103f4,
     0xe01e0c: 0xaa0103f4,
 }
 # Ours does all of a function that starts at the word before, which saves the caller in x9 instead.
 STARTS = {0x1771c: 0xd101c3ff,   # sub sp, sp, #0x70. Writes every text to a stream.
+          0x63b82dc: 0xd10183ff, 0x63bc3e0: 0xd10183ff,  # sub sp, sp, #0x60. Measures a label or button.
+          0x63f5bac: 0x6dbc23e9,  # stp d9, d8, [sp, #-0x40]!. Measures a text box.
           0x63853d8: 0xd10383ff,  # sub sp, sp, #0xe0. Updates a ScreenGui for hit tests.
           0x863bfb8: 0xd103c3ff,  # sub sp, sp, #0xf0. Refreshes the crash report.
           0x727fc60: 0xd10203ff,  # sub sp, sp, #0x80. Gives the descriptions of the classes.
@@ -266,6 +271,10 @@ BESIDE = {0x7922e50: {0x7922d60: 0x42d7680, 0x7922e44: 0x891da68}, 0x7d96710: {0
 # Other instructions that show the same field, for a Studio without the first one.
 ALSO = {0x46c9dcc: (0x477bffc, 0x482ee5c), 0x47bac6c: (0x47bacc4, 0x47bad54), 0x47bac70: (0x47bacc8, 0x47bad58),
         0x547566c: (0x54720d8, 0x54720ec, 0x5473570), 0x5475654: (0x61980, 0x610d4),
+        0x575913c: (0x5759478,), 0x57591d4: (0x577968c,),  # caret and scroll while drawing lines
+        0x5471d28: (0x559efa8,), 0x5471d2c: (0x559efac,),  # immediate lighting, also checked by terrain
+        0x35f97c4: (0x35faffc,), 0x3613938: (0x3608f64,), 0x3613914: (0x360907c,),  # Luau's top and two stack sizes
+        0x482d644: (0x482d658,),  # the time limit on the other arm of the flag check
         0x33f3e78: (0x33f2e40,)}  # the same request handle when setting its timeout
 # Copies of shared_ptr and weak_ptr: the load we use and the null check before raising the count.
 COPIES = {0xd89780: 0xd89788, 0x2fd84d8: 0x2fd84e0, 0x17965c: 0x179664, 0x50f65f8: 0x50f6600,
@@ -432,8 +441,10 @@ def goes(word, place):
     return place + (((word & 0x3ffffff) ^ 0x2000000) - 0x2000000) * 4
 
 
-def shown(word):
+def shown(word, site=None):
     """The offsets or sizes that an instruction names, but for those on the stack."""
+    if site == 0x863bfb4 and word & 0xffc003ff == 0xd10003ff:  # SUB sp, sp, #frame
+        return [word >> 10 & 4095]
     base = (word >> 5) & 31
     if base in (29, 31) and word & 0x1f800000 != 0x12800000:
         return []
@@ -569,6 +580,8 @@ class Adapter:
 
     def takes(self, site):
         """The registers of Studio's that the lines of studioCall for this place use, but for arguments."""
+        if site == 0x70528b0:  # x0 is the result of the preceding load from x20.
+            return [20]
         if site in ASIDE:  # its first instruction, moved
             return []
         set_here, used = {8, 9} if site in STARTS else {9} if site in TAILS else set(), set()  # set by the word before or the caller
@@ -641,7 +654,14 @@ class Studio:
 
     def address(self, site):
         """What the ADRP and ADD at the site form, or where the ADRP and LDR read."""
-        p = self.place(site)
+        try:
+            p = self.place(site)
+        except Missing:
+            # The destructor installs the same table as the constructor. Its method
+            # still has to be found independently at the expected slot.
+            if site not in (0x522db88, 0x5b47750):
+                raise
+            p = self.place(0x5230104 if site == 0x522db88 else 0x5b47b10)
         x, y = self.word(p), self.word(p + 4)
         scale = {0x91000000: 0, 0xb9400000: 2, 0xf9400000: 3}.get(y & 0xffc00000)
         require(x & 0x9f000000 == 0x90000000 and scale is not None and x & 31 == y >> 5 & 31, site)
@@ -661,6 +681,16 @@ class Studio:
             island = goes(self.word(self.place(call)), self.place(call))
             require(island == self.place(target) or self.word(island) == branch(island, self.place(target), False), site)
             return island
+        if site == 0x49af6a4:  # After the sweep loop, destroy the same temporary that the call received.
+            loop, call = self.place(0x49af6a0), self.place(0x49af568) - 4
+            test, add = self.word(loop), self.word(loop + 4)
+            drop = self.place(0x49af654)
+            require(test & 0xfff80000 == 0x37000000 and
+                    loop + 4 * (((test >> 5 & 0x3fff) ^ 8192) - 8192) == self.place(0x49af57c) and
+                    add == self.word(call - 4) and add & 0xffc003ff == 0x910003e0 and
+                    loop + 8 == self.place(0x49af6a8) and self.word(drop) >> 26 == 0x25 and
+                    self.word(loop + 8) == branch(loop + 8, goes(self.word(drop), drop)), site)
+            return loop + 4
         if site not in DATA:
             was, here, _, _ = self.run(site)
             return here + site - was
@@ -678,12 +708,43 @@ class Studio:
             at = near[0]
         return at
 
+    def unique(self, *words):
+        body = struct.pack(f"<{len(words)}I", *words)
+        p = self.file.find(body, 0, self.code)
+        require(p > 0 and p % 4 == 0 and self.file.find(body, p + 4, self.code) < 0, words[0])
+        return p
+
+    def form(self, begin, end):
+        """A second, exact form of a known block. Keep local branches, registers
+        and fields, ignoring call distances and relocated page addresses."""
+        body, pages = bytearray(), set()
+        for pc in range(begin, end, 4):
+            op = self.word(pc)
+            rd, rn = op & 31, op >> 5 & 31
+            if op >> 26 == 0x25:
+                op = 0x94000000
+            elif op & 0x9f000000 == 0x90000000:
+                op &= 0x9f00001f
+                pages.add(rd)
+            elif op & 0xffc00000 == 0x91000000 or op & 0x3b000000 == 0x39000000:
+                if rn in pages:
+                    op &= 0xffc003ff
+                if op & 0xffc00000 == 0x91000000 or op >> 22 & 1:
+                    pages.discard(rd)
+            body.extend(struct.pack("<I", op))
+        return sha256(body).hexdigest()[:20]
+
     def same(self, site):
         """The place of what ours use. A function has to do mostly the same as before."""
         if site not in self.entries:
             return self.place(site)
         _, start, had, has, alike, agreed, _ = self.entries[site]
         if alike < 700 and agreed < 3:
+            # The older upload routines use a different local string. Require
+            # each whole routine as well as the calls checked by fit().
+            uploads = {0x51534b8: "b9b0d2aadcc9b56ac7d8", 0x1879274: "3fbab290eb73f3e24df0"}
+            if site in uploads and self.form(start, start + has * 4) == uploads[site]:
+                return start
             # A change of register or stack layout can affect most loads in the
             # function. Count only unambiguous instruction pairs in that case.
             lo, hi = bisect_left(self.runs, (site,)), bisect_left(self.runs, (site + 4 * had,))
@@ -702,8 +763,25 @@ class Studio:
             p = self.place(site)
             if self.word(p) == branch(p, goal, link):
                 return p, goal
+            if site == 0x7a10dac and self.word(p) >> 26 == 0x25:
+                # The property's shared_ptr constructor can be out of line. It stores the pointer,
+                # allocates a 32-byte control block and fills the second word with it.
+                data = goes(self.word(p), p)
+                if (0 <= data <= self.code - 52 and self.word(p - 8) == 0x910023e0 and self.word(p - 4) == 0xaa1603e1 and
+                        struct.unpack_from("<3I", self.file, data + 20) == (0xf9000001, 0x52800400, branch(data + 28, goal)) and
+                        struct.unpack_from("<3I", self.file, data + 40) == (0xa9007c08, 0xa9014c1f, 0xf9000680)):
+                    return data + 28, goal
         except Missing:
             pass
+        if site == 0x3b6b7d4:
+            # With no timing object the same result in x19 is ready at the
+            # preceding destructor. It must release a shared_ptr and return.
+            drop = self.place(0x3b6b7cc)
+            release = goes(self.word(drop), drop)
+            require(self.word(drop - 4) == 0xd100c3a0 and self.word(drop) >> 26 == 0x25 and
+                    0 <= release < self.code and self.word(release) == branch(release, self.same(0x5870), False) and
+                    struct.unpack_from("<5I", self.file, drop + 4) == (0x910783ff, 0xa9427bfd, 0xa9414ff4, 0xa8c357f6, RET), site)
+            return drop, release
         require(self.single.get(site) == target and site not in READING, site)
         _, start, _, size, *_ = self.function(site)
         hits = [p for p in range(start, start + size * 4, 4)
@@ -714,11 +792,51 @@ class Studio:
     def keeps(self, site, place, name, was):
         """At the site the register holds what it did: what `was` the last to set it does so here."""
         at, (begin, start, *_) = setter(self.word, place, name), self.function(site)
+        if site == 0x33696c and name == 20 and at != self.place(was):
+            # The arm that reuses x20 for a string length always branches
+            # past the empty-key arm. Only the latter reaches keyUnion.
+            require(self.form(at, place) == "d215002c1df7d36ae8df" and
+                    self.word(place - 12) == branch(place - 12, self.place(0x336a0c), False), site)
+            at = setter(self.word, at, name)
+        if site == 0x49a7300 and name == 8:  # Hidden result of the mesh call, anywhere aligned in this frame.
+            require(start <= at == place - 4 == self.place(was) and self.word(at) & 0xffc03fff == 0x910003e8, site)
+            return
+        if site == 0x49af564 and name == 19 and at != self.place(was):
+            # A different exit can precede this block. A shared_ptr release there uses x19, but
+            # both of its branches lead to the epilogue. No path reaches the sweep from that load.
+            last = at
+            for pc in range(at, place, 4):
+                op = self.word(pc)
+                if op == RET and pc >= last:
+                    break
+                if op & 0x7e000000 == 0x34000000:  # CBZ or CBNZ, forward only
+                    require(0 < op >> 5 & 0x7ffff < 0x40000, site)
+                    last = max(last, pc + 4 * (op >> 5 & 0x7ffff))
+                elif op & 0x1c000000 == 0x14000000:
+                    require(op >> 26 == 0x25 or op & 0xfffffc1f == 0xd63f0000, site)  # only calls
+            else:
+                raise Missing(f"x{name} at {site:#x}")
+            at = setter(self.word, at, name)
         run = next((r for r in self.runs if r[1] <= at < r[1] + 4 * r[2] and begin <= r[0] <= site), None)
         require(at >= start and run and run[3] == "same" and run[0] + at - run[1] == was, f"x{name} at {site:#x}")
 
     def field(self, site, was):
         """The offset that the instruction there shows now, or one of those that show the same."""
+        if site in (0x55fb080, 0x55fb088):
+            # The two images follow the pack's provider. A third, identical
+            # release in the destructor can shift the alignment by one image.
+            first = self.field(0x560279c, 0x2e0) + 8
+            require(first + 48 == self.field(0x5602328, 0x318), site)
+            drop, release = self.place(0x55fb080), self.same(0x5870)
+            if self.word(drop) != 0x91000260 | first << 10:
+                drop += 8
+            for at, offset in ((drop, first), (drop - 8, first + 16)):
+                require(self.word(at) == 0x91000260 | offset << 10 and self.word(at + 4) == branch(at + 4, release), site)
+            return first + (was - 0x2e8)
+        if site == 0x1d7dd70:  # Air list length. Newer Studios also check it after unlocking.
+            first, last = (self.word(self.place(p)) for p in (0x1d7d788, 0x1d7dd54))
+            require(first & 0xffc0001f == 0xf9400008 and first & ~31 == last & ~31 and shown(first), site)
+            return shown(first)[0]
         if site in COPIES:
             # One LDP can replace the scalar and vector loads. Follow the control block,
             # always the second pointer, whether or not the object was loaded with it.
@@ -743,6 +861,40 @@ class Studio:
             except Missing as what:
                 missing = what
         else:
+            if site == 0x473df4c:  # When it fits, one ADD immediate replaces MOV and ADD.
+                at = self.place(0x473df48)
+                add = self.word(at + 4)
+                require(self.word(at) == 0x540000aa and add & 0xffc003ff == 0x91000000 and
+                        at + 8 == self.place(0x473df54) and at + 20 == self.place(0x473df60), site)
+                return shown(add)[0]
+            if site == 0x7a2adfc:  # The pointer placed just after clearing its object, one list beyond the first.
+                pair = self.word(self.place(0x7a2adf8) + 4)
+                require(pair & 0xffc07fff == 0xa9007e60 and shown(pair)[0] == self.field(0x7a30090, 0x180) + 0x50, site)
+                return shown(pair)[0]
+            if site == 0x63f0338:  # A saved address for the object cleared at construction and released on failure.
+                put, drop = self.place(0x63f02e0), self.place(0x63f033c)
+                add = self.word(setter(self.word, put, 21))
+                require(self.word(put) == 0x3d8002a0 and self.word(drop - 4) == 0xaa1503e0 and
+                        add & 0xffc003ff == 0x91000015 and
+                        shown(add)[0] + 16 == self.field(0x63f02dc, 0x590) == self.field(0x63f0330, 0x590), site)
+                return shown(add)[0]
+            if site == 0x3610ae0:  # The page header can be added before loading the block size.
+                at = self.place(0x3610ad8)
+                require(self.place(0x3610ad0) == at - 16 and self.place(0x3610ae4) == at + 4 and
+                        self.word(at - 8) == 0x8b080009 and self.word(at - 4) & 0xffc003ff == 0x91000138, site)
+                return shown(self.word(at - 4))[0]
+            if site == 0x5471d18:  # Without the lighting check, textures go straight to the readiness test.
+                at = self.place(0x5471d14) + 4
+                load = self.word(at)
+                require(self.word(at - 4) == RET and load & 0xffc003ff == 0xf9400100 and
+                        self.word(at + 4) == branch(at + 4, self.same(0x55f080c)), site)
+                return shown(load)[0]
+            if site == 0x35fb008:  # LDP of the call and top followed by the check of call->top.
+                add = self.place(0x35fb000)
+                pair, load = self.word(add - 4), self.word(add + 4)
+                require(pair & 0xffc07fff == 0xa9405a68 and shown(pair) == [self.field(0x36090a8, 0x40), self.field(0x35f97c4, 0x18)] and
+                        self.word(add) == 0x910042c9 and load & 0xffc003ff == 0xf9400108 and self.word(add + 8) == 0xeb08013f, site)
+                return shown(load)[0]
             if site == 0x2d54c:  # ADD before looking up the key replaces LDR with writeback.
                 call = self.place(0x2d558)
                 add = self.word(call - 4)
@@ -750,7 +902,7 @@ class Studio:
                         self.word(call - 8) == 0xaa0003f4, site)
                 return shown(add)[0]
             raise missing
-        now = [was] if kind == "same" else shown(self.word(self.place(site)))
+        now = [was] if kind == "same" else shown(self.word(self.place(site)), site)
         require(len(now) == 1, site)
         return now[0]
 
@@ -938,17 +1090,77 @@ def fit(studio, adapter, part, kept, offsets):
     """The changes for one part, and where everything is that ours use for it."""
     edits, found, fields = {}, {}, {}
     names = set().union(*(adapter.used(name) for name in part.names))
+    if part.sites == {0x715ef68} and 0x3a24708 not in studio.entries:
+        # Older AudioPlayer:Cancel ends in a tail call. Check the message,
+        # wrapper and callee before using the tail entry in studioCall.
+        start = studio.unique(0x36000202, 0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f3, 0xaa0003f4)
+        message = studio.file.find(b"AudioPlayer:Cancel(actionId)\0", studio.code)
+        require(start < studio.code - 72 and message > 0 and
+                studio.word(start + 24) == page(start + 24, 0, message) and
+                studio.word(start + 28) == 0x91000000 | (message & 4095) << 10 and
+                studio.form(start, start + 60) in ("19a4b270f263764f63f6", "aa96e09fb01079915a32"), 0x715ef68)
+        tail = start + 60
+        goal = goes(studio.word(tail), tail)
+        require(studio.word(tail) >> 26 == 5 and 0 < goal < studio.code - 72 and
+                studio.form(goal, goal + 72) == "3daaa6cf59a969e7d8e7" and
+                struct.unpack_from("<2I", studio.file, tail + 4) == (0x52800000, RET), 0x3a24708)
+        return {tail - 4: SAVE, tail: branch(tail, studio.place(IMPORT))}, {0x715ef70: tail + 4, 0x3a24708: goal}
+    if part.sites == {0x3824cc} and 0x3824e8 not in studio.entries:
+        # Older Blockcast chooses between two signatures. Check both argument
+        # lists, the return frames and the size error in this same wrapper.
+        start = studio.unique(0x910063e4, 0xaa1603e8, 0x52800040, 0xaa1503e1, 0xaa1403e2, 0xaa1303e3, 0xaa1703e5) - 0x50
+        call, tail, cast = start + 0x6c, start + 0xdc, start + 0x108
+        require(0 < start < studio.code - 0x148 and
+                studio.form(start, tail) in ("589d5d0f8c5f94dc8999", "9727f826519aa267ef1b") and
+                studio.word(call) == branch(call, cast) and studio.word(tail) >> 26 == 5 and
+                studio.form(cast, cast + 64) == "ee9543035ad2e6469e7b", 0x3824cc)
+        other, error = goes(studio.word(tail), tail), studio.same(0x42deba8)
+        require(cast < other < studio.code - 68 and studio.form(other, other + 68) == "ab4dc55895c757818455" and
+                studio.word(cast - 4) == branch(cast - 4, error), 0x3824e8)
+        via = studio.place(VIA[0x3824cc])
+        require(studio.word(via - 4) == 0xd10183ff, 0x2ad9934)
+        return ({call: branch(call, via), tail - 4: SAVE, tail: branch(tail, via), via: branch(via, studio.place(IMPORT), False)},
+                {0x3824d0: call + 4, 0x3824d4: tail + 4, 0x3824e8: cast, 0x3824ec: other, 0x42deba8: error})
     for slot, was in part.slots.items():
         found[slot], (ref, distance) = studio.place(slot), DATA[slot]
         # Its place among the methods of the same class says which one it is, however much is new in it.
         stays = distance and found[slot] == studio.address(ref) + distance
         found[was] = studio.pointer(found[slot]) if stays else studio.same(was)
     for name in sorted(names):
+        if name == "scrollText" and 0x53dc34 not in studio.entries:
+            # The renderer goes straight from alignment to setting the position.
+            # No scrolling step in this Studio, nor any need for its fields.
+            a, b = studio.place(0x57590f8), studio.place(0x57591ec)
+            store = goes(studio.word(b), b)
+            require(b == a + 24 and studio.word(a) == 0x14000002 and
+                    studio.word(a + 4) & ~0x1f0000 == 0x1e2039c0 and
+                    struct.unpack_from("<4I", studio.file, a + 8) == (0x1e2029ad, 0xaa1603e0, 0x1e204180, 0x1e2041a1) and
+                    studio.word(b) >> 26 == 0x25 and 0 <= store < studio.code and
+                    struct.unpack_from("<2I", studio.file, store) == (0x2d078400, RET), 0x53dc34)
+            continue
         for site in sorted(adapter.sites.get(name, ())):
+            if site == 0x537350 and site not in studio.entries:
+                # Without the queue predicate, only use the font loader if Studio
+                # itself calls it directly with the very same provider.
+                at = studio.place(0x546dde0)
+                require(studio.word(at) == branch(at, studio.same(0x6ab8c)) and
+                        at + 4 == studio.place(0x546dde4) and studio.word(at + 4) == branch(at + 4, studio.same(0x537474)), site)
+                continue
             if site not in found:
                 found[site] = studio.same(site)
         for at, was in sorted(adapter.offsets.get(name, ((), ()))[0]):
             fields[at, was] = studio.field(at, was)
+    if "packScripts" in names:
+        # Both allocations index the same size table. One of the two arrays of free lists
+        # ends at the head of the list of all objects. Don't assume which one it is.
+        width = fields[0x3610aa4, 0xa0]
+        objects, rest, head = fields[0x3610aac, 0x78], fields[0x361085c, 0x1f8], fields[0x3610ab8, 0x1b8]
+        require(studio.address(0x3610a98) == studio.address(0x3612284) and
+                studio.word(studio.place(0x361228c)) == 0xb863594a and
+                studio.word(studio.place(0x3610aa4)) & 0xffc003ff == 0x3980011b and
+                width > 0 and width % 4 == 0 and head - 2 * width in (objects, rest) and
+                abs(objects - rest) >= 2 * width and fields[0x47d3428, 0x20] == studio.field(0x3610858, 0x20) and
+                fields[0x3610ae0, 0x40] == studio.field(0x361088c, 0x40), 0x3610aa4)
     touch = []
     for site in sorted(part.sites - LOOKS.keys() - {LISTENS}, key=str):
         if site in INSTEAD:
@@ -963,7 +1175,24 @@ def fit(studio, adapter, part, kept, offsets):
             else:
                 place = studio.place(site)
             word = studio.word(place)
-            require(word >> 26 == 0x25 if INSTEAD[site] is None else word == INSTEAD[site], site)
+            expected, first = INSTEAD[site], STARTS.get(site)
+            if site == 0x863bfb8:  # All four saves and the frame pointer must move together.
+                frame = fields[site - 4, 0xf0]
+                delta = frame - 0xf0
+                require(64 <= frame <= 512 and frame % 16 == 0 and
+                        all(studio.word(place + 4*i) == save + (delta << 12) for i, save in
+                            enumerate((0xa90c57f6, 0xa90d4ff4, 0xa90e7bfd), 1)) and
+                        studio.word(place + 16) == 0x910383fd + (delta << 10), site)
+                expected += delta << 12
+                first += delta << 10
+            if site == 0x4c98c54:  # Read the same enable byte that the history switch sets.
+                first += (fields[0x4c96b8c, 0x159] - 0x159) << 10
+            require(word >> 26 == 0x25 if expected is None else word == expected, site)
+            if site == 0x70528b0:
+                require(studio.word(place - 4) & 0xffc003ff == 0xf9400280 and studio.word(place + 4) == 0xf9400d08, site)
+            if site == 0xe008d8:  # The frame is set before Studio chooses the register for the table.
+                require(studio.word(place - 4) == 0xa9057bfd and studio.word(place + 4) & ~31 == 0xaa0003e0 and
+                        studio.word(place + 8) == 0xaa0803f3, site)
             if site == 0x2f2978c:
                 # The last list is in x8. The branch skips the pop and goes to the epilogue.
                 require(studio.word(place - 8) == 0xf8bfc10a and studio.word(place - 4) == 0xf240bd40 and
@@ -972,7 +1201,15 @@ def fit(studio, adapter, part, kept, offsets):
             target = CALLS[site] if site in CALLS else TAILS[site][1]
             place, found[target] = studio.call(site, target, site in CALLS)
         for call, target in BESIDE.get(site, {}).items():
-            require(studio.word(studio.place(call)) == branch(studio.place(call), studio.place(target)), call)
+            at = studio.place(call)
+            if call == 0x7349c8c and target not in studio.entries:
+                # Two identical setters can become separate functions when one field moves.
+                # The call inside the otherwise unchanged block still just stores the boolean.
+                setter_at = goes(studio.word(at), at)
+                require(studio.word(at) >> 26 == 0x25 and 0 <= setter_at < studio.code and
+                        studio.word(setter_at) & 0xffc003ff == 0x39000001 and studio.word(setter_at + 4) == RET, call)
+            else:
+                require(studio.word(at) == branch(at, studio.place(target)), call)
         if CALLS.get(site) == 0x3113bdc:  # Step duration in seconds at options + 8.
             add = studio.word(place - 12)
             options = add >> 10 & 4095
@@ -995,15 +1232,31 @@ def fit(studio, adapter, part, kept, offsets):
             require(studio.word(studio.place(0x217e5c) - 4) in (0x4ea81d00, 0x1e204100), site)  # mov v0, v8 or fmov s0, s8
         if site in (0x857c7d4, 0x857cbe0):  # Do not release twice if Studio now balances the allocation.
             require(studio.function(site)[4] == 1000, site)
-        if site in (0x4645d40, 0x7349c78):  # Ours skip a part of these.
+        if site == 0x49af564:
+            require(place + 4 == studio.place(0x49af568), site)
+        if site == 0x4645d40 and studio.word(place + 4) == 0xb4000493:
+            # An extra CBZ x19 already skips the mark. Start there so the return still lands
+            # exactly on the same call. All other instructions must agree.
+            _, start, before, now, *_ = studio.function(site)
+            require((before, now) == (58, 59) and studio.run(site) == (0x4645d28, start, 7, "same") and
+                    studio.run(site + 4) == (site + 4, place + 8, 51, "same") and
+                    place + 0x94 == studio.place(0x4645dd0), site)
+            place += 4
+        elif site in (0x4645d40, 0x7349c78):  # Ours skip a part of these.
             require(studio.function(site)[4] == 1000, site)
         if site == 0x30b6758:  # Need the same pause, frame reset and ring indexing.
             begin, _, count, kind = studio.run(site)
-            require(kind == "same" and begin <= 0x30b6484 and begin + 4 * count > 0x30b6780, site)
-            for step in (0x30a063c, 0x309f574):
-                require(studio.function(step)[4] == 1000, step)
+            require(studio.function(0x30a063c)[4] == 1000, site)
+            _, writer, _, size, alike, *_ = studio.function(0x309f574)
+            if alike != 1000 or kind != "same" or begin > 0x30b6484 or begin + 4 * count <= 0x30b6780:
+                # The older writer tests bit zero of the pause byte. Verify the
+                # whole writer and pause through resume, including the same globals.
+                require(studio.form(writer, writer + 4 * size) == "523c3fc14d797161b0a3" and
+                        studio.form(studio.place(0x30b6484), studio.place(0x30b6780) + 4) == "e798efc5e88889cc3386" and
+                        studio.address(0x30b64b4) == studio.place(0xd6c2239) == studio.place(0xd6c2238) + 1 and
+                        studio.address(0x30b6740) + 8 == studio.place(0xcf13478), site)
         if site in STARTS:
-            require(place - 4 == studio.same(site - 4) and studio.word(place - 4) == STARTS[site], site)
+            require(place - 4 == studio.same(site - 4) and studio.word(place - 4) == first, site)
             edits[place - 4] = SAVE
         if site in TAILS:
             before = studio.word(place - 4)
@@ -1055,6 +1308,38 @@ def words(studio):
     for title, changes in WORDS.items():
         def edits():
             for site, was, new in changes:
+                if site == 0x3332c8 and (0x3331c8 not in studio.entries or studio.function(site)[3] == 87):
+                    # Before the flag, a detached union had no early return.
+                    # Use its empty-result arm, with no shared_ptr to release.
+                    start = studio.unique(0x3900027f, 0x3901627f, 0xf94017f3, 0xb4000173, 0x91002268, 0x92800009) - 0xc4
+                    require(0 < start < studio.code - 87 * 4 and
+                            studio.form(start, start + 0x7c) == "3834b9840a6deb6e4d8e" and
+                            studio.word(start + 0x7c) == 0x91000280 | studio.field(0x3367b8, 0x2b8) << 10 and
+                            studio.form(start + 0x80, start + 87 * 4) == "8de45e97670d7f459e65", site)
+                    yield start + 0x64, 0xb4000040  # cbz x0, to mov x21, x0
+                    yield start + 0x70, 0xf90017ff  # str xzr, [sp, #40]
+                    yield start + 0x74, 0xb4000295  # cbz x21, to the empty result
+                    continue
+                if site == 0x227ffc and 0x227fe4 not in studio.entries:
+                    # The compiler can take the upper bound before the lower one. Identify the whole
+                    # nine-word growth function between the same two neighbours. Drop only the cap.
+                    _, start, _, size, *_ = studio.function(0x227e0c)
+                    at = start + size * 4
+                    if studio.word(at + 4) == 0x52880009:
+                        require(studio.same(0x227e0c) == start and studio.same(0x228008) == at + 36 and
+                                struct.unpack_from("<9I", studio.file, at) == (0xb9400408, 0x52880009, 0x7140111f,
+                                0x1a893109, 0x5280020a, 0x7100413f, 0x1a8a8129, 0x0b080121, 0x14000001), site)
+                        yield at + 12, 0x2a0803e9  # mov w9, w8
+                        continue
+                if site == 0x584f04:  # Two adjacent flags. Check their position against the same pointer load.
+                    at = studio.place(site)
+                    flag = studio.word(at)
+                    require(studio.place(site + 8) == at + 8 and
+                            flag & 0xffc003ff == 0x91000008 and studio.word(at + 4) == 0x08dffd08 and
+                            studio.word(at + 16) & 0xffc003ff == 0xf9400000 and
+                            shown(flag)[0] == shown(studio.word(at + 16))[0] + 0x29, site)
+                    yield at, flag + (new - was)
+                    continue
                 if site == 0x30f9bb4 and studio.place(site + 4) == studio.place(site - 4) + 12:
                     # The boolean test can also be LDRB, CMP w8, #1, B.NE to the same block.
                     place = studio.place(site + 4) - 4
@@ -1115,6 +1400,20 @@ def words(studio):
 def places(adapter):
     """Every place in Studio's own code that all of this names."""
     sites = {0x6640200, 0x6640224, 0x664c7e4, 0x664c82c, 0x59796f4, *VIA.values(), *VIEW.values(), *CALLS, *CALLS.values(), *TAILS, *INSTEAD, *LOOKS, LISTENS}
+    # Independent callers and callees identify a function even after most of its body changes.
+    sites |= {0x91f9c, 0x4d852c8, 0x71327ec, 0x27e0de8,  # removing an entry from the signal table
+              0x36003d0, 0x47584ec, 0x47d8034, 0x47d6584,  # lua_gc
+              0x360a080, 0x360a2e8, 0x360cb80, 0x361fa38,  # luaD_reallocstack
+              0x35a6574, 0x35fea08, 0x484ece0, 0x3600b6c,  # lua_getinfo
+              0x35af034, 0x68a75dc, 0x68a7c98,  # loading bytecode
+              0x36cf3c, 0x36c07c, 0x5384344, 0x538363c,  # a mesh's collision data
+              0x7c444, 0x476b9a8, 0x46c95dc, 0x46c7748,  # stepping and pausing scripts
+              0x4d10a20, 0x4b73ec0, 0x2f15b84, 0x1d1faf0, 0x1b30fbc,  # publishing and closing
+              0x42dcfd4, 0xda5b30, 0x5870, 0x6f60, 0x1592c,  # air, headset, network rates, clone watcher
+              0xd92ed8, 0x181e444, 0x59c60a4,  # counting a model
+              0x5230104, 0x5b47b10,  # other references to method tables
+              0x227e0c, 0x228008, 0x63ef088, 0x4f4092c, 0x288d308, 0x63e21d4,
+              0x2a6e534, 0x2986850, 0x2986860}  # neighbours of small or repeated functions
     sites |= {t for _, t in TAILS.values()} | {ref for ref, _ in DATA.values()} | {t for _, t in ISLANDS.values()} | set(METHODS.values())
     sites |= {call for calls in BESIDE.values() for pair in calls.items() for call in pair}
     sites |= {site for changes in WORDS.values() for site, _, _ in changes}
@@ -1148,7 +1447,7 @@ def write(path, finder, table, adapter):
             sys.exit(f"{name} has {bare[0]} without the place that shows it: write at(place, number)")
         for at, was in sorted(told):
             for at in (at, *ALSO.get(at, ())):
-                if was not in shown(word(at)):
+                if was not in shown(word(at), at):
                     sys.exit(f"{at:#x} does not show {was:#x}, for {name}")
     table.write_bytes(("\n".join(lines) + "\n").encode())
     print(f"{sum(line.startswith('function') for line in lines)} functions", file=sys.stderr)

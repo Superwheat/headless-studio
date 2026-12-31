@@ -123,8 +123,8 @@ struct Package {
     unpacked: u64,
 }
 
-/// A person without internet is to hear of it soon, so this asks again for some seconds only.
-fn text(url: &str) -> Result<String> {
+/// Download a public UTF-8 document, retrying a busy or unavailable server briefly.
+pub fn text(url: &str) -> Result<String> {
     let busy = Cell::new(false);
     let ask = || {
         let (status, body) = http::get(url, 0)?;

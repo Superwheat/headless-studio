@@ -97,8 +97,10 @@ static REASON_AT: AtomicUsize = AtomicUsize::new(0);
 static REASON: Mutex<Option<String>> = Mutex::new(None);
 /// The engine signs in with the saved sign-in.
 static SAVED: AtomicBool = AtomicBool::new(false);
-/// Roblox refused the saved sign-in once.
+/// Roblox refused a renewal once. Another Studio may have replaced it.
 static REFUSED: AtomicBool = AtomicBool::new(false);
+/// The renewal can succeed and the identity check still return 401.
+static USER_REJECTED: AtomicBool = AtomicBool::new(false);
 /// The shell says that Renium waits for the internet.
 static WAITING: AtomicBool = AtomicBool::new(false);
 /// `authorize_url`, `receive_code` and `await_browser` of `LoginController`.
@@ -741,8 +743,26 @@ fn retry_worker() {
     }
 }
 
+/// Only a check of the signed-in user counts. A place or one of its versions can be private.
+pub fn user_answer(url: &[u8], status: u32) {
+    if !SAVED.load(Acquire) {
+        return;
+    }
+    let path = url.split(|&b| b == b'?').next().unwrap_or_default();
+    if path == b"https://users.roblox.com/v1/users/authenticated"
+        || path == b"https://apis.roblox.com/oauth/v1/userinfo"
+    {
+        USER_REJECTED.store(status == 401, Release);
+    }
+}
+
+fn rejected() -> bool {
+    REFUSED.load(Acquire) || USER_REJECTED.load(Acquire)
+}
+
 /// Roblox said who the user is: the sign-in is renewed and saved, and the next engine may use it.
 pub fn known() {
+    USER_REJECTED.store(false, Release);
     leave("user known");
 }
 
@@ -762,6 +782,9 @@ pub fn on_user_context_failed() -> bool {
 
 /// Start the login again after a pause, longer each time.
 fn retry(why: &str) {
+    if USER_REJECTED.load(Acquire) {
+        return requested(false);
+    }
     leave("transient backoff");
     let now = Instant::now();
     let mut s = RETRY.0.lock().unwrap();
@@ -817,6 +840,7 @@ pub fn cancel_retry(reason: &str) {
         line(format_args!("signin: retry cancelled ({reason})"));
     }
     REFUSED.store(false, Release);
+    USER_REJECTED.store(false, Release);
     if WAITING.swap(false, AcqRel) {
         send(0, Message::LoginWaiting(LoginWait::Over));
     }
@@ -852,8 +876,7 @@ pub fn signed_out() -> bool {
 /// moment. Then the next login finds the new one, or else renews it.
 pub fn wanted(adding: bool) {
     let attempt = RETRY.0.lock().unwrap().attempt;
-    if !adding && !REFUSED.load(Acquire) && SAVED.load(Acquire) && attempt < 2 && lasts() > Some(0)
-    {
+    if !adding && !rejected() && SAVED.load(Acquire) && attempt < 2 && lasts() > Some(0) {
         if attempt == 1 {
             run_out();
         }
@@ -863,7 +886,7 @@ pub fn wanted(adding: bool) {
 }
 
 fn requested(adding: bool) {
-    let ended = !adding && REFUSED.load(Acquire);
+    let ended = !adding && rejected();
     finish("login page");
     line(format_args!(
         "signin: login page requested, adding={adding} ended={ended}"
@@ -1017,6 +1040,22 @@ mod tests {
     #[test]
     fn only_robloxs_refusal_ends_a_saved_sign_in() {
         let _login = LOGIN.lock().unwrap();
+        const WHO: &[u8] = b"https://users.roblox.com/v1/users/authenticated";
+        SAVED.store(true, Release);
+        user_answer(
+            b"https://users.roblox.com/v1/users/authenticated/country-code",
+            401,
+        );
+        assert!(!rejected());
+        user_answer(WHO, 401);
+        assert!(rejected());
+        user_answer(WHO, 200);
+        assert!(!rejected());
+        user_answer(b"https://apis.roblox.com/oauth/v1/userinfo", 401);
+        retry("userinfo failed");
+        assert!(SIGNED_OUT.swap(false, AcqRel));
+        assert!(ASKED.swap(false, AcqRel));
+        assert!(RETRY.0.lock().unwrap().pending.is_none());
         let kept = |saved, reason: Option<&str>| {
             SAVED.store(saved, Release);
             *REASON.lock().unwrap() = reason.map(str::to_owned);

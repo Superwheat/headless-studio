@@ -283,7 +283,7 @@ pub fn run(main: u32, init: crate::InitTerm) {
         crate::headless::install_join_tasks(host as usize, manifest.render.join_tasks);
         crate::shared::install(host as usize, manifest.render.shared_strings);
         if crate::speed::Speed::LayoutOwner.on() {
-            crate::headless::install_layout_owner(host as usize, manifest.render.layout_owner);
+            crate::headless::install_layout_owner(host as usize, &manifest.render);
         }
         if crate::speed::Speed::ReferenceProperties.on() {
             crate::headless::install_reference_properties(
@@ -481,6 +481,18 @@ fn orphaned(e: &str) -> ! {
     leave();
     if crate::headless::no_shell() {
         crate::signin::shutdown();
+        crate::plugins::end_waits();
+        if crate::launch::test_server() {
+            // The editor lost its pipe too. Let its Stop reach this server and
+            // give the game time to save before falling back to a forced exit.
+            std::thread::sleep(SERVER_END + Duration::from_secs(5));
+        } else if !qt::test_process() {
+            let (done, wait) = std::sync::mpsc::channel();
+            after_test(move || {
+                let _ = done.send(());
+            });
+            let _ = wait.recv();
+        }
     }
     let limit = Duration::from_secs(60);
     let mut patience = Patience::new(limit, patience::own());
@@ -3845,6 +3857,11 @@ fn wait_written() -> Result<String, String> {
     let refused = loop {
         let s = saving.as_ref().unwrap();
         if s.done.is_some() {
+            break false;
+        }
+        // A Save As started during Stop may still be waiting for the driver
+        // to choose a file. Only a write with a destination can finish now.
+        if left() && s.path.is_none() && recovery().is_none() {
             break false;
         }
         if s.error.is_some_and(|at| at.elapsed() >= second) {

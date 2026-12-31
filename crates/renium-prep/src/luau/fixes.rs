@@ -172,6 +172,10 @@ const GROUPS: &[(&str, &[Need])] = &[
     ("ik_move", &[Hook(0xc0eb40)]),
     ("ik_controls", &[Hook(0x5fbb490)]),
     ("queue_text", &[Hook(0x652eec0)]),
+    (
+        "measure_text",
+        &[Hook(0x6593bf0), Hook(0x6593ef0), Hook(0x65a17c0)],
+    ),
     ("network_rate", &[Hook(0x4d40350), Hook(0x4d41eb0)]),
     (
         "crash_details",
@@ -352,6 +356,35 @@ impl Image<'_> {
         found
     }
 
+    // Labels and buttons can have nearly identical implementations.
+    // The board rule found the virtual method of each independently,
+    // along with its first call (measuring the same layout).
+    fn text_measure(&self, board: &[u32; 21], index: usize, kind: &str) -> Option<Place> {
+        let name = self.text(&format!(".?AV{kind}@RBX@@")).ok()?;
+        let tables = self.vftables(name - 16).ok()?;
+        let &(_, table) = tables.iter().find(|t| t.0 == board[14 + index])?;
+        let at = self.method(table, 1).ok()?;
+        let code = self.whole(at).ok()?;
+        let call = code.iter().position(Instruction::is_call_near)?;
+        let saved = |reg| {
+            code[..call]
+                .iter()
+                .any(|i| i.mnemonic() == Mnemonic::Mov && i.op1_register() == reg)
+        };
+        if code[call].ip32() != board[index]
+            || ![Register::RDX, Register::R8, Register::R9]
+                .into_iter()
+                .all(saved)
+        {
+            return None;
+        }
+        Some(Place {
+            at,
+            start: prologue(self, at).ok()?.into(),
+            ..Place::default()
+        })
+    }
+
     fn extra_sites(&self) -> BTreeMap<u32, Place> {
         let mut found = self.find_sites();
         if let std::collections::btree_map::Entry::Vacant(p) = found.entry(0x48ca7c0)
@@ -364,6 +397,14 @@ impl Image<'_> {
 
     pub fn fixed(&self, (luau, render, ..): &Rules) -> BTreeMap<u32, Place> {
         let mut found = self.extra_sites();
+        let board = &render.headless.boards;
+        for (index, key, kind) in [(0, 0x6593ef0, "TextLabel"), (1, 0x6593bf0, "GuiTextButton")] {
+            if board[index] != 0
+                && let Some(place) = self.text_measure(board, index, kind)
+            {
+                found.insert(key, place);
+            }
+        }
         // The two notifications anchor the send routine. Other senders can
         // move, merge or split. Guard every direct call of the same routine.
         if let Some(mut send) = found.remove(&0x942bcd0) {
@@ -414,6 +455,9 @@ impl Image<'_> {
                         && w[1].near_branch_target() < u64::from(p.at)
                 })
             }),
+            0x6593bf0 | 0x6593ef0 | 0x65a17c0 => {
+                render.property_calls[0] != 0 && !render.unknown.lock.contains(&0)
+            }
             0x4d40350 | 0x4d41eb0 | 0x8899710 => !render.unknown.lock.contains(&0),
             0xa0f5800 => self.view_task(p.at).is_some(),
             _ => true,

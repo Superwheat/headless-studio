@@ -8,6 +8,11 @@ copy=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "${RENIUM_ROOT:-$copy}" && pwd -P)
 app="$copy/Studio.app/Contents"
 home="$root/${RENIUM_SESSION:-home}"
+# Studio traps if the sandbox cannot reach the shared home. Report EX_CONFIG to the driver.
+if [[ -L "$root/home" ]]; then
+    shared=$(cd "$root/home" && pwd -P) || exit 78
+    [[ "$shared" == "${root}/"* ]] || exit 78
+fi
 libraries="$copy/studio.dylib"
 settings=("RENIUM_SIZE=${RENIUM_SIZE:-800x600}")
 if [[ -n ${RENIUM_SESSION:-} ]]; then settings+=("RENIUM_SEGMENTS=$copy"); fi

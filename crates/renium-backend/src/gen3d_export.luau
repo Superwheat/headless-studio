@@ -1,39 +1,6 @@
 -- Engine-side mesh export. Each action makes at most one permission check per
 -- distinct mesh asset and reuses the normalized source for the three previews.
 do
-	local function permissions(s,parts)
-		local universe=game.GameId>0
-		local subject={subjectType=if universe then "Universe" else "User",subjectId=if universe then game.GameId else Studio:GetUserId()}
-		local requests,names,denied={},{},{}
-		for _,part in parts do
-			if not part:IsA("MeshPart") then continue end
-			local uri=part.MeshContent.Uri or ""
-			local id=tonumber(uri:match("^rbxassetid://(%d+)") or uri:match("[?&][iI][dD]=(%d+)") or uri:match("^(%d+)$") or "")
-			if not id or id<=0 then continue end
-			if not names[id] then
-				names[id]={}
-				table.insert(requests,{subject=subject,action="ForkAsset",assetId=id})
-			end
-			table.insert(names[id],part.Name)
-		end
-		local unverified="Unable to verify export permissions."
-		for i=1,#requests,50 do
-			assert(not s.closed)
-			local batch=table.move(requests,i,math.min(i+49,#requests),1,{})
-			local ok,results=pcall(function()
-				local url="https://apis.roblox.com/asset-permissions-api/v1/assets/check-permissions"
-				return H:JSONDecode(Http:PostAsyncFullUrl(url,H:JSONEncode({requests=batch}))).results
-			end)
-			assert(ok and type(results)=="table",unverified)
-			for j,req in batch do
-				local result=assert(results[j],unverified)
-				if not result.value or result.value.status~="HasPermission" then
-					for _,name in names[req.assetId] do table.insert(denied,name) end
-				end
-			end
-		end
-		if #denied>0 then error("You do not have permission to export the following parts: "..table.concat(denied,", "),0) end
-	end
 
 	-- GenerationUtils.appendMeshVertices keeps the first vertex per occupied
 	-- cell. Reuse the vertex ID array and release editable memory before fitting.
@@ -213,7 +180,7 @@ do
 			end
 			if #parts==1 and parts[1]:IsA("MeshPart") then source=parts[1] end
 		else parts[1]=target end
-		if s.checkExport then permissions(s,parts) end
+		if s.checkExport then checkMeshExport(parts,s) end
 		assert(not s.closed and target.Parent)
 		local required=if preview then "The texture preview mesh and hint image must be uploaded as assets"
 			else "The mesh must be uploaded as an asset before texture generation"

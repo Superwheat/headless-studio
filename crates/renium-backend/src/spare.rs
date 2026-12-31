@@ -15,9 +15,9 @@ use std::sync::atomic::{
 use std::sync::{Mutex, OnceLock};
 
 /// Studio's own functions behind the hooks, in the order of [`hooks`].
-static OWN: [AtomicUsize; 76] = [const { AtomicUsize::new(0) }; 76];
+static OWN: [AtomicUsize; 79] = [const { AtomicUsize::new(0) }; 79];
 
-fn hooks() -> [(usize, usize, usize); 76] {
+fn hooks() -> [(usize, usize, usize); 79] {
     [
         (0xc38890, 16, spawn_leaves as *const () as usize),
         (0x5129660, 15, camera_moves as *const () as usize),
@@ -95,6 +95,9 @@ fn hooks() -> [(usize, usize, usize); 76] {
         (0x4d40350, 16, network_rate::<73> as *const () as usize),
         (0x4d41eb0, 16, network_rate::<74> as *const () as usize),
         (0x8899710, 15, refresh_details as *const () as usize),
+        (0x6593bf0, 14, measure_text::<76> as *const () as usize),
+        (0x6593ef0, 14, measure_text::<77> as *const () as usize),
+        (0x65a17c0, 15, measure_text::<78> as *const () as usize),
     ]
 }
 
@@ -217,7 +220,7 @@ static DRAG_ASKS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static DRAG_TURN: AtomicUsize = AtomicUsize::new(0);
 
 pub fn install_checks(base: usize, rules: &crate::frame::Rules) {
-    install_materials(base, rules.materials);
+    install_materials(base, rules.materials, rules.pack_shift as usize);
     // Studio replaces negative costs with one. NaN makes its search run forever.
     // Reverse the operands of comiss and use jae so NaN takes the same fallback.
     if let Some([at]) = crate::fixed::sites(base, [rules.path_cost], [0x17180cb]) {
@@ -1655,8 +1658,32 @@ unsafe fn tells_after(does: impl FnOnce()) {
 /// has an answer from it.
 unsafe extern "C-unwind" fn laid_out(node: usize, a: usize, why: usize, all: u8) {
     type Lays = unsafe extern "C-unwind" fn(usize, usize, usize, u8);
-    // SAFETY: as above.
-    unsafe { tells_after(|| own::<Lays>(8)(node, a, why, all)) }
+    static LOCK: AtomicUsize = AtomicUsize::new(1);
+    static OWNER: AtomicUsize = AtomicUsize::new(0);
+    // SAFETY: as above. In parallel Studio already queues notifications.
+    unsafe {
+        let lay = || own::<Lays>(8)(node, a, why, all);
+        if OWN[76].load(Relaxed) == 0 || !parallel() {
+            return tells_after(lay);
+        }
+        // A query can lay out an entire tree. Another Actor sees the in-progress
+        // marker and returns the old size. Let only the same task nest its queries.
+        let this = fiber();
+        if OWNER.load(Relaxed) == this {
+            return lay();
+        }
+        crate::unknown::with_lock_at(LOCK.as_ptr() as usize, || {
+            OWNER.store(this, Relaxed);
+            let _done = crate::luau::Defer(|| OWNER.store(0, Relaxed));
+            lay()
+        })
+    }
+}
+
+/// Studio gives each parallel task a queue for its events.
+fn parallel() -> bool {
+    // SAFETY: installed together with the property notifications.
+    unsafe { !(CHANGES.get().unwrap().list)().is_null() }
 }
 
 /// `WorldRoot:IKMoveTo` goes through the parts it has moved and tells of each. A script that took one
@@ -1680,6 +1707,29 @@ unsafe extern "C-unwind" fn moves_by_joints(
 unsafe extern "C-unwind" fn animators_step(all: usize) {
     // SAFETY: as above.
     unsafe { tells_after(|| own::<unsafe extern "C-unwind" fn(usize)>(71)(all)) }
+}
+
+/// TextBounds and TextFits share one measurement. The control clears its
+/// dirty bit before publishing the new size, so a second Actor can get the old one.
+unsafe extern "C-unwind" fn measure_text<const N: usize>(
+    text: usize,
+    out: usize,
+    room: usize,
+    font: usize,
+    draw: u8,
+) -> usize {
+    type Measure = unsafe extern "C-unwind" fn(usize, usize, usize, usize, u8) -> usize;
+    static LOCKS: [AtomicUsize; 256] = [const { AtomicUsize::new(1) }; 256];
+    // SAFETY: the original measurement and its arguments. Keep independent
+    // controls parallel. A serial listener can measure the same text again.
+    unsafe {
+        let measure = || own::<Measure>(N)(text, out, room, font, draw);
+        if !parallel() {
+            return measure();
+        }
+        let lock = &LOCKS[(text >> 11) % LOCKS.len()];
+        crate::unknown::with_lock_at(lock.as_ptr() as usize, measure)
+    }
 }
 
 /// Reading TextBounds in parallel can add different controls to the same LayerCollector's
@@ -2425,15 +2475,19 @@ unsafe fn in_place(points: *const [f32; 3], count: usize) -> Option<Vec<[f32; 3]
 
 static POINTS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 
-pub fn install_hulls(base: usize, [compute, n, calls @ ..]: [u32; 10]) {
+pub fn install_hulls(base: usize, sites: &[u32]) {
     let calls = if crate::fixed::known() {
         // Also works with a manifest from before the hull rule. install takes care of hull_of.
         [
             0x4137646, 0x415941f, 0x4137755, 0xc2693d, 0x4137625, 0x41593fe, 0xc26973, 0x413774e,
         ]
         .map(crate::fixed::at)
+        .to_vec()
     } else {
-        if compute == 0 {
+        let &[compute, n, ref calls @ ..] = sites else {
+            return;
+        };
+        if !matches!(calls.len(), 3 | 8) || sites.contains(&0) {
             return;
         }
         // SAFETY: the preparer checked the entry, prologue and arguments together.
@@ -2445,7 +2499,7 @@ pub fn install_hulls(base: usize, [compute, n, calls @ ..]: [u32; 10]) {
                 &OWN[18],
             );
         }
-        calls.map(|at| base + at as usize)
+        calls.iter().map(|&at| base + at as usize).collect()
     };
     let hooks = [
         of_points::<0, 1> as *const () as usize,
@@ -2822,12 +2876,17 @@ fn lines_of(cells: [i32; 6]) -> u64 {
     side(0).saturating_mul(side(1)).saturating_mul(side(2))
 }
 
-static MATERIALS: OnceLock<(usize, [usize; 12])> = OnceLock::new();
+static MATERIALS: OnceLock<(usize, usize, [usize; 12])> = OnceLock::new();
 
-fn install_materials(base: usize, [at, n, first, second, images, calls @ ..]: [u32; 17]) {
+fn install_materials(
+    base: usize,
+    [at, n, first, second, images, calls @ ..]: [u32; 17],
+    shift: usize,
+) {
     if crate::fixed::known() {
         let _ = MATERIALS.set((
             0x2d8,
+            0,
             [
                 0x856410, 0x5676070, 0x812700, 0x2102d20, 0x33e5b70, 0x33e5c10, 0xa63d498,
                 0xa61c4c8, 0x54c8970, 0x567bc10, 0x54bf720, 0x5676190,
@@ -2840,7 +2899,7 @@ fn install_materials(base: usize, [at, n, first, second, images, calls @ ..]: [u
         return;
     }
     let address = |rva: u32| base + rva as usize;
-    let _ = MATERIALS.set((images as usize, calls.map(address)));
+    let _ = MATERIALS.set((images as usize, shift, calls.map(address)));
     static RENEW: AtomicUsize = AtomicUsize::new(0);
     let show = place_shown as *const () as usize;
     let renew = asked_again as *const () as usize;
@@ -2944,18 +3003,24 @@ unsafe fn each_texture(textures: usize, mut see: impl FnMut(usize, usize)) {
 pub unsafe fn materials_load(textures: usize) -> bool {
     // SAFETY: Studio's own list, on the thread that draws.
     let of = |at: usize| unsafe { *(at as *const usize) };
-    MATERIALS.get().is_some()
-        && (of(textures + 0x19d0)..of(textures + 0x19d8))
+    MATERIALS.get().is_some_and(|(_, shift, _)| {
+        (of(textures + 0x19d0)..of(textures + 0x19d8))
             .step_by(16)
             // SAFETY: the state of one of them.
-            .any(|pack| matches!(unsafe { *(of(of(pack) + 0x368) as *const u8) }, 2 | 3))
+            .any(|pack| {
+                matches!(
+                    unsafe { *(of(of(pack) + shift + 0x368) as *const u8) },
+                    2 | 3
+                )
+            })
+    })
 }
 
 /// Whether an image is still to get finer. Studio's packed materials come coarse first, and the update
 /// after a frame asks for more of those that were large in it.
 pub unsafe fn images_sharpen(textures: usize) -> bool {
     const LOADED: u8 = 5;
-    let Some(&(_, [.., finer])) = MATERIALS.get() else {
+    let Some(&(_, _, [.., finer])) = MATERIALS.get() else {
         return false;
     };
     let mut found = false;
@@ -2973,7 +3038,7 @@ pub unsafe fn images_sharpen(textures: usize) -> bool {
 /// also when their material is already loaded.
 pub unsafe fn ground_waits(terrain: usize) -> bool {
     // SAFETY: Studio's own object, on the thread that has it.
-    MATERIALS.get().is_some_and(|(offset, _)| unsafe {
+    MATERIALS.get().is_some_and(|(offset, ..)| unsafe {
         let images = *((terrain + offset) as *const usize);
         images != 0 && *((images + 0x88) as *const u32) != 0
     })
@@ -2983,7 +3048,7 @@ pub unsafe fn ground_waits(terrain: usize) -> bool {
 unsafe fn load_on(textures: usize, from: usize) {
     type Asks = unsafe extern "C-unwind" fn(usize, *mut [usize; 12]);
     type Loads = unsafe extern "C-unwind" fn(usize, *const usize, *const [usize; 12], *const f64);
-    let &(_, [reset, query, free, jobs, lock, unlock, pack @ ..]) = MATERIALS.get().unwrap();
+    let &(_, shift, [reset, query, free, jobs, lock, unlock, pack @ ..]) = MATERIALS.get().unwrap();
     let [ground_kind, map_kind, request, retry, load, _] = pack;
     // SAFETY: Studio's own functions on its own textures, packs and lists, on the thread that has them.
     unsafe {
@@ -3032,7 +3097,8 @@ unsafe fn load_on(textures: usize, from: usize) {
         let elsewhere = |name: usize, of: usize| *(name as *const u16) & 0xf == MADE && of != place;
         for at in (of(textures + 0x19d0)..of(textures + 0x19d8)).step_by(16) {
             let pack = of(at);
-            let step = of(pack + 0x368) as *mut [u8; 9];
+            let fields = pack + shift;
+            let step = of(fields + 0x368) as *mut [u8; 9];
             if matches!((*step)[0], 1 | 6) {
                 continue; // over
             }
@@ -3040,8 +3106,8 @@ unsafe fn load_on(textures: usize, from: usize) {
                 (*step)[0] = 6;
                 continue;
             }
-            let gets = of(pack + 0x310);
-            let kind = of(pack + 0x328) & !7;
+            let gets = of(fields + 0x310);
+            let kind = of(fields + 0x328) & !7;
             if kind == ground_kind {
                 // The ground of a place, which asks again when it is shown again, or is gone.
                 let ground = of(of(gets + 8) + 8);
@@ -3051,7 +3117,7 @@ unsafe fn load_on(textures: usize, from: usize) {
                 }
             }
             // What gets a material's maps has the numbers too.
-            let maps = *((pack + 0x1f4) as *const u32);
+            let maps = *((fields + 0x1f4) as *const u32);
             for map in (0..4).filter(|map| kind == map_kind && maps >> map & 1 != 0) {
                 let texture = of(gets + 0x180 + map * 16).wrapping_sub(0x10);
                 if texture != 0usize.wrapping_sub(0x10) && *state(texture) == CANCELLED {
@@ -3059,10 +3125,10 @@ unsafe fn load_on(textures: usize, from: usize) {
                 }
             }
             for made in [0x330, 0x340] {
-                let_go((pack + made) as *mut [usize; 2]);
+                let_go((fields + made) as *mut [usize; 2]);
             }
-            *((pack + 0x1fc) as *mut u32) = 0; // tries
-            *((pack + 0x360) as *mut f64) = 0.; // when to try again
+            *((fields + 0x1fc) as *mut u32) = 0; // tries
+            *((fields + 0x360) as *mut f64) = 0.; // when to try again
             (*step)[0] = 2;
             (*step)[8] = 0;
             let retry: unsafe extern "C-unwind" fn(usize, usize, f32) = std::mem::transmute(retry);

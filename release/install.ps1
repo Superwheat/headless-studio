@@ -52,6 +52,10 @@
             if (-not $part.Exists -or -not $part.Length) { throw "$file is missing $name." }
         }
 
+        $version = (Get-Content -LiteralPath "$new\files\build.txt" -Raw).Trim()
+        if ($version -match '^([1-9][0-9]*)([0-9]{3})([0-9]{3})$') {
+            $version = '{0}.{1}.{2}' -f $Matches[1], [int]$Matches[2], [int]$Matches[3]
+        }
         # A running program can be renamed. Keep each previous file until the
         # whole set is in place, with the build number last.
         [void][IO.Directory]::CreateDirectory($to)
@@ -84,7 +88,7 @@
         $owner.Dispose()
         Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Host "Installed Headless Studio in $to"
+    Write-Host "Installed Headless Studio $version in $to"
 
     # Read and written as it is, so that entries such as %USERPROFILE%\bin stay what they are.
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')

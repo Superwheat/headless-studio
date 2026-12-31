@@ -97,6 +97,32 @@ pub(super) fn stepped(global: usize) {
     }
 }
 
+/// A separate server has only its own place. Players can leave in the
+/// same step, or while another player's save still waits.
+pub(crate) fn leaving() {
+    let _held = THREADS.lock().unwrap();
+    SERVER[0].store(EDIT_VM.load(Relaxed), Relaxed);
+    ASKED.store(true, Release);
+    LEAVES.store(true, Release);
+}
+
+pub(super) unsafe extern "C-unwind" fn pending(l: L) -> c_int {
+    // A player can leave before the editor asks this server to stop.
+    if unsafe { (api().toboolean)(l, 1) } != 0 {
+        unsafe { (api().pushboolean)(l, (!LEAVES.load(Acquire)).into()) };
+        return 1;
+    }
+    // Check here too. Heartbeat can stop before the last scripts resume.
+    THREADS.lock().unwrap().retain(|t| *t != l as usize);
+    stepped(global_of(l));
+    let more = wait();
+    if !more {
+        forget();
+    }
+    unsafe { (api().pushboolean)(l, more.into()) };
+    1
+}
+
 /// Whether something still goes on for that player, or nothing here can tell.
 pub(crate) fn wait() -> bool {
     STATUS.get().is_none() || LEAVES.load(Acquire) || WAITS.load(Relaxed)

@@ -53,7 +53,10 @@ static bool browse(const void *request) {
     NSURL *target = [NSURL URLWithString:s];
     if (![target.scheme isEqualToString:@"https"] || ![target.host hasSuffix:@".roblox.com"]) return false;
     fputs("ReniumBrowserWaiting\n", stderr);
-    if (dprintf(3, "%.*s\n", page.d->size, page.bytes()) < 0) return false;
+    if (dprintf(3, "%.*s\n", page.d->size, page.bytes()) < 0) {
+        fputs("ReniumBrowserFailed\n", stderr);
+        return false;
+    }
     [NSThread detachNewThreadWithBlock:^{
         char *line = nullptr;
         size_t n = 0;
@@ -65,6 +68,8 @@ static bool browse(const void *request) {
             auto msg = event();
             fileOpen(msg, &reply);
             QCoreApplication::postEvent((QObject *)QCoreApplication::self, msg, 0);
+        } else {
+            fputs("ReniumBrowserFailed\n", stderr);
         }
         free(line);
     }];

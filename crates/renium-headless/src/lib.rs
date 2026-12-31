@@ -315,6 +315,9 @@ pub fn draw(params: &Value, size: [u32; 2]) -> Capture<'_> {
 
 /// Whether `finish` with these `params` ends the capture that writes `path`.
 pub fn ends(params: &Value, path: &str) -> bool {
+    if let Some(only) = params["path"].as_str() {
+        return path == only;
+    }
     match params["of"].as_str() {
         Some("draw") => path.is_empty(),
         Some("capture") => !path.is_empty(),

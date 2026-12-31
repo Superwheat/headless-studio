@@ -286,6 +286,8 @@ pub struct Rules {
     #[serde(default)]
     pub layout_owner: [u32; 8],
     #[serde(default)]
+    pub layout_fields: Option<[u32; 3]>,
+    #[serde(default)]
     pub reference_properties: [u32; 7],
     #[serde(default)]
     pub instance_casts: ([u32; 9], [u32; 7]),
@@ -320,7 +322,7 @@ pub struct Rules {
     #[serde(default)]
     pub kept_calls: [u32; 8],
     #[serde(default)]
-    pub hulls: [u32; 10],
+    pub hulls: Vec<u32>,
     #[serde(default)]
     pub shared_hulls: [u32; 4],
     #[serde(default)]
@@ -353,6 +355,8 @@ pub struct Rules {
     pub humanoid_workspace: u32,
     #[serde(default)]
     pub materials: [u32; 17],
+    #[serde(default)]
+    pub pack_shift: u32,
     #[serde(default)]
     pub physics_steps: [u32; 7],
     #[serde(default)]
@@ -1379,7 +1383,7 @@ pub fn install(base: usize, rules: &Rules) {
             crate::net::patch_code(base + s.pending as usize, &[0x90; 2]);
         }
     }
-    crate::spare::install_hulls(base, rules.hulls);
+    crate::spare::install_hulls(base, &rules.hulls);
     crate::spare::install_moves(base, rules.move_calls);
     crate::spare::install_events(base, rules.event_calls);
     crate::spare::install_checks(base, rules);
@@ -2727,6 +2731,16 @@ pub(crate) fn wake_in(ms: f64, listens: bool) {
     }
 }
 
+// A closed place can lose its last upload after the final heap pass.
+// Use the alarm's clock without requesting a step from the engine.
+static NEXT_PACK_CHECK: AtomicU64 = AtomicU64::new(u64::MAX);
+
+pub(crate) fn check_packs_later() {
+    if NEXT_PACK_CHECK.fetch_min(clock() + 250, AcqRel) == u64::MAX {
+        alarm().unpark();
+    }
+}
+
 /// Wakes the parked engine for the next sleeping thread.
 fn alarm() -> &'static std::thread::Thread {
     static ALARM: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
@@ -2734,15 +2748,19 @@ fn alarm() -> &'static std::thread::Thread {
         let ring = || {
             loop {
                 let at = NEXT_WAKE.load(Acquire);
-                let left = at.saturating_sub(clock());
-                if left == 0 {
+                let packs = NEXT_PACK_CHECK.load(Acquire);
+                let now = clock();
+                if at <= now {
                     let _ = NEXT_WAKE.compare_exchange(at, u64::MAX, AcqRel, Relaxed);
                     // One step, however long it takes to come.
                     ROUSED.store(true, Release);
                     crate::plugins::unpark_now();
                     wake_with(0, false);
+                } else if packs <= now {
+                    NEXT_PACK_CHECK.store(u64::MAX, Release);
+                    crate::forget::retry_packs();
                 } else {
-                    std::thread::park_timeout(std::time::Duration::from_millis(left));
+                    std::thread::park_timeout(Duration::from_millis(at.min(packs) - now));
                 }
             }
         };
@@ -2998,18 +3016,13 @@ fn trimmer() {
                 // Most stacks retired during Play have already waited part of the reader delay.
                 // Return them first, then the smaller batch left by the last pass.
                 for _ in 0..2 {
-                    // Uploads can outlive both early passes and keep the closed place with them.
-                    let packs = crate::forget::packs_waiting();
-                    if !packs && LEFT.lock().unwrap().is_empty() {
+                    if LEFT.lock().unwrap().is_empty() {
                         break;
                     }
                     std::thread::park_timeout(LINK_READ / 2);
                     release_retired_stacks(&mut LEFT.lock().unwrap());
                     if PARKS.load(Relaxed) != park {
                         break;
-                    }
-                    if packs {
-                        let _ = crate::qt::on_main(crate::forget::end_packs);
                     }
                 }
             } else {
@@ -3039,9 +3052,6 @@ fn trimmer() {
             // Edit can already be parked when the server's first pass comes due.
             if !PAUSED.load(Relaxed) || trims != 0 && crate::luau::play_active() {
                 STIRRED.store(true, Release);
-                if post_play && crate::forget::packs_waiting() {
-                    let _ = crate::qt::on_main(crate::forget::end_packs);
-                }
                 if after_stop
                     && !test_there()
                     && crate::luau::play_state() == renium_ipc::PlayState::Stopped

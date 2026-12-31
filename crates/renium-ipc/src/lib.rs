@@ -3479,6 +3479,9 @@ pub enum Message<'a> {
         clients: u8,
         copy: Option<&'a str>,
     },
+    /// Studio marked a Team Create place (true). The next step either reports
+    /// Edited or withdraws the mark for the editor's own camera or services (false).
+    TeamMark(bool),
     // New messages go here: recorded frames (renium-oracle/corpus, place.rec) hold each one's number.
 }
 

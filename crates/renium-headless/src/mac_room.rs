@@ -435,10 +435,7 @@ impl Engine {
         self.crowd.gives = true;
         let limit = Duration::from_secs(5);
         let test = self.playing.is_some();
-        for (_, pid) in &self.peers {
-            self.end_program(*pid as i32);
-        }
-        let ended = self.stop(limit);
+        let ended = self.stop(super::SERVER_END);
         if test && ended.is_ok() && !self.crowd.ends {
             self.crowd.gives = false;
             let text = format!("the test was ended because {why}");

@@ -144,6 +144,8 @@ pub struct Fonts {
     pub new: u32,
     pub has: u32,
     pub get: u32,
+    /// Older renderers call the loader every frame without a separate query.
+    #[serde(default, skip_serializing_if = "is_none")]
     pub missing: u32,
     pub load: u32,
     pub skip: u32,
@@ -714,6 +716,9 @@ pub struct Render {
     /// Owner and ancestor calls, class getters and layout methods for GuiBase2d.
     #[serde(default)]
     pub layout_owner: [u32; 8],
+    /// Parent lookup slot, node and local layout when these move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_fields: Option<[u32; 3]>,
     /// The two replicator walks, their accessor and step, the replication flag and the static data range.
     #[serde(default)]
     pub reference_properties: [u32; 7],
@@ -764,9 +769,10 @@ pub struct Render {
     /// that a line takes over from another.
     #[serde(default)]
     pub kept_calls: [u32; 8],
-    /// Convex hull computation and its prologue, then the eight calls that pass a mesh's points.
+    /// Convex hull computation and its prologue, then three calls passing
+    /// mesh points and another five when Studio has a second hull builder.
     #[serde(default)]
-    pub hulls: [u32; 10],
+    pub hulls: Vec<u32>,
     /// Packing and freeing points, building and releasing a cached shape.
     #[serde(default)]
     pub shared_hulls: [u32; 4],
@@ -821,6 +827,9 @@ pub struct Render {
     /// for resuming the materials and images still loading when a test ends.
     #[serde(default)]
     pub materials: [u32; 17],
+    /// The part of a material pack after its name can move as a unit.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub pack_shift: u32,
     /// Building the list of bodies for StepPhysics, both steps and the notifier slot.
     #[serde(default)]
     pub physics_steps: [u32; 7],
@@ -1865,9 +1874,14 @@ fn fonts(image: &Image) -> Result<Fonts> {
         let calls = direct(&image.whole(f).unwrap_or_default());
         !calls.is_empty() && calls.iter().all(|f| parts.contains(f))
     });
-    let [missing] = asked.into_iter().collect::<Vec<_>>()[..] else {
-        bail!("no question whether a font is missing");
-    };
+    let direct_load = matches!(code.as_slice(), [.., call, pass] if call.is_call_near()
+        && call.near_branch_target() == u64::from(get)
+        && pass.op0_register() == Register::RCX && pass.op1_register() == Register::RAX);
+    ensure!(
+        asked.len() == 1 || (asked.is_empty() && direct_load),
+        "no single font loading path"
+    );
+    let missing = asked.into_iter().next();
     let mut layers = image.users("Rendering")?;
     let asks = image.callers(get)?;
     layers.retain(|f| asks.contains(f));
@@ -1891,11 +1905,16 @@ fn fonts(image: &Image) -> Result<Fonts> {
         .filter(|i| i.mnemonic() == Mnemonic::Je && i.len() == 6)
         .context("a layer lays its labels out whether it was drawn or not")?
         .ip() as u32;
-    let flying = (image.whole(missing)?.windows(3))
+    // The loader itself tests the same pending count on builds without
+    // the separate question. It follows get directly in the frame.
+    let flying = (image.whole(missing.unwrap_or(load))?.windows(3))
         .find(|w| {
-            w[1].mnemonic() == Mnemonic::Add
+            w[0].code() == Code::Mov_r64_rm64
+                && w[1].mnemonic() == Mnemonic::Add
                 && w[1].op1_kind() == OpKind::Immediate8to64
+                && w[1].op0_register() == w[0].op0_register()
                 && w[2].mnemonic() == Mnemonic::Cmp
+                && w[2].memory_base() == w[1].op0_register()
         })
         .map(|w| (w[0].memory_displacement32(), w[1].immediate8to64() as u32))
         .context("no count of the fonts on their way")?;
@@ -1938,7 +1957,7 @@ fn fonts(image: &Image) -> Result<Fonts> {
         new,
         has,
         get,
-        missing,
+        missing: missing.unwrap_or_default(),
         load,
         skip,
         mark: mark as u32,
@@ -4163,9 +4182,10 @@ pub struct Headless {
     /// follows the keyboard, what draws a box, and what finds the letter at a point. What places the
     /// lines of a text, moves these, and asks for the letter there. The prologues of the two that find
     /// one. Which method of a canvas takes a text, where what follows the keyboard has a map by
-    /// interface, and an entry of that its box.
+    /// interface, and an entry of that its box. Engines that move only lines
+    /// omit the eight steps from opening the fonts to moving a set text.
     #[serde(default)]
-    pub slides: [u32; 22],
+    pub slides: Vec<u32>,
     /// The part of a TextBox that measures the text, 80 bytes before its layout.
     #[serde(default)]
     pub text_measure: u32,
@@ -4437,18 +4457,7 @@ fn whole_call(image: &Image, name: &str, new: u32) -> [u32; 2] {
 
 /// Three paths from a mesh to a hull. Only the middle one also passes the same points to the
 /// voxel builder. Other callers of that builder can use a different kind of point.
-fn hulls(image: &Image) -> Result<[u32; 10]> {
-    let points = image.known("hull.points")?.unmoved()?.at;
-    let make = image.known("hull.make")?.unmoved()?.at;
-    let shape = image.known("hull.shape")?.unmoved()?.at;
-    let voxels = image.known("hull.voxels")?.unmoved()?.at;
-    let [a, b, c] = image.callers(points)?[..] else {
-        bail!("expected three mesh paths");
-    };
-    ensure!(
-        image.callers(make)? == [b, c] && image.callers(shape)? == [a, b],
-        "different ways to a hull"
-    );
+fn hulls(image: &Image) -> Result<Vec<u32>> {
     // The last computation also takes count, shrink and limit on the stack. Its own fields
     // can move, since the bridge only passes its object through.
     let compute = image.known("hull.compute")?.at;
@@ -4486,9 +4495,61 @@ fn hulls(image: &Image) -> Result<[u32; 10]> {
             "different hull arguments"
         );
     }
-    Ok([
-        compute,
-        prologue(image, compute)?.into(),
+    let mut sites = vec![compute, prologue(image, compute)?.into()];
+    let voxels = image.known("hull.voxels")?.unmoved()?.at;
+    if image.all("hull.points")?.is_empty() && image.all("hull.shape")?.is_empty() {
+        // Before the second hull implementation, two mesh paths used
+        // the same builder, and only the first also passed points to voxels.
+        let [b] = image.callers(voxels)?[..] else {
+            bail!("no single voxel path")
+        };
+        let code = image.whole(b)?;
+        let mut builders = code.windows(5).filter(|w| {
+            w[0].code() == Code::Lea_r64_m
+                && w[0].op0_register() == Register::R9
+                && w[1].mnemonic() == Mnemonic::Mov
+                && w[1].op0_register() == Register::R8
+                && w[2].mnemonic() == Mnemonic::Mov
+                && w[2].op0_register() == Register::RDX
+                && w[3].code() == Code::Lea_r64_m
+                && w[3].op0_register() == Register::RCX
+                && w[4].is_call_near()
+        });
+        let (Some(w), None) = (builders.next(), builders.next()) else {
+            bail!("no single mesh builder")
+        };
+        let make = w[4].near_branch_target() as u32;
+        let [first, c] = image.callers(make)?[..] else {
+            bail!("different mesh paths")
+        };
+        let voxel = image.only_call(b, voxels)?;
+        ensure!(
+            first == b
+                && code.windows(5).any(|v| {
+                    v[4].ip32() == voxel
+                        && v[0].op0_register() == Register::R9
+                        && v[1].op0_register() == Register::R8
+                        && v[2].op0_register() == Register::RDX
+                        && v[2].op1_register() == w[1].op1_register()
+                        && v[3].op0_register() == Register::RCX
+                        && v[3].op1_register() == w[2].op1_register()
+                }),
+            "different voxel arguments"
+        );
+        sites.extend([image.only_call(b, make)?, image.only_call(c, make)?, voxel]);
+        return Ok(sites);
+    }
+    let points = image.known("hull.points")?.unmoved()?.at;
+    let make = image.known("hull.make")?.unmoved()?.at;
+    let shape = image.known("hull.shape")?.unmoved()?.at;
+    let [a, b, c] = image.callers(points)?[..] else {
+        bail!("expected three mesh paths");
+    };
+    ensure!(
+        image.callers(make)? == [b, c] && image.callers(shape)? == [a, b],
+        "different ways to a hull"
+    );
+    sites.extend([
         image.only_call(b, make)?,
         image.only_call(c, make)?,
         image.only_call(b, voxels)?,
@@ -4497,7 +4558,8 @@ fn hulls(image: &Image) -> Result<[u32; 10]> {
         image.only_call(c, points)?,
         image.only_call(a, shape)?,
         image.only_call(b, shape)?,
-    ])
+    ]);
+    Ok(sites)
 }
 
 // Both mesh readers construct the same shape. Follow them back to the
@@ -4688,15 +4750,20 @@ fn checked_methods(image: &Image, rules: &mut Render) {
         let mut users = image
             .users("Attempt to shapecast with side length %f. The maximum side length is %f.")?;
         let frame = image.users("Invalid CFrame. Must contain finite values.")?;
-        users.retain(|f| frame.contains(f));
-        let [at] = users[..] else {
-            bail!("no single block cast")
-        };
-        ensure!(
-            vector_argument(&image.whole(at)?, Register::R9),
-            "different shape size"
-        );
-        Ok(at)
+        users.retain(|f| {
+            frame.contains(f)
+                && image
+                    .whole(*f)
+                    .is_ok_and(|code| vector_argument(&code, Register::R9))
+        });
+        // The general shape cast can contain the same checks, then
+        // delegate to the block cast with just the size in R9.
+        match users[..] {
+            [at] => Ok(at),
+            [a, b] if image.only_call(a, b).is_ok() => Ok(b),
+            [a, b] if image.only_call(b, a).is_ok() => Ok(a),
+            _ => bail!("no single block cast with a shape size"),
+        }
     };
     let region = || {
         let at = image.known("region.terrain")?.unmoved()?.at;
@@ -4828,9 +4895,20 @@ fn checked_methods(image: &Image, rules: &mut Render) {
     ];
     let unchanged = |name| anyhow::Ok(image.known(name)?.unmoved()?.at);
     let world = || {
-        let at = unchanged("world.advance")?;
+        // Only the receiver and arguments cross the bridge. Studio reads
+        // the World pointer from its own model, at a field that moves.
+        let at = image.known("world.advance")?.at;
+        let code = image.whole(at)?;
+        let saved = |arg| {
+            code.iter()
+                .take_while(|i| !i.is_call_near())
+                .any(|i| i.op1_register() == arg)
+        };
         ensure!(
-            model != 0 && image.nth_call(at, 0)? == model,
+            model != 0
+                && image.nth_call(at, 0)? == model
+                && saved(Register::XMM1)
+                && saved(Register::R8),
             "different WorldModel step"
         );
         Ok(at)
@@ -5157,14 +5235,45 @@ fn collision_shape(image: &Image) -> Result<[u32; 2]> {
 }
 
 fn union_uploads(image: &Image) -> Result<[u32; 8]> {
-    let save = image.known("union.save")?.unmoved()?.at;
     let publish = image.known("union.publish")?;
     let wait = image.refers(publish, 0xc7)?;
-    let forget = image.known("union.forget")?.unmoved()?.at;
+    let forget = image.refers(publish, 0x26f)?;
+    // Saving a local file gives the publisher the place's pending data.
+    // The cleanup object can change size. We pass it straight through.
+    let mut saves = Vec::new();
+    for parent in image.callers(publish.at)? {
+        for f in image.callers(parent)? {
+            let code = image.whole(f)?;
+            let field = |op, at| {
+                code.iter().take(40).any(|i| {
+                    i.mnemonic() == op
+                        && i.memory_base() == Register::RDX
+                        && i.memory_displacement32() == at
+                })
+            };
+            if field(Mnemonic::Cmp, 0x3b8)
+                && field(Mnemonic::Lea, 0x1f0)
+                && matches!(image.calls(f)?[..], [_, a, send, b, ..] if send == parent && a == b)
+            {
+                saves.push(f);
+            }
+        }
+    }
+    let [save] = saves[..] else {
+        bail!("no single local union save")
+    };
     // Of two paths that discard uploads, only the first follows the wait.
     ensure!(
         image.only_call(publish.at, wait)? == publish.line(0xc7)?
-            && image.calls_of(publish.at, forget)?.first() == Some(&publish.line(0x26f)?),
+            && image.calls_of(publish.at, forget)?.first() == Some(&publish.line(0x26f)?)
+            && image.refers(publish, 0x38a)? == forget
+            && image
+                .whole(forget)?
+                .iter()
+                .take(16)
+                .any(|i| i.mnemonic() == Mnemonic::Cmp
+                    && i.op0_register() == Register::R8D
+                    && i.try_immediate(1).ok() == Some(1)),
         "different union upload cleanup"
     );
     let code = image.whole(wait)?;
@@ -5403,7 +5512,8 @@ fn child_signal(image: &Image, change: u32, list: u32) -> Result<u32> {
 
 fn terrain_contacts(image: &Image) -> Result<[u32; 6]> {
     let part = image.known("touch.part")?.at;
-    let pair = image.known("touch.pair")?.unmoved()?.at;
+    // The filter and shape byte below are all we use from this method.
+    let pair = image.known("touch.pair")?.at;
     let terrain = image.known("touch.terrain")?.at;
     // The third argument is a float for terrain and another part for a pair.
     let code = image.whole(part)?;
@@ -5702,14 +5812,14 @@ fn terrain_loader(image: &Image) -> Result<u32> {
     Ok(load)
 }
 
-fn materials(image: &Image, rules: &Render) -> Result<[u32; 17]> {
+fn materials(image: &Image, rules: &Render) -> Result<([u32; 17], u32)> {
     let known = |name| anyhow::Ok(image.known(name)?.unmoved()?.at);
     let switch = image.known("materials.switch")?.at;
     let load = image.known("materials.load")?.at;
     let maps = image.known("materials.maps")?;
     let progress = image.known("materials.progress")?;
-    let enter = known("materials.enter")?;
-    let retry = known("materials.retry")?;
+    let enter = image.known("materials.enter")?;
+    let retry = image.known("materials.retry")?;
     let queue = known("materials.queue")?;
     let ask = known("materials.ask")?;
     let shared = known("materials.job")?;
@@ -5728,7 +5838,25 @@ fn materials(image: &Image, rules: &Render) -> Result<[u32; 17]> {
         Ok(())
     };
     fields(switch, &[0x1618, 0x19d0, 0x19d8])?;
-    fields(progress.at, &[0x330, 0x340, 0x368, 0x1f4, 0x1fc, 0x1c0])?;
+    // The state, map mask, results and timers belong to the pack. Check
+    // the same layout in its constructor, retry and progress methods.
+    let shift = if enter.unmoved().is_ok() && retry.unmoved().is_ok() {
+        0
+    } else {
+        let step = image.one(progress.line(0x51)?)?;
+        let shift = step.memory_displacement32().wrapping_sub(0x368);
+        ensure!(
+            step.code() == Code::Mov_r64_rm64 && shift == 16,
+            "different material pack"
+        );
+        fields(enter.at, &[0x37c + shift, 0x37d + shift])?;
+        fields(retry.at, &[0x1f4 + shift, 0x1fc + shift, 0x37d + shift])?;
+        shift
+    };
+    fields(
+        progress.at,
+        &[0x1c0, 0x1f4, 0x1fc, 0x330, 0x340, 0x368].map(|d| d + shift),
+    )?;
     fields(queue, &[0x248, 0xa0])?;
     fields(maps.at, &[0x1618, 0x1e0])?;
     let request = image.known("materials.map")?;
@@ -5740,7 +5868,7 @@ fn materials(image: &Image, rules: &Render) -> Result<[u32; 17]> {
         [ask, load].iter().all(|&target| calls
             .iter()
             .any(|i| i.is_call_near() && i.near_branch_target() == u64::from(target)))
-            && image.only_call(enter, retry).is_ok()
+            && image.only_call(enter.at, retry.at).is_ok()
             && image.refers(progress, 0x32c)? == shared
             && image.refers(maps, 0x626)? == reset
             && [lock, unlock].iter().all(|f| *f != 0 && locks.contains(f)),
@@ -5884,7 +6012,7 @@ fn materials(image: &Image, rules: &Render) -> Result<[u32; 17]> {
     );
     let terrain = rules.headless.terrain.as_ref().context("missing terrain")?;
     fields(terrain.prepare, &[images])?;
-    Ok([
+    let sites = [
         switch,
         prologue(image, switch)?.into(),
         renewal("materials.refresh", 0x1bb)?,
@@ -5899,10 +6027,11 @@ fn materials(image: &Image, rules: &Render) -> Result<[u32; 17]> {
         callback(ground, 0x28)?,
         callback(maps.at, 0x1d0)?,
         map,
-        retry,
+        retry.at,
         load,
         finer,
-    ])
+    ];
+    Ok((sites, shift))
 }
 
 /// Where the number of Qt's event for a new picture is kept.
@@ -6231,6 +6360,8 @@ fn render(image: &Image, new: u32) -> Result<Render> {
             "beat = what PreRenderJob's step calls with the text \"PreRender\", what that calls in three places, their prologues, and what HeartbeatTask's step takes hold of -> {rule:#x?}"
         ));
     }
+    let (layout_owner, layout_fields) =
+        without("GUI layout owners", layout_owner(image)).unwrap_or_default();
     Ok(Render {
         fixed: BTreeMap::new(),
         update_event_type: cache,
@@ -6339,7 +6470,8 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         layout_parent: [0; 2],
         samples: without("decoded sample sharing", samples(image)).unwrap_or_default(),
         vorbis: without("Vorbis decode tables", vorbis(image)).unwrap_or_default(),
-        layout_owner: without("GUI layout owners", layout_owner(image)).unwrap_or_default(),
+        layout_owner,
+        layout_fields,
         reference_properties: without(
             "replicated reference properties",
             reference_properties(image),
@@ -6390,6 +6522,7 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         object_checks: [[0; 2]; 6],
         humanoid_workspace: 0,
         materials: [0; 17],
+        pack_shift: 0,
         physics_steps,
         table_row: without("table row", table_row(image)).unwrap_or_default(),
         union_uploads: without("union uploads", union_uploads(image)).unwrap_or_default(),
@@ -6731,15 +6864,25 @@ fn layout_checks(image: &Image) -> Result<[[u32; 2]; 3]> {
     Ok([method(layout)?, method(enter)?, method(leave)?])
 }
 
-fn layout_owner(image: &Image) -> Result<[u32; 8]> {
+fn layout_owner(image: &Image) -> Result<([u32; 8], Option<[u32; 3]>)> {
     use Register::{RAX, RCX, RDX};
-    let lookup = image.method(image.class(".?AVGuiBase2d@RBX@@")?, 111)?;
-    let empty = image.method(image.class(".?AVGuiLayerCollector@RBX@@")?, 111)?;
+    let gui = image.class(".?AVGuiBase2d@RBX@@")?;
+    let layer = image.class(".?AVGuiLayerCollector@RBX@@")?;
+    let link = image.user(LAYOUT_LINK)?;
+    let mut owners = (0..128)
+        .map_while(|slot| Some((slot, image.method(gui, slot).ok()?)))
+        .filter_map(|(slot, lookup)| {
+            let update = image.nth_call(lookup, 5).ok()?;
+            (image.calls_of(update, link).ok()?.len() == 2).then_some((slot, lookup, update))
+        });
+    let (Some((slot, lookup, update)), None) = (owners.next(), owners.next()) else {
+        bail!("no single GUI parent lookup")
+    };
+    let empty = image.method(layer, slot)?;
     let default = image.method(image.class(".?AVLayoutDefault@RBX@@")?, 4)?;
-    let [gui, list, _, _, base, update, ..] = image.calls(lookup)?[..] else {
+    let [gui, list, _, _, base, ..] = image.calls(lookup)?[..] else {
         bail!("incomplete GUI parent lookup")
     };
-    let link = image.user(LAYOUT_LINK)?;
     let set = image.nth_call(update, 0)?;
     let [a, b] = image.calls_of(update, set)?[..] else {
         bail!("expected two GUI owner calls")
@@ -6757,10 +6900,14 @@ fn layout_owner(image: &Image) -> Result<[u32; 8]> {
     // Both calls set the owner from the Instance weak pointer. The setter's
     // first unwind range ends before it writes either word.
     let setter = image.pieces(set)?;
-    let weak = setter
-        .iter()
-        .find(|i| i.is_call_near())
-        .context("no owner reference")?;
+    // The setter may take the two words of the weak pointer inline.
+    let weak = [8, 16]
+        .into_iter()
+        .all(|d| has(&setter, Code::Mov_r64_rm64, RDX, d))
+        || setter
+            .iter()
+            .find(|i| i.is_call_near())
+            .is_some_and(|i| loads(i.near_branch_target() as u32, RDX, &[8, 16]).unwrap_or(false));
     let writes = |body: &[Instruction], fields: &[u32]| {
         body.iter().any(|i| {
             i.code() == Code::Mov_rm64_r64
@@ -6771,21 +6918,29 @@ fn layout_owner(image: &Image) -> Result<[u32; 8]> {
         })
     };
     let body = image.whole(update)?;
+    let node = body
+        .windows(2)
+        .find(|w| w[1].ip32() == a && w[0].code() == Code::Mov_r64_rm64)
+        .context("no layout node")?[0]
+        .memory_displacement32();
+    // GuiObject's local layout moves with its GuiBase2d node.
+    let local = node
+        .checked_add(0x638 - 0x1c0)
+        .context("invalid layout node")?;
     ensure!(
         image.nth_call(update, 1)? == gui
             && image.nth_call(update, 2)? == list
-            && image.calls_of(update, link)?.len() == 2
             && body
                 .windows(2)
                 .filter(|w| {
                     w[1].is_call_near()
                         && w[1].near_branch_target() as u32 == set
                         && w[0].op0_register() == RCX
-                        && w[0].memory_displacement32() == 0x1c0
+                        && w[0].memory_displacement32() == node
                 })
                 .count()
                 == 2
-            && loads(weak.near_branch_target() as u32, RDX, &[8, 16])?
+            && weak
             && writes(&setter, &[0x68, 0x70, 0x80])
             && setter
                 .windows(2)
@@ -6807,7 +6962,7 @@ fn layout_owner(image: &Image) -> Result<[u32; 8]> {
             && parent.iter().any(|i| i.code() == Code::Mov_r64_rm64
                 && i.memory_displacement32() == 0x60
                 && i.memory_base() == i.op0_register())
-            && loads(list, RCX, &[0x630, 0x638])?
+            && loads(list, RCX, &[local - 8, local])?
             && writes(&image.whole(link)?, &[0x58, 0x60])
             && writes(&image.whole(empty)?, &[0, 8])
             && image
@@ -6818,21 +6973,30 @@ fn layout_owner(image: &Image) -> Result<[u32; 8]> {
                     && i.immediate32() == 1),
         "different GUI layout parent"
     );
-    Ok([
-        a,
-        b,
-        image.only_call(lookup, update)?,
-        gui,
-        base,
-        default,
-        empty,
-        lookup,
-    ])
+    let fields = [slot, node, local];
+    Ok((
+        [
+            a,
+            b,
+            image.only_call(lookup, update)?,
+            gui,
+            base,
+            default,
+            empty,
+            lookup,
+        ],
+        (fields != [111, 0x1c0, 0x638]).then_some(fields),
+    ))
 }
 
 fn reference_properties(image: &Image) -> Result<[u32; 7]> {
     use Register::{EDX, R8, RAX, RCX, RDX};
     let send = image.user("[DFLog::ModelCompleteServer]    child %s(%s) replicates=%d")?;
+    // The child log can be outlined into a helper of the sender.
+    let send = match image.callers(send)?[..] {
+        [parent] => parent,
+        _ => send,
+    };
     let near = |i: &Instruction| i.near_branch_target() as u32;
     let field = |i: &Instruction, base, offset| {
         i.memory_base() == base && i.memory_displacement32() == offset
@@ -11149,12 +11313,13 @@ fn sleeping_binding(image: &Image, name: &str) -> Result<(u32, u32)> {
     let [(0, _), (_, binding)] = tables[..] else {
         bail!("unexpected {name} vftables {tables:x?}");
     };
-    let invalidate = image.pe.derva_slice::<u64>(binding, 6)?[5].wrapping_sub(image.base) as u32;
     let queue = image.user("[FLog::GfxClustersFull] Frame %u: Queue invalidate part: %p")?;
-    ensure!(
-        image.tail_jump(invalidate)? == queue,
-        "{name} does not queue an update"
-    );
+    let mut methods = (0..6)
+        .filter_map(|slot| image.method(binding, slot).ok())
+        .filter(|&f| image.tail_jump(f).ok() == Some(queue));
+    let (Some(invalidate), None) = (methods.next(), methods.next()) else {
+        bail!("no unique {name} update");
+    };
     Ok((binding, invalidate))
 }
 
@@ -12571,42 +12736,15 @@ fn selection(image: &Image) -> Result<[u32; 10]> {
     bail!("no interface looks after its selection")
 }
 
-/// Studio draws a text in steps: it measures the text and its cursor, moves the text so that the
-/// cursor shows, and then takes that place to draw the letters at.
-fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
-    let method = |slot| anyhow::Ok(image.pe.derva::<u64>(slot)?.wrapping_sub(image.base) as u32);
+/// The extra measurements on engines that also scroll a set text.
+fn cursor_steps(
+    image: &Image,
+    code: &[Instruction],
+    calls: &[usize],
+    moves: usize,
+) -> Result<([u32; 8], Option<[u32; 2]>)> {
     let target = |i: &Instruction| i.near_branch_target() as u32;
-    let near = |code: &[Instruction]| -> Vec<usize> {
-        (0..code.len())
-            .filter(|&n| code[n].is_call_near())
-            .collect()
-    };
-    let field = |i: &Instruction, kind: Mnemonic, at: u32| {
-        i.mnemonic() == kind && i.op1_kind() == OpKind::Memory && i.memory_displacement32() == at
-    };
-    let table = image.class(".?AVAdornRender@Graphics@RBX@@")?;
-    let mut found = Vec::new();
-    for slot in 0..96 {
-        let Some(draw) = (method(table + slot * 8).ok()).filter(|&f| image.is_code(f)) else {
-            break;
-        };
-        for step in image.calls(draw)? {
-            let code = image.whole(step)?;
-            let calls = near(&code);
-            let moves = calls.iter().position(|&n| {
-                code.get(n + 1..n + 3).is_some_and(|w| {
-                    field(&w[0], Mnemonic::Movss, 0x294) && field(&w[1], Mnemonic::Movss, 0x298)
-                })
-            });
-            if let Some(moves) = moves {
-                found.push((slot, draw, code, calls, moves));
-            }
-        }
-    }
-    let [(takes, draw, code, calls, moves)] = &found[..] else {
-        bail!("{} places move a text to its cursor", found.len());
-    };
-    ensure!(*moves > 6, "a text moves before it is measured");
+    ensure!(moves > 6, "a text moves before it is measured");
     let before = |n: usize| target(&code[calls[moves - n]]);
     let [cursor, slide] = [1, 0].map(before);
     // A newer layout draws from a copy of the selection. If the second
@@ -12614,7 +12752,7 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
     let indices = if before(6) == before(5) {
         None
     } else {
-        ensure!(*moves > 8, "no room before cursor lookup");
+        ensure!(moves > 8, "no room before cursor lookup");
         let [a, b] = [3, 2].map(|n| calls[moves - n]);
         let copy = &code[calls[moves - 4]..a];
         let write = &code[b + 1..calls[moves - 1]];
@@ -12664,7 +12802,7 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
     let extra = if indices.is_some() { 2 } else { 0 };
     let [whole, again, fit, size, letters] = [6, 5, 4, 3, 2].map(|n| before(extra + n));
     ensure!(whole == again, "a text's room is rounded differently");
-    let end = calls[*moves];
+    let end = calls[moves];
     let text = code[end + 1].memory_base();
     let fields = [
         (0x10, 8),
@@ -12692,24 +12830,87 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
         .rfind(|i| i.code() == Code::Lea_r64_m && i.op0_register() == Register::RCX)
         .context("no fonts for a text")?;
     let held = open.memory_displacement32().wrapping_add(8);
-    let unlock = (calls[*moves..].iter())
+    let unlock = (calls[moves..].iter())
         .find(|&&n| {
-            field(&code[n - 1], Mnemonic::Mov, held)
+            code[n - 1].mnemonic() == Mnemonic::Mov
+                && code[n - 1].op1_kind() == OpKind::Memory
+                && code[n - 1].memory_displacement32() == held
                 && code[n - 1].memory_base() == open.memory_base()
         })
         .context("the fonts stay locked")?;
     let (lock, unlock) = (target(&code[calls[0]]), target(&code[*unlock]));
 
+    Ok((
+        [lock, unlock, whole, fit, size, letters, cursor, slide],
+        indices,
+    ))
+}
+
+/// Studio draws a text in steps: it measures the text and its cursor, moves the text so that the
+/// cursor shows, and then takes that place to draw the letters at.
+fn slides(image: &Image) -> Result<(Vec<u32>, u32, Option<[u32; 2]>)> {
+    let method = |slot| anyhow::Ok(image.pe.derva::<u64>(slot)?.wrapping_sub(image.base) as u32);
+    let target = |i: &Instruction| i.near_branch_target() as u32;
+    let near = |code: &[Instruction]| -> Vec<usize> {
+        (0..code.len())
+            .filter(|&n| code[n].is_call_near())
+            .collect()
+    };
+    let field = |i: &Instruction, kind: Mnemonic, at: u32| {
+        i.mnemonic() == kind && i.op1_kind() == OpKind::Memory && i.memory_displacement32() == at
+    };
+    let table = image.class(".?AVAdornRender@Graphics@RBX@@")?;
+    let mut found = Vec::new();
+    let mut lines_only = Vec::new();
+    for slot in 0..96 {
+        let Some(draw) = (method(table + slot * 8).ok()).filter(|&f| image.is_code(f)) else {
+            break;
+        };
+        for step in image.calls(draw)? {
+            let code = image.whole(step)?;
+            let calls = near(&code);
+            let moves = calls.iter().position(|&n| {
+                code.get(n + 1..n + 3).is_some_and(|w| {
+                    field(&w[0], Mnemonic::Movss, 0x294) && field(&w[1], Mnemonic::Movss, 0x298)
+                })
+            });
+            if let Some(moves) = moves {
+                found.push((slot, draw, code, calls, moves));
+            } else if code.iter().any(|i| field(i, Mnemonic::Movss, 0x240))
+                && [0x326, 0x327].into_iter().all(|d| {
+                    code.iter()
+                        .any(|i| i.code() == Code::Cmp_rm8_imm8 && i.memory_displacement32() == d)
+                })
+                && !code
+                    .iter()
+                    .any(|i| matches!(i.memory_displacement32(), 0x294 | 0x298 | 0x33a))
+            {
+                lines_only.push((slot, draw));
+            }
+        }
+    }
+    let (takes, draw, set, indices) = match &found[..] {
+        [(takes, draw, code, calls, moves)] => {
+            let (set, indices) = cursor_steps(image, code, calls, *moves)?;
+            (*takes, *draw, Some(set), indices)
+        }
+        [] if lines_only.len() == 1 => {
+            let (takes, draw) = lines_only[0];
+            (takes, draw, None, None)
+        }
+        _ => bail!("no single text layout"),
+    };
+    let slide = set.map(|s| s[7]);
     // A switch of Studio's has it place the lines instead, and then move these.
     let mut ways = Vec::new();
-    for step in image.calls(*draw)? {
+    for step in image.calls(draw)? {
         for pair in image.calls(step)?.windows(2) {
             let code = image.pieces_in(pair[1], 0x800)?;
             let moves = |at| {
                 code.iter()
                     .any(|i| i.code() == Code::Movss_xmmm32_xmm && i.memory_displacement32() == at)
             };
-            if pair[1] != slide && moves(0x294) && moves(0x298) {
+            if Some(pair[1]) != slide && moves(0x294) && moves(0x298) {
                 ways.push((step, pair[0], pair[1]));
             }
         }
@@ -12742,7 +12943,7 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
         "the lines of a text are kept differently"
     );
 
-    let code = image.whole(*draw)?;
+    let code = image.whole(draw)?;
     let mut asked = (0..code.len())
         .filter(|&n| {
             field(&code[n], Mnemonic::Mov, 0x240) && code[n + 1].mnemonic() == Mnemonic::And
@@ -12837,10 +13038,18 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
         };
         let calls = image.calls(f)?;
         for &f in &calls {
-            if f != slide && !finds.contains(&f) {
+            if Some(f) != slide && !finds.contains(&f) {
                 let code = image.whole(f)?;
                 let reads = |at| code.iter().any(|i| field(i, Mnemonic::Movss, at));
-                if reads(0x294) && reads(0x298) && reads(0x260) {
+                let moved = if set.is_some() {
+                    reads(0x294) && reads(0x298)
+                } else {
+                    // This path uses the unshifted rectangle for set text.
+                    [0x250, 0x254, 0x258, 0x25c].into_iter().all(reads)
+                        && !reads(0x294)
+                        && !reads(0x298)
+                };
+                if moved && reads(0x260) {
                     finds.push(f);
                 }
             }
@@ -12893,17 +13102,11 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
             count == box_at + 8 && code.iter().any(|i| field(i, Mnemonic::Mov, 0x40)),
             "the box with the cursor is kept differently"
         );
-        let steps = [
-            there,
-            get,
-            lock,
-            unlock,
-            whole,
-            fit,
-            size,
-            letters,
-            cursor,
-            slide,
+        let mut steps = vec![there, get];
+        if let Some(set) = set {
+            steps.extend(set);
+        }
+        steps.extend([
             part(0)?,
             tracker,
             step,
@@ -12913,10 +13116,10 @@ fn slides(image: &Image) -> Result<([u32; 22], u32, Option<[u32; 2]>)> {
             seek,
             prologue(image, find)?.into(),
             prologue(image, seek)?.into(),
-            *takes,
+            takes,
             map,
             box_at,
-        ];
+        ]);
         return Ok((steps, measure, indices));
     }
     bail!("nothing knows the box with the cursor")
@@ -14666,7 +14869,7 @@ fn headless(image: &Image) -> Headless {
         )?;
         // engine = [view]; if files([engine + files_of]) == 0 ...; [[engine + meshes_of] + meshes]
         // against 0; and, before the textures, the byte [[engine + eager_of] + eager] against 0
-        let waits = one(
+        let mut waits = one(
             &methods,
             "tell whether all is loaded",
             number(View::Settled),
@@ -14837,7 +15040,7 @@ fn headless(image: &Image) -> Headless {
         };
         // The step that draws gives `levels` the place of the eye. Unless the byte in the grid says that
         // the step before it did both, `build` follows, which that one calls too.
-        let terrain = || -> Result<_> {
+        let mut terrain = || -> Result<_> {
             let load = |i: &Instruction| {
                 let base = (i.code() == Code::Mov_r64_rm64).then(|| i.memory_base())?;
                 (base != Register::None)
@@ -14880,6 +15083,22 @@ fn headless(image: &Image) -> Headless {
             // It asks for the byte, counts in the terrain what it gives to the queue, and compares both
             // ends of the list it takes that from.
             let code = image.whole(build)?;
+            // The terrain queue already has this setting in engines whose
+            // general loading query does not yet look at it.
+            if waits.eager_of == 0 {
+                let eager = image.value("/render/headless/waits/eager")?;
+                let mut candidates = code.windows(3).filter_map(|w| {
+                    let (engine, _, scene) = load(&w[0])?;
+                    let (settings, base, of) = load(&w[1])?;
+                    (scene == eye[0] && engine == base && compared(&w[2], settings) == Some(eager))
+                        .then_some(of)
+                });
+                let (Some(of), None) = (candidates.next(), candidates.next()) else {
+                    bail!("no unique terrain queue setting")
+                };
+                waits.eager_of = of;
+                waits.eager = eager;
+            }
             ensure!(
                 code.windows(3).any(|w| {
                     load(&w[0]).is_some_and(|(settings, _, of)| {
@@ -14925,8 +15144,8 @@ fn headless(image: &Image) -> Headless {
                 list: *list,
             })
         };
-        let terrain = (waits.eager_of != 0)
-            .then(|| without("build of changed terrain", terrain()).unwrap_or_default());
+        let terrain = without("build of changed terrain", terrain());
+        let terrain = (waits.eager_of != 0).then(|| terrain.unwrap_or_default());
         // It allocates a view and calls its constructor, which names RenderView's methods. The one
         // that makes a part of a view asks for the scale between the two.
         one(&methods, "make another view", number(View::Another), |m| {
@@ -16191,21 +16410,7 @@ fn own_work(image: &Image, wait: u32, newthread: u32) -> Result<OwnWork> {
         .next()
         .zip(asked.next())
         .context("the clock of the limits")?;
-    let cancel = "[FLog::ScriptContext] requestScriptCancellation ignored: refusing to cancel a VM-shared root Node";
-    let cancel = (image.whole(image.user(cancel)?)?.iter())
-        .rfind(|i| i.code() == Code::Jmp_rel32_64)
-        .context("nothing cancels a script")?
-        .near_branch_target() as u32;
-    let back = (image.decode(cancel)?.iter())
-        .find(|i| i.code() == Code::Add_rm64_imm32 && i.op0_register() == Register::RCX)
-        .context("the states of the limits")?
-        .immediate32()
-        .wrapping_neg();
-    let ask = [
-        image.tail_jump(cancel)?,
-        back,
-        image.lea_into(cancel, Register::RDX)?,
-    ];
+    let ask = request_cancel(image)?;
     Ok(OwnWork {
         clock,
         ticks,
@@ -16232,6 +16437,57 @@ fn own_work(image: &Image, wait: u32, newthread: u32) -> Result<OwnWork> {
         now,
         ask,
     })
+}
+
+fn request_cancel(image: &Image) -> Result<[u32; 3]> {
+    let cancel = "[FLog::ScriptContext] requestScriptCancellation ignored: refusing to cancel a VM-shared root Node";
+    if image.text(cancel).is_err() {
+        // Earlier engines lack the diagnostic. The watchdog makes the same
+        // request directly, passing the context, callback and a null third argument.
+        let ask = image.value("/luau/own_work/ask/0")?;
+        let look = image.value("/luau/own_work/ask/2")?;
+        let calls = image.referencing(&[look])?;
+        let [watch] = calls[0][..] else {
+            bail!("no single cancellation request");
+        };
+        let code = image.whole(watch)?;
+        let w = code
+            .windows(7)
+            .find(|w| {
+                w[0].code() == Code::Lea_r64_m
+                    && w[1].op0_register() == Register::RCX
+                    && w[1].op1_register() == w[0].op0_register()
+                    && w[2].mnemonic() == Mnemonic::Test
+                    && w[2].op0_register() == w[0].memory_base()
+                    && w[3].mnemonic() == Mnemonic::Cmove
+                    && w[3].op0_register() == Register::RCX
+                    && w[4].mnemonic() == Mnemonic::Xor
+                    && w[4].op0_register() == Register::R8D
+                    && w[4].op1_register() == Register::R8D
+                    && w[5].code() == Code::Lea_r64_m
+                    && w[5].op0_register() == Register::RDX
+                    && w[5].is_ip_rel_memory_operand()
+                    && w[5].ip_rel_memory_address() == u64::from(look)
+                    && w[6].is_call_near()
+                    && w[6].near_branch_target() == u64::from(ask)
+            })
+            .context("no cancellation from the limits")?;
+        return Ok([ask, w[0].memory_displacement32().wrapping_neg(), look]);
+    }
+    let cancel = (image.whole(image.user(cancel)?)?.iter())
+        .rfind(|i| i.code() == Code::Jmp_rel32_64)
+        .context("nothing cancels a script")?
+        .near_branch_target() as u32;
+    let back = (image.decode(cancel)?.iter())
+        .find(|i| i.code() == Code::Add_rm64_imm32 && i.op0_register() == Register::RCX)
+        .context("the states of the limits")?
+        .immediate32()
+        .wrapping_neg();
+    Ok([
+        image.tail_jump(cancel)?,
+        back,
+        image.lea_into(cancel, Register::RDX)?,
+    ])
 }
 
 /// Pixels, vertices, lines, terrain, particles and poses change without a property that tells of it.
@@ -17178,7 +17434,8 @@ fn by_rules(image: &Image) -> Result<Rules> {
     }
     let mut render = render(image, language.map_or(0, |l| l.allocate))?;
     checked_methods(image, &mut render);
-    render.materials = without("resuming materials", materials(image, &render)).unwrap_or_default();
+    (render.materials, render.pack_shift) =
+        without("resuming materials", materials(image, &render)).unwrap_or_default();
     render.event_calls =
         without("events at cleanup", event_calls(image, context)).unwrap_or_default();
     if let Some([change, _]) = reparent {

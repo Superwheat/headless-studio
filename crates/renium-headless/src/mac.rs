@@ -350,8 +350,6 @@ fn worked(r: &libc::rusage_info_v4) -> Duration {
 /// How long `stop` waits for a server that does not end the test. Studio gives `BindToClose` 30 s, and
 /// a listener that never yields holds up its start for some more.
 const SERVER_END: Duration = Duration::from_secs(45);
-/// How long Studio may take to look at a request. It ends a script that never yields after 10 s.
-const ANSWER: Duration = Duration::from_secs(12);
 /// How often a picture that does not come has Studio look for its panel.
 const LOOK: Duration = Duration::from_millis(500);
 
@@ -592,7 +590,7 @@ struct Shot {
     // Solo's server has a view of its own beside the player's.
     server: bool,
     // When to see next whether the plugin's panel it is of is still there.
-    look: Option<Instant>,
+    check_panel: Option<Instant>,
 }
 
 // A copy to another volume can run out of space partway through. Publish
@@ -664,8 +662,82 @@ impl Shot {
     }
 }
 
-const SIGNED_OUT: &str = "Mac Studio is signed out. Run renium-headless --sign-in.";
 const NO_TEST: &str = "Roblox did not answer the sign-in of the test's programs. It is still saved. Play again in a minute.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LoginFailure {
+    #[default]
+    Unanswered,
+    SignedOut,
+    Rejected,
+}
+
+impl LoginFailure {
+    fn message(self, test: bool) -> &'static str {
+        match self {
+            Self::SignedOut => "Mac Studio is signed out. Run renium-headless --sign-in.",
+            Self::Rejected => {
+                "Mac Studio is signed out. Roblox rejected the saved sign-in. Run renium-headless --sign-in."
+            }
+            Self::Unanswered if test => NO_TEST,
+            Self::Unanswered => {
+                "Roblox did not answer Studio's sign-in. It is still saved. Open again in a minute."
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Login {
+    asks: bool,
+    failure: LoginFailure,
+}
+
+impl Login {
+    // Let Studio try to recover. Only its request for a login page ends the attempt.
+    fn observe(&mut self, line: &str) -> Option<LoginFailure> {
+        if line.contains("[FLog::LoginController] Cached security cookie was rejected") {
+            self.failure = LoginFailure::Rejected;
+        } else if let Some((_, why)) = line.split_once("Reauthorization required due to") {
+            self.failure = if why.contains("Empty refresh token") {
+                LoginFailure::SignedOut
+            } else if !why.contains("concurrent_request")
+                && ["status 400", "status 401", "status 403"]
+                    .iter()
+                    .any(|s| why.contains(s))
+            {
+                LoginFailure::Rejected
+            } else {
+                LoginFailure::Unanswered
+            };
+        } else if let Some((_, what)) = line.split_once("[FLog::KeyValueStorage] ") {
+            if self.asks && what.contains("Key not found") {
+                self.failure = LoginFailure::SignedOut;
+            }
+            self.asks = what.contains("Reading from") && what.contains("Auth/userid.");
+            if self.asks {
+                self.failure = LoginFailure::Unanswered;
+            }
+        } else if line.contains("[FLog::QuickSignInUtil]")
+            || line.contains("[FLog::LoginController] Failed to fetch meta data")
+        {
+            return Some(self.failure);
+        }
+        None
+    }
+}
+
+#[test]
+fn rejected_cookie_needs_a_new_sign_in_only_if_studio_asks() {
+    let mut login = Login::default();
+    let page = "[FLog::QuickSignInUtil] status: 429";
+    let rejected = "[FLog::LoginController] Cached security cookie was rejected, re-authenticating";
+    assert_eq!(login.observe(rejected), None);
+    assert_eq!(login.observe(page), Some(LoginFailure::Rejected));
+    login.observe("Reauthorization required due to concurrent_request. status 400");
+    assert_eq!(login.observe(page), Some(LoginFailure::Unanswered));
+}
+
 const CHANGED: &str = "the place changed on disk. Save to a different path to keep both versions";
 const RUNNING: &str = "a test session is already running";
 /// Studio takes a start then and drops it.
@@ -882,8 +954,8 @@ pub struct Engine {
     exits: bool,
     /// Why Team Create ended for this editor.
     lost: Arc<Mutex<Option<String>>>,
-    /// A program could not sign in, and if Roblox refused it for good.
-    unsigned: Arc<Mutex<Option<bool>>>,
+    /// Why an editor, server or player reached the login page.
+    unsigned: Arc<Mutex<Option<LoginFailure>>>,
     resting: bool,
     camera: bool,
     listener: TcpListener,
@@ -1122,7 +1194,7 @@ impl Engine {
                 mac_plugins::own_copy(file, &local.join(name))?;
             }
             let bridge = format!(
-                "local url, token = 'http://localhost:{port}/', '{}'\n{PLAIN}\n{}\n{}\nlocal function playInput(...)\n{}\nend\n{}\n{}\n{}\nlocal function watchQuality(...)\n{}\nend\nlocal function giveLooks(...)\n{}\nend\n{}",
+                "local url, token = 'http://localhost:{port}/', '{}'\n{PLAIN}\n{}\n{}\nlocal function playInput(...)\n{}\nend\n{}\n{}\n{}\nlocal function watchQuality(...)\n{}\nend\nlocal function playQuality(...)\n{}\nend\nlocal function giveLooks(...)\n{}\nend\n{}",
                 engine.token,
                 include_str!("../../renium-backend/src/json.luau"),
                 include_str!("../../renium-backend/src/camera_fov.luau"),
@@ -1131,11 +1203,20 @@ impl Engine {
                 include_str!("../../renium-backend/src/controller.luau"),
                 include_str!("../../renium-backend/src/store_plugin.luau"),
                 include_str!("../../renium-backend/src/quality.luau"),
+                include_str!("../../renium-backend/src/play_quality.luau"),
                 include_str!("../../renium-backend/src/looks.luau"),
                 concat!(
+                    include_str!("../../renium-backend/src/studio_path.luau"),
+                    "\n",
                     include_str!("../../renium-backend/src/studio_tools.luau"),
                     "\n",
+                    include_str!("../../renium-backend/src/gen3d_mesh.luau"),
+                    "\n",
                     include_str!("../../renium-backend/src/generation.luau"),
+                    "\n",
+                    include_str!("../../renium-backend/src/studio_assets.luau"),
+                    "\n",
+                    include_str!("../../renium-backend/src/studio_assistant.luau"),
                     "\n",
                     include_str!("mac.luau")
                 )
@@ -1254,7 +1335,7 @@ impl Engine {
 
     /// Roblox did not answer the sign-in, which is still good.
     pub fn unanswered(&self) -> bool {
-        *self.unsigned.lock().unwrap() == Some(false)
+        *self.unsigned.lock().unwrap() == Some(LoginFailure::Unanswered)
     }
 
     /// Open what `place` is the name of in `status`, as in `changes`, a copy of it from a session that
@@ -1365,8 +1446,7 @@ service:SetAttribute("ReniumClosed", nil)
             let lost = self.lost.clone();
             let unsigned = self.unsigned.clone();
             std::thread::spawn(move || {
-                // Nobody is signed in, or Roblox refused the one who was.
-                let (mut refused, mut asks) = (false, false);
+                let mut login = Login::default();
                 let mut reported = None;
                 for line in BufReader::new(log).split(b'\n').map_while(Result::ok) {
                     let s = String::from_utf8_lossy(&line);
@@ -1443,31 +1523,9 @@ service:SetAttribute("ReniumClosed", nil)
                         let _ = tx.send(Ok(Ready::Adapted));
                     } else if s.contains("Headless Studio could not reach its local process") {
                         let _ = tx.send(Err("Studio could not connect to the local headless port"));
-                    } else if let Some((_, why)) = s.split_once("Reauthorization required due to") {
-                        // Anything but Roblox's own refusal passes, see `refused` in signin.rs.
-                        refused = !why.contains("concurrent_request")
-                            && [
-                                "status 400",
-                                "status 401",
-                                "status 403",
-                                "Empty refresh token",
-                            ]
-                            .iter()
-                            .any(|said| why.contains(said));
-                    } else if let Some((_, what)) = s.split_once("[FLog::KeyValueStorage] ") {
-                        // Studio looks for its saved user first of all.
-                        refused |= asks && what.contains("Key not found");
-                        asks = what.contains("Reading from") && what.contains("Auth/userid.");
-                    } else if !signing_in
-                        && (s.contains("[FLog::QuickSignInUtil]")
-                            || s.contains("[FLog::LoginController] Failed to fetch meta data"))
-                    {
-                        let _ = tx.send(Err(if refused {
-                            SIGNED_OUT
-                        } else {
-                            "Roblox did not answer Studio's sign-in. It is still saved. Open again in a minute."
-                        }));
-                        *unsigned.lock().unwrap() = Some(refused);
+                    } else if !signing_in && let Some(failure) = login.observe(&s) {
+                        *unsigned.lock().unwrap() = Some(failure);
+                        let _ = tx.send(Err(failure.message(false)));
                     } else if let Some(text) = s.strip_prefix("ReniumAlert ") {
                         // About the sign-in the caller hears from us.
                         if unsigned.lock().unwrap().is_none() {
@@ -1479,6 +1537,9 @@ service:SetAttribute("ReniumClosed", nil)
                         let _ = tx.send(Ok(Ready::BrowserWaiting(true)));
                     } else if s == "ReniumBrowserAnswered" {
                         let _ = tx.send(Ok(Ready::BrowserWaiting(false)));
+                    } else if signing_in && s == "ReniumBrowserFailed" {
+                        let _ = tx.send(Err("Studio's browser helper returned no sign-in link. \
+                            Check RENIUM_BROWSER and run renium-headless --sign-in again."));
                     }
                 }
             });
@@ -1654,6 +1715,9 @@ service:SetAttribute("ReniumClosed", nil)
                 return Err(gone.clone());
             }
             self.trace(format_args!("Studio exited ({status})"));
+            if status.code() == Some(78) && self.home.with_file_name("home").is_symlink() {
+                return Err("Mac Studio cannot use a home link outside its sandbox. Keep home inside the bundle folder.".into());
+            }
             self.ended = NOW.lock().unwrap()["engine"].is_null().then_some(status);
             self.trace_log();
             self.recover();
@@ -1687,6 +1751,22 @@ service:SetAttribute("ReniumClosed", nil)
                 let mut now = NOW.lock().unwrap();
                 now.as_object_mut().unwrap().remove("teamCreate");
                 now["unsaved"] = self.changed.into();
+            }
+            // The plugin goes with Edit, so its usual Stop reply may never
+            // arrive. Ask Studio directly while it still has a test.
+            if self.playing.is_some() {
+                let end = Instant::now() + SERVER_END;
+                self.tell_stop(true);
+                self.end_scripts();
+                while Instant::now() < end {
+                    if self
+                        .editor(json!({"endTest":true}), end)
+                        .is_ok_and(|r| r["waiting"] == false)
+                        || self.listen(Duration::from_millis(100)).is_err()
+                    {
+                        break;
+                    }
+                }
             }
             // Roblox makes no version of a session that somebody switches off. Studio writes a
             // recovery copy before it closes the place.
@@ -2557,10 +2637,10 @@ reply:Fire(told, out)"#
             || matches!(mode, PlayMode::Server { clients } if self.arrived.len() - earlier <= usize::from(clients))
         {
             let unsigned = self.unsigned.lock().unwrap().take();
-            if let Some(refused) = unsigned {
+            if let Some(failure) = unsigned {
                 self.end_programs();
                 let _ = self.stop(Duration::from_secs(10));
-                return Err(if refused { SIGNED_OUT } else { NO_TEST }.into());
+                return Err(failure.message(true).into());
             }
             if let Some(answer) = self.step(end)?
                 && id.is_some_and(|id| answer["id"] == id)
@@ -2606,10 +2686,12 @@ reply:Fire(told, out)"#
     }
 
     /// Ends the server and players of a test, also those that have not come.
-    fn end_programs(&self) {
+    fn end_programs(&self) -> bool {
+        let mut ended = false;
         for pid in self.programs() {
-            self.end_program(pid as i32);
+            ended |= self.end_program(pid as i32);
         }
+        ended
     }
 
     /// A program of a test that has no answer from Roblox about signing in stands at an alert, which nobody
@@ -2618,7 +2700,7 @@ reply:Fire(told, out)"#
         if self.begins || NOW.lock().unwrap()["engine"].is_null() {
             return;
         }
-        let Some(refused) = self.unsigned.lock().unwrap().take() else {
+        let Some(failure) = self.unsigned.lock().unwrap().take() else {
             return;
         };
         let here = |pid| self.peers.iter().any(|p| p.1 == pid);
@@ -2629,7 +2711,7 @@ reply:Fire(told, out)"#
             self.end_program(pid as i32);
         }
         if !stand.is_empty() {
-            let why = if refused { SIGNED_OUT } else { NO_TEST };
+            let why = failure.message(true);
             self.print(json!({"level":"error", "from":"engine", "text":why}));
         }
     }
@@ -2643,11 +2725,9 @@ reply:Fire(told, out)"#
         })
     }
 
-    fn end_program(&self, pid: i32) {
-        if self.owns_test_process(pid) {
-            // SAFETY: only signal this test's own process.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+    fn end_program(&self, pid: i32) -> bool {
+        // SAFETY: only signal this test's own process.
+        self.owns_test_process(pid) && unsafe { libc::kill(pid, libc::SIGKILL) == 0 }
     }
 
     fn owns_test_process(&self, pid: i32) -> bool {
@@ -2673,9 +2753,8 @@ reply:Fire(told, out)"#
             }
             // No server comes while somebody changes its copy. Without this folder Studio refuses the start.
             // And the game has nothing to save in a program that has not spoken.
-            let mut coming = self.programs();
-            ended |= self.end_copy() | coming.any(|pid| self.owns_test_process(pid as i32));
-            self.end_programs();
+            // Count the programs we end. A server can start between two scans.
+            ended |= self.end_copy() | self.end_programs();
             self.step_for(end, 20)?;
         }
         Ok(false)
@@ -2731,18 +2810,6 @@ reply:Fire(told, out)"#
         // A script can come to its end before the answer about it is read.
         let _ = fs::remove_file(self.directory(0).join("answer"));
         result
-    }
-
-    /// Our plugin runs as early in a test as the game's scripts. While it has not come, the game
-    /// has nothing to save.
-    fn hears_stop(&mut self, limit: Duration) -> bool {
-        let end = Instant::now() + limit;
-        while self.playing.is_some() && !self.pending.contains_key("stop") {
-            if self.step(end).is_err() {
-                return false;
-            }
-        }
-        true
     }
 
     /// Whether Studio's main thread still takes requests.
@@ -3047,7 +3114,7 @@ reply:Fire(told, out)"#
             left: false,
             ending: false,
             server,
-            look: (!c.panel.is_empty()).then(|| Instant::now() + LOOK),
+            check_panel: (!c.panel.is_empty()).then(|| Instant::now() + LOOK),
         });
         Ok(id)
     }
@@ -3083,8 +3150,8 @@ reply:Fire(told, out)"#
         let now = Instant::now();
         let mut look = Vec::new();
         for shot in &mut self.shots {
-            if shot.look.is_some_and(|at| now >= at) {
-                shot.look = Some(now + LOOK);
+            if shot.check_panel.is_some_and(|at| now >= at) {
+                shot.check_panel = Some(now + LOOK);
                 look.push(shot.pid);
             }
         }
@@ -3146,9 +3213,14 @@ reply:Fire(told, out)"#
             let _ = self.editor(json!({"finish":ending}), end);
         }
         // As on Windows, the game's screen has its own size again after a picture.
-        let (busy, over): (Vec<_>, _) = std::mem::take(&mut self.sized)
-            .into_iter()
-            .partition(|&view| self.shots.iter().any(|s| (s.pid, s.server) == view));
+        let (busy, over): (Vec<_>, _) =
+            std::mem::take(&mut self.sized)
+                .into_iter()
+                .partition(|&view| {
+                    self.shots
+                        .iter()
+                        .any(|s| s.check_panel.is_none() && (s.pid, s.server) == view)
+                });
         self.sized = busy;
         for (pid, server) in over {
             if pid == 0 || self.peers.iter().any(|(_, peer)| *peer == pid) {
@@ -3229,14 +3301,17 @@ reply:Fire(told, out)"#
 
     fn editor_reply(&mut self, pid: u32, id: u64, end: Instant) -> Result<Value, String> {
         let reply = self.directory(pid).join(format!("reply-{id}.json"));
+        // Qt answers a resize in under a frame. Back off for longer commands.
+        let mut interval = 1;
         while !reply.exists() {
             // While Qt gives a joining player focus, another player's Luau
             // command can finish. Its caller is still waiting in step.
-            if let Some(answer) = self.step_for(end, 10)?
+            if let Some(answer) = self.step_for(end, interval)?
                 && answer["id"].is_number()
             {
                 self.deferred.push_back(answer);
             }
+            interval = (interval * 2).min(10);
             // It can have answered just before it ended.
             if ended(pid) && !reply.exists() {
                 return Err(ENDED.into());
@@ -3528,11 +3603,14 @@ reply:Fire(told, out)"#
     }
 
     pub fn save_version(&mut self, notes: &Value, timeout: Duration) -> Result<Value, String> {
-        self.wait_cloud(Instant::now() + timeout)?;
+        let end = Instant::now() + timeout;
+        self.wait_cloud(end)?;
         self.saving();
+        self.editor(json!({"watch":true,"publish":true}), end)?;
         let mut args = self.place.clone();
         args["notes"] = notes.clone();
-        let saved = self.studio_tool(json!({"name":"save_place","args":args}), timeout)?;
+        let left = end.saturating_duration_since(Instant::now());
+        let saved = self.studio_tool(json!({"name":"save_place","args":args}), left)?;
         self.check_edits();
         if saved["status"] == "Saved" {
             self.sent = true;
@@ -3718,7 +3796,9 @@ reply:Fire(told, out)"#
                 work["args"]["original"] = self.place.clone();
             }
         }
-        self.evaluate(json!({"studioTool":work}), Some("edit"), timeout, None)
+        let mut request = json!({});
+        request["studioTool"] = work;
+        self.evaluate(request, Some("edit"), timeout, None)
     }
 
     /// What Roblox answers the signed-in user at `url`.
@@ -3809,32 +3889,22 @@ reply:Fire(told, out)"#
         self.test_copy = None;
         self.rest(false);
         self.asker = None;
-        let tests = self.playing.is_some() && self.gone.is_none();
-        let mut still = tests && self.adapted && !self.answers(ANSWER);
+        let mut still = false;
         // Studio was busy when somebody asked for this save.
         let mut late = None;
         if let Some(path) = self.late.take()
             && unsaved()
             && self.gone.is_none()
         {
-            late = match still {
-                true => Some("timed out".into()),
-                false => self.save(path, Duration::from_secs(20)).err(),
-            };
+            late = self.save(path, Duration::from_secs(20)).err();
             if late.as_ref().is_some_and(|e| e.starts_with("timed out")) {
                 late = Some("timed out".into());
                 still = true;
             }
         }
-        if tests {
-            self.stopping = true;
-            self.tell_stop(true);
-            self.end_scripts();
-            if !still && self.hears_stop(Duration::from_secs(10)) {
-                let _ = self.stop(Duration::from_secs(30));
-            } else {
-                self.end_programs();
-            }
+        // A previous Stop may have taken the last poll and still be saving.
+        if self.gone.is_none() {
+            let _ = self.stop(SERVER_END);
         }
         let (next, saved) = self.leave_team();
         if self.process.is_some() && self.gone.is_none() && !still {

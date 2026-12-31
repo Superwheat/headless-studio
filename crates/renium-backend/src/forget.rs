@@ -512,13 +512,27 @@ pub fn closed(model: usize) {
         for q in &mut *PACK_QUEUES.lock().unwrap() {
             if q.model[0] == model {
                 q.closed = true;
+                frame::check_packs_later();
             }
         }
     }
 }
 
-pub fn packs_waiting() -> bool {
-    PACK_QUEUES.lock().unwrap().iter().any(|q| q.closed)
+/// Wait off the main thread while uploads still hold the model. Only the
+/// map and scheduler should remain. Check again under the engine lock.
+pub fn retry_packs() {
+    let queues = PACK_QUEUES.lock().unwrap();
+    if !queues.iter().any(|q| q.closed) {
+        return;
+    }
+    // SAFETY: the queue owns a weak reference until removed under this lock.
+    let ready = queues
+        .iter()
+        .any(|q| q.closed && unsafe { counts(q.model[1])[0].load(Acquire) <= 2 });
+    drop(queues);
+    if !ready || crate::qt::on_main(end_packs).is_err() {
+        frame::check_packs_later();
+    }
 }
 
 pub fn end_packs() {
@@ -536,6 +550,7 @@ pub fn end_packs() {
         for q in done {
             if q.closed && q.waiting(take, give, erase) {
                 PACK_QUEUES.lock().unwrap().push(q);
+                frame::check_packs_later();
             } else {
                 release::<1>(q.model[1]);
                 release::<1>(q.generator[1]);

@@ -396,8 +396,13 @@ int main(int argc, char **argv) {
         bool clear = own > .55f && k.size >= 12 && best - second > .25f;
         k.found = clear || (best >= 1 && best - second >= .1f) ? int64_t(found) : -1;
         if (k.found >= 0) k.alike = align(k, s, found, &k.pairs);
-        else if (own >= .7f) k.byBody = found;
-        else if (own > .4f && best - second >= .1f && k.callees.size() >= 3) k.byCalls = found;
+        else {
+            if (own >= .7f) k.byBody = found;
+            // Even a close runner-up can be ruled out by a unique exact body
+            // together with three independently identified callees.
+            if (k.callees.size() >= 3 && own > .4f &&
+                (best - second >= .1f || (own == 1 && often[s.hashes[found]] == 1))) k.byCalls = found;
+        }
     }
     // Of the others, those that their callers agree on, all but one in five, and those that lie
     // beside a known one and do the same as before.

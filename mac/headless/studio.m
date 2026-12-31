@@ -72,12 +72,26 @@ static void saveEdits(bool tells) {
     @autoreleasepool {
         NSString *home = NSHomeDirectory();
         if (![home isEqualToString:@(getenv("RENIUM_EDIT_HOME"))]) return;
+        alone = true;
+#ifdef RENIUM_LAZY_VIEW
+        // The driver can disappear mid-test, including while the game is saving.
+        extern bool testRemains(void);
+        extern void stopPlaying(void);
+        if (testRemains()) {
+            uint8_t stop[] = {0, 0, 1};
+            NSData *wake = [NSData dataWithBytes:stop length:sizeof stop];
+            [wake writeToFile:[home stringByAppendingPathComponent:@"activity"] atomically:NO];
+            for (int i = 0; i < 1000 && testRemains(); i++) {
+                if (i % 20 == 0) dispatch_async(dispatch_get_main_queue(), ^{ stopPlaying(); });
+                usleep(50000);
+            }
+        }
+#endif
         // Changes since the last save, and those that were on their way to a file or to Roblox.
         bool any = false;
         for (NSString *name in @[@"edited", @"edited-saved", @"saving"])
             any |= !access([home stringByAppendingPathComponent:name].fileSystemRepresentation, F_OK);
         if (!any) return;
-        alone = true;
         NSData *request = [NSData dataWithBytes:&saveAndQuit length:1];
         if (![request writeToFile:[home stringByAppendingPathComponent:@"activity"] atomically:NO]) return;
         // Studio renames the finished file into place. Bound the wait even if Qt has hung.
@@ -112,7 +126,21 @@ static void watchParent(void) {
     // AppKit hands `kill PID` to a queue that nobody serves here, so Studio would go on.
     signal(SIGTERM, SIG_IGN);
     dispatch_source_t end = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, queue);
-    dispatch_source_set_event_handler(end, ^{ saveEdits(false); _exit(128 + SIGTERM); });
+    dispatch_source_set_event_handler(end, ^{
+        const char *edit = getenv("RENIUM_EDIT_HOME");
+        if (strcmp(getenv("HOME"), edit)) {
+            // At logout the editor and its server can get SIGTERM together.
+            // If Edit is stopping the test, let it end its children itself.
+            NSString *file = [@(edit) stringByAppendingPathComponent:@"activity"];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
+                NSData *activity = [NSData dataWithContentsOfFile:file];
+                if (activity.length < 3 || !((const uint8_t *)activity.bytes)[2]) _exit(128 + SIGTERM);
+            });
+            return;
+        }
+        saveEdits(false);
+        _exit(128 + SIGTERM);
+    });
     dispatch_resume(end);
 }
 
@@ -285,14 +313,20 @@ static Boolean local_CFPreferencesSynchronize(CFStringRef app, CFStringRef user,
 REPLACE(CFPreferencesSynchronize);
 
 // pages.py gives only the verified allocator this private name.
-static _Atomic(uintptr_t) allocatorBase;
+static _Atomic(uintptr_t) mapHere, mapAgain, decommitHere;
 static bool (*_Atomic allocated)(const void *);
 __attribute__((constructor)) static void findAllocator(void) {
     Dl_info info;
     if (!dladdr(dlsym(RTLD_DEFAULT, "mi_free"), &info)) return;
     const char *name = strrchr(info.dli_fname, '/');
     if (!name || strcmp(name, "/librenium-mi.dylib")) return;
-    allocatorBase = (uintptr_t)info.dli_fbase;
+    const char *calls = getenv("RENIUM_MI_CALLS");
+    unsigned first, next, release;
+    if (!calls || sscanf(calls, "%x,%x,%x", &first, &next, &release) != 3) return;
+    uintptr_t base = (uintptr_t)info.dli_fbase;
+    mapHere = base + first;
+    mapAgain = base + next;
+    decommitHere = base + release;
     allocated = dlsym(RTLD_DEFAULT, "mi_is_in_heap_region");
 }
 
@@ -305,8 +339,8 @@ static void *local_mmap(void *addr, size_t size, int prot, int flags, int fd, of
     void *result = mmap(addr, size, prot, flags, fd, offset);
     if (result == MAP_FAILED || size < 1024 * 1024 || prot != (PROT_READ | PROT_WRITE) ||
         flags != (MAP_PRIVATE | MAP_ANON | MAP_NORESERVE)) return result;
-    uintptr_t caller = (uintptr_t)__builtin_return_address(0) - allocatorBase;
-    if (caller != 0x136e0 && caller != 0x13738) return result;
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+    if (caller != mapHere && caller != mapAgain) return result;
     uintptr_t start = (uintptr_t)result, first = start + slice - start % slice;
     for (uintptr_t at = first; at + slice <= start + size; at += 2 * slice) {
         if (mmap((void *)at, slice, prot, flags | MAP_FIXED, fd, 0) == MAP_FAILED) {
@@ -321,9 +355,9 @@ REPLACE(mmap);
 // Under compression MADV_FREE_REUSABLE can succeed yet leave dirty pages
 // charged to Studio. Keep the reservation and give it fresh, demand-zero
 // backing while the allocator still owns the range exclusively. Its OS
-// decommit routine calls madvise at 0x1321c with whole, released pages.
+// decommit routine calls madvise with whole, released pages.
 static int local_madvise(void *address, size_t size, int advice) {
-    if (advice == MADV_FREE_REUSABLE && (uintptr_t)__builtin_return_address(0) - allocatorBase == 0x13220) {
+    if (advice == MADV_FREE_REUSABLE && (uintptr_t)__builtin_return_address(0) == decommitHere) {
         mach_vm_address_t base = (uintptr_t)address;
         int flags = VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE | VM_MAKE_TAG(VM_MEMORY_APPLICATION_SPECIFIC_1);
         // Keep the slices separate when a whole run goes back to the allocator.
@@ -443,7 +477,7 @@ void reniumHoles(bool give) {
     void *(*take)(size_t) = dlsym(RTLD_DEFAULT, "mi_malloc");
     void (*back)(void *) = dlsym(RTLD_DEFAULT, "mi_free");
     size_t (*usable)(const void *) = dlsym(RTLD_DEFAULT, "mi_usable_size");
-    if (!allocatorBase) return;
+    if (!decommitHere) return;
     for (size_t i = 0; i < holeCount; i++)
         for (size_t k = 0; k < holes[i].count; k++) back((void *)(holes[i].at + k * holes[i].size));
     holeCount = 0;
@@ -667,7 +701,8 @@ static void retireViews(void);
 extern void forgetPictures(void) __asm__("__ZN12QPixmapCache5clearEv");
 extern void forgetPictureKeys(void) __asm__("__ZN12QPixmapCache20flushDetachedPixmapsEv");
 #ifdef RENIUM_LAZY_VIEW
-extern void askScripts(void), askToCollect(void), collectWhenAsked(void), emptyPools(void), endPacks(void), endWaits(void), putStacksAway(void), testStops(void),
+extern bool endPacks(void);
+extern void askScripts(void), askToCollect(void), collectWhenAsked(void), emptyPools(void), endWaits(void), putStacksAway(void), testStops(void),
     sharePages(void);
 #endif
 #ifdef RENIUM_LAZY_VIEW
@@ -875,13 +910,19 @@ void returnPages(void) {
         sharePages();
     });
 }
+// A late texture reply can outlive the last scheduled cleanup. Only check
+// again while a test place still has other owners and Edit stays at rest.
+static void finishPacks(unsigned rest) {
+    if (rest == rests && endPacks())
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), space, ^{ finishPacks(rest); });
+}
 #endif
 static void cleanUp(unsigned rest, int seconds) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC), space, ^{
         if (rest != rests) return;
 #ifdef RENIUM_LAZY_VIEW
         endWaits();
-        endPacks();
+        if (seconds == 1) finishPacks(rest);
         emptyPools();
         askToCollect();
         putStacksAway();

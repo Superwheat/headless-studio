@@ -326,7 +326,10 @@ pub fn update(expected: &str) -> anyhow::Result<()> {
                 Err(why) => {
                     let _ = fs::write(
                         current.join(".renium-update"),
-                        format!("Headless Studio {n} was not installed because {why}."),
+                        format!(
+                            "Headless Studio {} was not installed because {why}.",
+                            crate::release_name(n)
+                        ),
                     );
                 }
             }

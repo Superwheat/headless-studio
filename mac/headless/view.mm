@@ -173,6 +173,9 @@ void *startRequest(char *request, void *how, const std::string &url) {
     auto &limit = *(long *)(request + at(0x33f2e44, 0x1b0)); // to connect, in milliseconds
     if (limit > 5000 && url.find("/avatar/avatar-fetch/") != std::string::npos) limit = 5000;
     auto path = std::string_view(url).substr(0, url.find('?'));
+    // Only --sign-in has somebody to use a code. Even an invisible login page asks for one.
+    if (!signsIn && path == "https://apis.roblox.com/auth-token-service/v1/login/create")
+        return startRequest(request, how, "blocked://isolated");
     if (path == "https://apis.roblox.com/studio-user-data-api/plugin-metadata" && getenv("RENIUM_NO_PLUGINS")) return startRequest(request, how, "blocked://isolated");
     // Studio gives some answers three seconds, such as whether the user may open the place, and does not
     // open it without one. That a connection went silent is known after ten. The lists it starts with
@@ -492,12 +495,14 @@ extern "C" void watchChild(dispatch_source_t source) {
 // EndTest gives a script the result while the server still closes. What that server then tells and its
 // exit ended the test which the script had started next: Studio's messages don't say whose end it was.
 // It is this test's once its own server is gone. Its players can still be closing, and Studio says it once.
+static bool serverRunning() {
+    auto start = testServer ? processStart(testServer) : 0;
+    return start && start == children[testServer].start;
+}
 extern "C" void childrenGone(void *service) {
     {
         std::lock_guard<std::mutex> hold(childrenGuard);
-        if (!testServer) return;
-        auto start = processStart(testServer);
-        if (start && start == children[testServer].start) return;
+        if (!testServer || serverRunning()) return;
     }
     ((decltype(&childrenGone))(base + 0x2371e6c))(service);
 }
@@ -2485,6 +2490,7 @@ struct View {
     std::atomic<uint64_t> drawsSince{0};
     std::atomic<uint64_t> capturesUntil{0}; // how long these may wait for what is on view, or zero without any
     std::atomic<uint64_t> size{0}, usual{0}; // the second one stays through a picture of another size
+    uint64_t lastSize = 0;
     void setSize(unsigned w, unsigned h, bool picture = false) {
         size = w | (uint64_t)h << 32;
         if (!picture) usual = size.load();
@@ -2495,6 +2501,8 @@ struct View {
         setSize(w, h);
     }
     Levels quality{-1, 0, 0};
+    uint64_t checkQuality = 0;
+    int lastLevel = 0;
     // The size of the simulated device's screen, the height above, or zero.
     std::atomic<uint64_t> device{0};
     std::atomic<bool> screenChanged{false};
@@ -2626,24 +2634,30 @@ void prepareModel(void *model) {
     apply(settings.strings, (std::string (*)(void *, Key, std::string))(base + 0x497caac));
 }
 
-void borrowQuality(View *v, bool borrow) {
+enum class Slider { Update, Borrow, Restore };
+void borrowQuality(View *v, Slider action) {
     if (v->server || lacks("borrowQuality")) return;
     auto now = ((Levels (*)())(base + 0x1971c4c))();
     auto &before = v->quality;
-    if (!editModel) {
-        // Studio loads the level and the slider from separate files. A
-        // slider left by Play would change Automatic to a manual level.
+    auto apply = (bool (*)(const Levels &, const Levels &, bool))(base + 0x1971c94);
+    if (action == Slider::Restore && editModel) {
+        if (before.edit != -1) apply(before, now, true);
+        before.edit = -1;
+        return;
+    }
+    if (before.edit != -1) return;
+    // Studio loads the two settings separately and can stop updating the
+    // slider after device simulation. Let its own copy go first in Edit.
+    if (editModel && action == Slider::Update && std::exchange(v->lastLevel, now.play) != now.play) return;
+    if (!editModel || now.play) {
         // Studio rounds 1 and 3 up, then rounds the other odd levels down.
         int slider = now.play < 4 ? (now.play + 1) / 2 : now.play / 2;
-        if (now.saved == slider) return;
-        before = {now.edit, slider, now.play};
+        if (now.saved != slider) {
+            apply({now.edit, slider, now.play}, now, true);
+            now.saved = slider;
+        }
     }
-    if (borrow) {
-        if (before.edit == -1) before = now;
-    } else if (before.edit != -1) {
-        ((bool (*)(const Levels &, const Levels &, bool))(base + 0x1971c94))(before, now, true);
-        before.edit = -1;
-    }
+    if (action == Slider::Borrow) before = now;
 }
 
 void tell(View *v);
@@ -2655,9 +2669,9 @@ void bindModel(View *v, Object dm) {
     if (v->model != dm.get()) {
         forgetImages(v);
         steps.model = nullptr;
-        if (v->model && v->model == editModel) borrowQuality(v, true);
+        if (v->model && v->model == editModel) borrowQuality(v, Slider::Borrow);
         if (dm && dm.get() == editModel) {
-            if (!v->device) borrowQuality(v, false);
+            if (!v->device) borrowQuality(v, Slider::Restore);
             if (unsigned turn = preparedCode) releaseCode(turn);
             endTestRendering();
             // The Stop can come in the middle of a gesture.
@@ -2712,7 +2726,7 @@ void scale(View *v, float n) {
     if (v->real) call(v->real, 31, n);
 }
 void device(View *v, unsigned w, unsigned h) {
-    if (!v->device && v->model && v->model == editModel) borrowQuality(v, true);
+    if (!v->device && v->model && v->model == editModel) borrowQuality(v, Slider::Borrow);
     v->device = w | (uint64_t)h << 32;
     measure(v, v->real);
     if (v->real) call(v->real, 37, w, h);
@@ -2723,7 +2737,7 @@ void noDevice(View *v) {
     // At actual resolution Studio turns off scaling but leaves the device's size on the widget.
     unsigned w, h;
     if (fixedViewport(v->server, w, h)) return device(v, w, h);
-    if (v->device && v->model == editModel) borrowQuality(v, false);
+    if (v->device && v->model == editModel) borrowQuality(v, Slider::Restore);
     v->device = 0;
     measure(v, v->real);
     if (v->real) call(v->real, 38);
@@ -3450,14 +3464,25 @@ void tellDisplay(View *v, void *gui) {
 // The interfaces have their size before the render step, which lays them out. The
 // camera gets it behind that step, which still goes by the last frame, the first one
 // of a test by 1, 1. So whoever hears of the camera's size reads the right AbsoluteSize.
-void tellInterfaces(View *v) {
+void *tellInterfaces(View *v) {
     auto gui = workspace(v) ? guiService(v) : nullptr;
-    if (!gui) return;
+    if (!gui) return nullptr;
     uint64_t size = v->device;
     if (!size) size = v->size;
     float rect[] = {0, 0, (float)(unsigned)size, (float)(size >> 32)};
     ((void (*)(void *, float *))(base + 0x63a5a0c))(gui, rect);
     tellDisplay(v, gui);
+    return gui;
+}
+// The GUI step shared by RunService's Heartbeat and RenderStepped. Only the
+// rectangle has changed. Lay it out without advancing the clock.
+bool layoutScreen(View *v) {
+    if (lacks("layoutScreen")) return false;
+    auto gui = tellInterfaces(v);
+    if (!gui) return false;
+    double step[2]{};
+    ((void (*)(void *, const double *))(base + 0x63ad268))(gui, step);
+    return true;
 }
 void tellCamera(View *v) {
     auto world = workspace(v);
@@ -3491,7 +3516,12 @@ struct HoldModel {
 // Studio never lays out the Solo server's view. It prepares, draws and presents
 // it within the main view's frame, after that one is prepared.
 void prepare(View *v, void *metric, unsigned from) {
-    if (v->server) follow(v);
+    if (v->server) {
+        follow(v);
+        // Its next Heartbeat can come after the camera's size notification.
+        auto size = v->size.load();
+        if (v->real && v->model && std::exchange(v->lastSize, size) != size) layoutScreen(v);
+    }
     // The server's model is locked here, the main view's only behind its render step.
     if (!v->real) return v->server && v->model ? tell(v) : void();
     pictureLevel(v);
@@ -3587,6 +3617,21 @@ void rememberSize(bool server, unsigned w, unsigned h, bool picture) {
     auto main = currentView();
     std::lock_guard<std::mutex> hold(viewGuard);
     if (auto v = server ? serverView.load() : main.get()) v->setSize(w, h, picture);
+}
+
+// How many frames a resize still needs. In the main view we can finish it
+// here, with the same model lock as in lightStep, before answering the host.
+unsigned restoreFrames(bool server) {
+    if (lacks("layoutScreen")) return 2;
+    if (server) return 1;
+    auto v = currentView();
+    auto dm = binding(v.get());
+    if (!dm || v->device) return 2;
+    HoldModel held(dm.get());
+    if (v->model != dm.get() || !layoutScreen(v.get())) return 2;
+    v->lastSize = v->size;
+    tellCamera(v.get());
+    return 0;
 }
 
 // Create the device on the Qt main thread. Plugin docks may have opened
@@ -4424,6 +4469,7 @@ static void tellNow(const Later *l) {
 static void copyLater(Later *to, const Later *from) { new (to) Later(*from); }
 static void moveLater(Later *to, Later *from) { new (to) Later(std::move(*from)); }
 static void endLater(Later *l) { l->~Later(); }
+static void *parallelEvents() { return ((void *(*)())(base + 0x42e4108))(); }
 extern "C" void tellLater(char *listeners, const int *about, const void **what) {
     enum { childComes = 0, changes = 2 };
     if (*about != changes && *about != childComes)
@@ -4440,7 +4486,7 @@ extern "C" void tellLater(char *listeners, const int *about, const void **what) 
     else event->child = *(const NewChild *)*what;
     new (call.held) Later(std::move(event));
     call.does = (uintptr_t)does | 6;
-    ((void (*)(void *, Call *))(base + 0x18978))(((void *(*)())(base + 0x42e4108))(), &call); // which takes it
+    ((void (*)(void *, Call *))(base + 0x18978))(parallelEvents(), &call); // which takes it
 }
 
 // AudioPlayer:Cancel looks the number of a planned start or stop up in a table that marks its own empty
@@ -4452,10 +4498,19 @@ extern "C" bool cancelPlan(void *plans, long number) {
 // Blockcast refuses a side over 512, but takes a negative one of any length and walks through the space it
 // spans: a few milliseconds down to here, seconds soon after, and for good at last.
 struct Hit { Hit(Hit &&); ~Hit(); }; // made in place, so never moved
-extern "C" void castBlock(long shape, void *from, const float *size, void *along, void *rules, void *space, void *hit) {
+static void checkBlock(const float *size) {
     if (std::any_of(size, size + 3, [](float side) { return std::isfinite(side) && side < -16384; }))
         ((void (*)(const char *))(base + 0x42deba8))("Invalid size, no side can be less than -16384");
+}
+extern "C" void castBlock(long shape, void *from, const float *size, void *along, void *rules, void *space, void *hit) {
+    checkBlock(size);
     new (hit) Hit(((Hit (*)(long, void *, const float *, void *, void *, void *))(base + 0x3824e8))(shape, from, size, along, rules, space));
+}
+// Earlier Studio also has a path with the world first and no separate space.
+static uintptr_t worldCast = base + 0x3824ec;
+extern "C" void castInWorld(void *world, long shape, void *from, const float *size, void *along, void *rules, void *hit) {
+    checkBlock(size);
+    new (hit) Hit(((Hit (*)(void *, long, void *, const float *, void *, void *))worldCast)(world, shape, from, size, along, rules));
 }
 
 // IsRegion3Empty goes through the terrain of the region in blocks of 128 studs. Studio itself refuses a
@@ -4572,7 +4627,17 @@ template <typename Does> static void tellAfter(Does does) {
     for (auto &told : news) told.second();
 }
 extern "C" void layOut(void *node, void *room, int why, bool all) {
-    tellAfter([=] { studioLayOut(node, room, why, all); });
+    auto lay = [=] { studioLayOut(node, room, why, all); };
+    if (!parallelEvents()) return tellAfter(lay);
+    // Studio already queues notifications here. A query can lay out an
+    // entire tree. Only this task can read it while layout is in progress.
+    static uintptr_t guard = 1;
+    static std::atomic<uintptr_t> owner{0};
+    if (calledFrom(owner)) return lay();
+    StudioLock hold(guard);
+    owner = (uintptr_t)__builtin_frame_address(0);
+    struct Clear { ~Clear() { owner = 0; } } clear;
+    lay();
 }
 // WorldRoot:IKMoveTo goes through the parts it has moved and tells of each. A script that took one of them
 // away then ended Studio, which looks at the rest of them, and at the world of the first.
@@ -4836,7 +4901,7 @@ extern "C" void operandTaken(void *edited, Mesh *out, const char *job) {
 }
 // Studio leaves out the numbers of a solid's faces if nothing it is made of has normals, UVs or colours, and
 // reads them all the same. They count only for faces of the first part, and then there are none to tell apart.
-extern "C" void solidJoined(void *timing, char *made) {
+extern "C" void solidJoined(void *last, char *made) {
     struct Numbers { unsigned *begin, *end, *room; };
     auto &corners = *(const Numbers *)(made + at(0x3b6c104, 0x60));
     auto &numbers = *(Numbers *)(made + at(0x3b6c0e8, 0x150));
@@ -4847,7 +4912,7 @@ extern "C" void solidJoined(void *timing, char *made) {
         if (numbers.begin) ((void (*)(void *))(base + 0x42d769c))(numbers.begin);
         numbers = {all, all + faces, all + faces};
     }
-    ((void (*)(void *))(base + 0x226204))(timing);
+    ((void (*)(void *))(base + 0x226204))(last); // the last local to be destroyed
 }
 
 // For a precise collision shape Studio lays a grid over a mesh, which it first brings to one size by its
@@ -5179,7 +5244,7 @@ static std::atomic<uint64_t> cameraBy;
 static std::atomic<bool> cameraFirst;
 bool watchEdit(bool save, bool publish, bool joined) {
     auto view = currentView();
-    if (!editModel && view && !view->device) borrowQuality(view.get(), false);
+    if (!editModel && view && !view->device) borrowQuality(view.get(), Slider::Update);
     auto shown = view ? view->model.load() : nullptr;
     // During Solo and Run the view shows a model of the test.
     if (!editModel || lacks("watchEdit") || !((int (*)(void *))(base + 0x497e820))(shown)) editModel = shown;
@@ -5444,6 +5509,8 @@ static bool sessionCamera(char *model, char *property) {
     if (late) return false;
     if (cameraFirst.exchange(false) && !watched) {
         unlink(edited().c_str());
+        unlink((edited() + "-at").c_str());
+        reportedEdit = false;
         recoverAt = firstEdit = 0;
         watched = model;
     }
@@ -5664,6 +5731,15 @@ static bool heard(const char *service, std::initializer_list<int> signals) {
 }
 
 static std::atomic<bool> dropping;
+// Edit can return before the server has finished its close callbacks.
+extern "C" bool testRemains() {
+    {
+        std::lock_guard<std::mutex> hold(childrenGuard);
+        if (serverRunning()) return true;
+    }
+    std::lock_guard<std::mutex> hold(testsGuard);
+    return closing || std::any_of(places.begin(), places.end(), [](auto &place) { return !place.second.expired(); });
+}
 // Once in every rest, with a step of the edited place.
 static void dropPins(char *model) {
     if (lacks("dropPins")) return;
@@ -5857,6 +5933,7 @@ struct Lines {
     uint64_t more[8];
 };
 static_assert(offsetof(Lines, places) == 0x20 && offsetof(Lines, all) == 0x60, "");
+static Spot scrollText(Canvas *canvas, char *layout, void *set, float scale);
 static Spot canvasText(Canvas *canvas, void *, char *layout) {
     auto typesetter = ((void *(*)(void *))(base + 0x536fe0))(canvas->fonts);
     if (!typesetter) return {};
@@ -5878,6 +5955,14 @@ static Spot canvasText(Canvas *canvas, void *, char *layout) {
         ((void (*)(void *, char *, Lines *))(base + 0x57794b0))(&by, layout, &lines);
         return {};
     }
+    return scrollText(canvas, layout, set, scale);
+}
+static Spot scrollText(Canvas *canvas, char *layout, void *set, float scale) {
+    // Older Studio drew shaped text directly, without scrolling it to the caret.
+    auto scroll = base + 0x53dc34;
+    if (!scroll) return {};
+    auto number = [&](int field) { return *(float *)(layout + field); };
+    auto kind = [&](int field) { return *(unsigned *)(layout + field); };
     struct Whole { int x, y; };
     struct Letters { void *first; size_t count; };
     struct Edges { float left, top, right, bottom; };
@@ -5913,7 +5998,7 @@ static Spot canvasText(Canvas *canvas, void *, char *layout) {
         auto tops = std::minmax({edges.top * unit + y, edges.bottom * unit + y});
         shown[0] = lefts.first, shown[1] = tops.first, shown[2] = lefts.second, shown[3] = tops.second;
     }
-    ((void (*)(char *, const float *, float, float))(base + 0x53dc34))(layout, shown, wide, high);
+    ((void (*)(char *, const float *, float, float))scroll)(layout, shown, wide, high);
     return {};
 }
 static const uintptr_t *canvasMethods() {
@@ -6177,7 +6262,12 @@ extern "C" void reniumPreRender(char *model, float dt) {
     if (model == editModel) reportedEdit = false;
     if (steps.model == model) dt = wholeStep(0, dt);
     auto v = currentView();
-    if (v && !v->real && v->model == model) tellInterfaces(v.get());
+    // At either end of a resized picture the renderer would tell the interfaces
+    // too late for a script listening for the camera's new size.
+    if (v && v->model == model) {
+        auto size = v->size.load();
+        if (std::exchange(v->lastSize, size) != size || !v->real) tellInterfaces(v.get());
+    }
     ((void (*)(void *, float))(base + 0x5452ec0))(model, dt);
     if (v && !v->real && v->model == model) tellCamera(v.get());
     stepHits(model);
@@ -6217,7 +6307,9 @@ static char *fontsFor(char *model) {
 }
 
 static void loadQueuedFonts(void *fonts) {
-    if (((bool (*)(void *))(base + 0x537350))(fonts))
+    // The renderer also works without the fast check for an empty queue.
+    auto pending = (bool (*)(void *))(base + 0x537350);
+    if (!pending || pending(fonts))
         ((void (*)(void *))(base + 0x537474))(fonts);
 }
 
@@ -6230,8 +6322,8 @@ extern "C" void textBounds(char *request, char *model, char *error) {
         loadQueuedFonts(fonts);
         // A different request may already have started the load. Let the
         // DataModel resume this request on its next step until it finishes.
-        auto state = *(char **)(fonts + at(0x5373bc, 0x10));
-        if (*(unsigned *)(state + at(0x5373c0, 0x38)))
+        auto state = *(char **)(fonts + at(0x5375b8, 0x10));
+        if (*(unsigned *)(state + at(0x5375bc, 0x38)))
             return ((void (*)(void *, void *))(base + 0x64070ec))(request, error);
     }
     ((void (*)(void *, void *, void *))(base + 0x6407388))(request, model, error);
@@ -6258,6 +6350,10 @@ extern "C" void reniumHeartbeat(char *service, char *model, double dt) {
             steps.model = model;
         }
         dt = wholeStep(1, dt);
+        if (model == editModel && !v->device && steps.last[1] >= v->checkQuality) {
+            v->checkQuality = steps.last[1] + NSEC_PER_SEC / 2;
+            borrowQuality(v.get(), Slider::Update);
+        }
     }
     ((void (*)(void *, double))(base + 0x5186b8c))(service, dt);
     preparePlace(model);
@@ -6438,13 +6534,14 @@ extern "C" bool queueTexture(void *provider, const std::weak_ptr<void> &origin, 
 // its final flush to Studio.
 static uintptr_t detailsLock = 1;
 static bool detailsEnded;
-__attribute__((naked)) static void studioRefreshDetails() {
-    __asm__("sub sp, sp, #0xf0\nstp x24, x23, [sp, #0xb0]\n"
+__attribute__((naked)) static void studioRefreshDetails(size_t) {
+    // The four register pairs are at the top of the frame. Only its local storage varies.
+    __asm__("stp x24, x23, [sp, #-64]!\nsub sp, sp, x0\n"
             "adrp x16, _updatingDetails@PAGE\nldr x16, [x16, _updatingDetails@PAGEOFF]\nbr x16");
 }
 extern "C" void refreshDetails() {
     StudioLock hold(detailsLock);
-    if (!detailsEnded) studioRefreshDetails();
+    if (!detailsEnded) studioRefreshDetails(at(0x863bfb4, 0xf0) - 64);
 }
 static void endDetails() {
     StudioLock hold(detailsLock);
@@ -6469,6 +6566,21 @@ extern "C" float networkRate(void *stats, const void *name) {
 extern "C" float physicsRate(void *stats, const void *name) {
     StudioLock hold(networkRates);
     return ((decltype(&physicsRate))(base + 0x4f401cc))(stats, name);
+}
+
+// A text control clears its dirty bit before publishing the new TextBounds
+// and TextFits. Keep other Actors out of that measurement until both are ready.
+__attribute__((naked)) static Spot studioMeasureControl(void *, const void *, const void *, bool, uintptr_t, bool) {
+    __asm__("cbnz w5, 1f\nsub sp, sp, #0x60\nstp d11, d10, [sp, #0x10]\nbr x4\n"
+            "1: stp d9, d8, [sp, #-0x40]!\nstp x22, x21, [sp, #0x10]\nbr x4");
+}
+extern "C" Spot measureControl(void *text, const void *room, const void *font, bool draw, uintptr_t resume, bool box) {
+    if (!parallelEvents())
+        return studioMeasureControl(text, room, font, draw, resume, box);
+    struct Slot { uintptr_t lock = 1; };
+    static std::array<Slot, 256> slots;
+    StudioLock hold(slots[((uintptr_t)text >> 11) % slots.size()].lock);
+    return studioMeasureControl(text, room, font, draw, resume, box);
 }
 
 // Parallel TextBounds reads can grow the same layer's list of weak references at once.
@@ -7093,20 +7205,25 @@ extern "C" void endWaits() {
 // Studio's scheduler have the place, nobody is left to finish them. Take the entry out as
 // Studio does after the last pack, and the scheduler lets go as well. While anybody else has
 // it, an answer can still come.
-extern "C" void endPacks() {
-    if (lacks("endPacks")) return;
+extern "C" bool endPacks() {
+    if (lacks("endPacks")) return false;
     std::vector<std::pair<char *, Object>> held; // until after the lock
     {
         std::lock_guard<std::mutex> hold(testsGuard);
         for (auto &place : places)
             if (auto model = place.second.lock()) held.emplace_back(place.first, model);
     }
-    if (held.empty()) return;
+    if (held.empty()) return false;
     auto generator = *(char **)((void *(*)())(base + 0x1ccd574))();
-    if (!generator) return;
+    if (!generator) return false;
+    bool waiting = false;
     StudioLock lock(*(uintptr_t *)(generator + at(0x449ef54, 0x50)));
-    for (auto &place : held)
-        if (place.second.use_count() == 3) ((bool (*)(void *, char **))(base + 0x44a2cb4))(generator + at(0x449ef68, 0xa8), &place.first);
+    for (auto &place : held) {
+        auto count = place.second.use_count();
+        if (count > 3) waiting = true;
+        if (count == 3) ((bool (*)(void *, char **))(base + 0x44a2cb4))(generator + at(0x449ef68, 0xa8), &place.first);
+    }
+    return waiting;
 }
 
 // Hundreds of these stacks wait for a task, each with that one page, and a few
@@ -7194,7 +7311,7 @@ struct Lasting {
             Dl_info from;
             return dladdr((void *)plain, &from) && strstr(from.dli_fname, "/librenium-mi.dylib");
         }();
-        return copy ? tagged(1 + kind, false, nullptr) : plain();
+        return copy && tagged ? tagged(1 + kind, false, nullptr) : plain();
     }
     Lasting(Kind kind = Kept) {
         if (heap(kind) || (heap(kind) = create(kind))) before = use(heap(kind));
@@ -7275,15 +7392,18 @@ struct LuauPage {
     void *freed;
     int fresh, used; // the last block that was never used, as an offset
 };
-static void packScripts(char *thread) {
-    if (lacks("packScripts")) return;
+static bool knownPages() {
     static const bool known = at(0x3610c40, 0x8) == offsetof(LuauPage, after) && at(0x3610b98, 0x18) == offsetof(LuauPage, next) &&
         at(0x3610ad8, 0x24) == offsetof(LuauPage, block) && at(0x3610ad0, 0x30) == offsetof(LuauPage, fresh) &&
         at(0x3610ae8, 0x34) == offsetof(LuauPage, used);
-    if (!known) return;
+    return known;
+}
+static void packScripts(char *thread) {
+    if (lacks("packScripts") || !knownPages()) return;
     const auto machine = *(char **)(thread + at(0x47d3428, 0x20));
     const auto lists = {(LuauPage **)(machine + at(0x3610aac, 0x78)), (LuauPage **)(machine + at(0x361085c, 0x1f8))}; // of objects, of the rest
-    const int head = at(0x3610ae0, 0x40), kinds = (at(0x3610ab8, 0x1b8) - at(0x3610aac, 0x78)) / 8;
+    // The byte map follows the array of 32-bit block sizes. The two free lists can be in either order.
+    const int head = at(0x3610ae0, 0x40), kinds = at(0x3610aa4, 0xa0) / sizeof(uint32_t);
     auto count = [&](const LuauPage *page) { return (page->size - head) / page->block; };
     std::vector<LuauPage *> pages, emptied;
     std::vector<bool> near(1 << 16); // which 16 KiB these lie in, to look no further at most blocks
@@ -7372,7 +7492,38 @@ static void sweepScripts(char *machines) {
     }
     if (swept && !place.rounds[0] && !place.rounds[1] && !place.rounds[2]) returnPages();
 }
+// Remember threads waiting when the player joins. Refresh at Stop unless
+// somebody already left and one of those threads could be saving for them.
+enum class Last { Before, Join, Joined, Ready, Check, Done };
+static std::atomic<Last> lastScripts;
+static void checkWaiting(char *machines) {
+    auto phase = lastScripts.load();
+    if (phase != Last::Join && phase != Last::Check && !(stopAsked && (phase == Last::Before || phase == Last::Joined))) return;
+    if (lacks("checkWaiting") || lacks("packScripts") || !knownPages()) return;
+    auto context = ((char *(*)(char *))(base + 0x47bc488))(scriptThread(machines, 0));
+    if (!context) return;
+    auto model = ((void *(*)(void *))(base + 0x49792d8))(context);
+    if (!model || ((int (*)(void *))(base + 0x497e820))(model) != 2) return;
+    static std::set<char *> before;
+    if (phase != Last::Check) before.clear();
+    int more = 0, head = at(0x3610ae0, 0x40);
+    for (int i = 0; i < 3; ++i) {
+        auto machine = *(char **)(scriptThread(machines, i) + at(0x47d3428, 0x20));
+        for (auto page = *(LuauPage **)(machine + at(0x3610ab8, 0x1b8)); page; page = page->after) {
+            if (page->block != 144) continue;
+            for (int j = page->fresh + page->block; j + page->block <= page->size - head; j += page->block) {
+                auto p = (char *)page + head + j;
+                if (*p != 9 || p[at(0x3609e34, 3)] != 1) continue;
+                if (phase != Last::Check) before.insert(p);
+                else if (!before.count(p)) ++more;
+            }
+        }
+    }
+    if (more == 1) before.clear();
+    lastScripts = phase == Last::Join ? Last::Joined : more == 1 ? Last::Done : Last::Ready;
+}
 extern "C" void stepScripts(char *machines) {
+    checkWaiting(machines);
     // Of every Luau machine, and with those of actors.
     if (scriptsAsked.exchange(false)) {
         ((void (*)(void *, uintptr_t, bool))(base + 0x47d31b0))(machines, 0, true);
@@ -7601,6 +7752,7 @@ static std::atomic<int> cuts;
 static std::atomic<uint64_t> cutsEnd;
 static void testBegins() {
     stopAsked = false;
+    lastScripts = Last::Before;
     cuts = 0;
 }
 extern "C" void testStops() {
@@ -8193,7 +8345,7 @@ constexpr uint64_t keepSnapshot = 2 * NSEC_PER_SEC;
 static uint64_t snapshotUsed; // when a recording last began or ended with it, 0 without one
 static void enableHistory(char *history, bool on) { ((void (*)(char *, bool))(base + 0x4c96b80))(history, on); }
 static void clearHistory(char *history) { ((void (*)(char *))(base + 0x4c9a1cc))(history); }
-static void studioForget(char *history); // leaves only the state as it is now, and the snapshot
+static void studioForget(char *history, size_t enabled = at(0x4c96b8c, 0x159)); // leaves only the state as it is now, and the snapshot
 extern "C" void historyOff(char *history) { // what a script switches on after this is its own
     if (history == editHistory) recordings = 0, snapshotUsed = 0;
     ((void (*)(char *))(base + 0x4c96fa0))(history);
@@ -8245,8 +8397,8 @@ extern "C" void noteParts(char *history, const void *object) {
 // right after that step, as in the Windows build (spare.rs).
 static thread_local bool stepPlayed;
 static thread_local char *givenUp;
-__attribute__((naked)) static void studioForget(char *) {
-    __asm__("ldrb w8, [x0, #0x159]\ncmp w8, #0x1\n"
+__attribute__((naked)) static void studioForget(char *, size_t) {
+    __asm__("ldrb w8, [x0, x1]\ncmp w8, #0x1\n"
             "adrp x16, _historyForgotten@PAGE\nldr x16, [x16, _historyForgotten@PAGEOFF]\nbr x16");
 }
 extern "C" void forgetHistory(char *history) {
@@ -8539,9 +8691,27 @@ static void allowTouch(double seconds) {
     touch.shown = shown;
 }
 // mac.luau allows time with an os.date of 2^60 and more, in steps a Luau number
-// can hold. No calendar has it, so the answer is nil as without us.
+// can hold. No calendar has it. At 2^61 the plugin asks whether the server
+// had a list of waiting threads before the player left.
+// +512 checks for new waiting threads. +1024 refreshes the snapshot before a departure.
 static struct tm *touchDate(const time_t *time, struct tm *out) {
     if (*time < 1ll << 60) return gmtime_r(time, out);
+    if (*time == (1ll << 61) + 1024) {
+        if (lastScripts == Last::Before || lastScripts == Last::Joined) lastScripts = Last::Join;
+        return nullptr;
+    }
+    if (*time == 1ll << 61 || *time == (1ll << 61) + 512) {
+        auto state = lastScripts.load();
+        if (*time == 1ll << 61) {
+            if (state == Last::Joined) lastScripts = Last::Ready;
+            else if (state != Last::Ready) return nullptr;
+        } else if (state != Last::Done) {
+            if (state == Last::Ready) lastScripts = Last::Check;
+            return nullptr;
+        }
+        time_t epoch = 0;
+        return gmtime_r(&epoch, out);
+    }
     int64_t steps = (*time - (1ll << 60)) / 256;
     allowTouch(steps ? (steps - 1) / 1e6 : INFINITY);
     return nullptr;
@@ -8721,7 +8891,9 @@ uintptr_t eventAwaited = base + 0x473f0c8;
 uintptr_t waitPutOff = base + 0x473f2d0;
 uintptr_t changedInParallel = base + 0x2f70844;
 uintptr_t planCancelled = base + 0x715ef6c;
+uintptr_t planEnded = base + 0x715ef70; // only the earlier tail call
 uintptr_t blockCast = base + 0x3824d0;
+uintptr_t blockCastEnded = base + 0x3824d4;
 uintptr_t groundSearched = base + 0x3810e4;
 uintptr_t cellsCounted = base + 0x513a0b8;
 uintptr_t markersRead = base + 0x5c1d948;
@@ -8813,7 +8985,7 @@ uintptr_t errorCaught = base + 0x46ca510;
 uintptr_t scriptStands = base + 0x483f048;
 uintptr_t scriptGoesOn = base + 0x483f108;
 uintptr_t partTouches = base + 0x217ea8;
-uintptr_t dragMoves = base + 0x70528b0;
+uintptr_t dragMoves = base + 0x70528b4;
 uintptr_t dragOver = base + 0x7052700;
 uintptr_t frameDragMoves = base + 0x706a498;
 uintptr_t frameDragOver = base + 0x706a72c;
@@ -8860,6 +9032,9 @@ uintptr_t rightsAsked = base + 0x48035a8;
 uintptr_t updatingLayer = base + 0x63853dc;
 uintptr_t atPoint = base + 0x638c31c;
 uintptr_t inCircle = base + 0x638c62c;
+uintptr_t measuringLabel = base + 0x63b82e0;
+uintptr_t measuringButton = base + 0x63bc3e4;
+uintptr_t measuringBox = base + 0x63f5bb0;
 uintptr_t textQueued = base + 0x6388344;
 uintptr_t dataReceived = base + 0x4f40470;
 uintptr_t dataSent = base + 0x4f404ec;
@@ -8903,7 +9078,7 @@ uintptr_t entriesAsked = base + 0xe01fa4;
 uintptr_t entriesTaken = base + 0xe04c38;
 uintptr_t entriesWritten = base + 0xe05c48;
 uintptr_t entriesMerged = base + 0xe081c4;
-uintptr_t textAsked = base + 0xe008e0;
+uintptr_t textAsked = base + 0xe008dc;
 uintptr_t tablesSwapped = base + 0xe05628;
 uintptr_t tableEmptied = base + 0xe056a0;
 uintptr_t sampleDropped = base + 0x3b063b8;
@@ -9105,6 +9280,13 @@ __attribute__((naked)) static void studioCall() {
     __asm__(FROM(textPut, 71)
             FROM(changeTold, 205)
             FROM(settingSought, 115)
+            FROM(nodeLaidOut, 206)
+            FROM(measuringLabel, 432)
+            FROM(measuringButton, 432)
+            FROM(measuringBox, 433)
+            FROM(labelMeasured, 419)
+            FROM(buttonMeasured, 419)
+            FROM(boxMeasured, 419)
             FROM(reniumViewCaller, 1)
             FROM(buttonLoaded, 3)
             FROM(labelLoaded, 4)
@@ -9160,7 +9342,9 @@ __attribute__((naked)) static void studioCall() {
             FROM(waitPutOff, 211)
             FROM(changedInParallel, 158)
             FROM(planCancelled, 159)
+            FROM(planEnded, 542)
             FROM(blockCast, 200)
+            FROM(blockCastEnded, 543)
             FROM(groundSearched, 201)
             FROM(cellsCounted, 202)
             FROM(partsFell, 410)
@@ -9172,7 +9356,6 @@ __attribute__((naked)) static void studioCall() {
             FROM(markersRead, 203)
             FROM(wayAsked, 204)
             FROM(wayAskedAnew, 204)
-            FROM(nodeLaidOut, 206)
             FROM(nodePlaced, 207)
             FROM(pageCame, 208)
             FROM(pageWent, 209)
@@ -9291,9 +9474,6 @@ __attribute__((naked)) static void studioCall() {
             FROM(physicsReceivedOther, 424)
             FROM(physicsSentOther, 424)
             FROM(labelLayout, 21)
-            FROM(labelMeasured, 419)
-            FROM(buttonMeasured, 419)
-            FROM(boxMeasured, 419)
             FROM(letterPressed, 420)
             FROM(letterMoved, 420)
             FROM(letterMovedNext, 420)
@@ -9455,7 +9635,7 @@ __attribute__((naked)) static void studioCall() {
             FROM(entriesTaken, 177)
             FROM(entriesWritten, 178)
             FROM(entriesMerged, 176)
-            FROM(textAsked, 176)
+            FROM(textAsked, 431)
             FROM(tablesSwapped, 183)
             FROM(tableEmptied, 181)
             FROM(tableFilled, 174)
@@ -9527,7 +9707,9 @@ __attribute__((naked)) static void studioCall() {
             "158: mov x0, x21\nmov x1, x20\nmov x2, x19\nldp x29, x30, [sp, #0x20]\n"
             "ldp x20, x19, [sp, #0x10]\nldp x22, x21, [sp], #0x30\nb _tellLater\n"
             "159: b _cancelPlan\n"
+            "542: mov x30, x9\nldp x20, x19, [sp], #0x20\nb _cancelPlan\n"
             "200: mov x6, x8\nb _castBlock\n"
+            "543: mov x30, x9\nadd sp, sp, #0x90\nmov x6, x8\nb _castInWorld\n"
             "201: b _groundIn\n"
             "202: b _cellsOf\n"
             "203: b _markerNames\n"
@@ -9539,8 +9721,9 @@ __attribute__((naked)) static void studioCall() {
             "209: mov x2, #1\nb _turnPage\n"
             // What moves a dragged object. It is gone if the script's own function for the drag has ended
             // that. Studio's function goes to its end then and says no, as where nobody drags.
-            "219: ldr x0, [x20, #0x3c0]\ncbnz x0, 223f\n"
+            "219: cbnz x0, 430f\n"
             "adrp x16, _dragOver@PAGE\nldr x16, [x16, _dragOver@PAGEOFF]\nbr x16\n"
+            "430: ldr x8, [x0]\n"
             "223: ret\n"
             "222: ldr x0, [x19, #0x1d8]\ncbnz x0, 223b\n"
             "add x0, sp, #0x30\nadrp x16, _timingOver@PAGE\nldr x16, [x16, _timingOver@PAGEOFF]\nblr x16\nmov w0, #0\n"
@@ -9579,6 +9762,8 @@ __attribute__((naked)) static void studioCall() {
             "419: mov x1, x19\nb _textSize\n" // x19 holds the object with the text
             "420: b _findLetter\n"
             "421: b _seekLetter\n"
+            "432: mov w5, #0\nmov x4, x30\nmov x30, x9\nb _measureControl\n"
+            "433: mov w5, #1\nmov x4, x30\nmov x30, x9\nb _measureControl\n"
             "422: b _queueText\n"
             "423: b _networkRate\n"
             "424: b _physicsRate\n"
@@ -9641,6 +9826,7 @@ __attribute__((naked)) static void studioCall() {
             "181: mov x20, x1\n" KEPT "mov w2, #0\nbl _openTable\n" GIVEN
             "182: mov x20, x1\n" KEPT "mov w2, #1\nbl _openTable\n" GIVEN
             "183: mov x20, x0\n" KEPT "mov w2, #2\nbl _openTable\n" GIVEN
+            "431: add x29, sp, #0x50\n" KEPT "mov w2, #0\nbl _openTable\n" GIVEN
             "108: add x30, x30, #0x8c\nret\n"  // past the mark
             // x20 is the setting. Nothing is in x21 yet.
             "109: mov w2, w20\nmov x21, x30\nbl _showDeprecated\n"

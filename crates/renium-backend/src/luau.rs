@@ -2144,6 +2144,15 @@ fn track_run_state(s: S, rs: c_int) {
     }
 }
 
+// Edit and its Solo client run in different VMs. The slider can have
+// overwritten the exact level by the time the client starts.
+static SOLO_LEVEL: AtomicU8 = AtomicU8::new(0);
+
+unsafe extern "C-unwind" fn pass_level(l: L) -> c_int {
+    SOLO_LEVEL.store(S(l).number(1) as u8, Relaxed);
+    0
+}
+
 unsafe extern "C-unwind" fn run_state_changed(l: L) -> c_int {
     let s = S(l);
     track_run_state(s, s.service(c"RunService"));
@@ -2462,12 +2471,29 @@ unsafe fn bootstrap(l: L, global: usize) {
                 compiled(s, include_str!("quality.luau"));
                 let wine = crate::window::wine().is_some();
                 s.str(if wine { "wine" } else { "windows" });
-                unsafe { (api().call)(t, 1, 2) };
+                unsafe {
+                    (api().pushcclosurek)(t, pass_level, c"renium".as_ptr(), 0, std::ptr::null());
+                    (api().pushcclosurek)(t, lua_step, c"renium".as_ptr(), 0, std::ptr::null());
+                    (api().call)(t, 3, 2);
+                }
                 s.set(REGISTRY, c"renium.waitForSlider");
                 s.set(REGISTRY, c"renium.restoreQuality");
             } else if client && !child {
                 compiled(s, include_str!("play_quality.luau"));
-                unsafe { (api().call)(t, 0, 0) };
+                s.int(SOLO_LEVEL.swap(0, Relaxed).into());
+                unsafe { (api().call)(t, 1, 0) };
+            } else if kind == Kind::Edit && crate::launch::test_server() {
+                compiled(s, include_str!("player_saves.luau"));
+                unsafe {
+                    (api().pushcclosurek)(
+                        t,
+                        last_threads::pending,
+                        c"renium".as_ptr(),
+                        0,
+                        std::ptr::null(),
+                    );
+                    (api().call)(t, 1, 0);
+                }
             }
             compiled(s, include_str!("camera_fov.luau"));
             unsafe { (api().call)(t, 0, 0) };
@@ -2599,6 +2625,7 @@ unsafe fn bootstrap(l: L, global: usize) {
         REVISION.store(0, Relaxed);
         DIRTY.store(CLEAN, Relaxed);
         EDITED.store(false, Relaxed);
+        TEAM_MARKS.store(0, Relaxed);
         forget_changes();
         DEFERRED.store(false, Release);
         *HISTORY.lock().unwrap() = None;
@@ -2623,7 +2650,11 @@ unsafe fn bootstrap(l: L, global: usize) {
             // the first step. Headless should see its mark just as it would a step later. In
             // Team Create Roblox never gets what each editor adds that way.
             if let Some(mark) = mark() {
-                if !crate::headless::no_shell() || in_team(s) {
+                let headless = crate::headless::no_shell();
+                if headless {
+                    ALONE.store(!in_team(s), Relaxed);
+                }
+                if !headless || !ALONE.load(Relaxed) {
                     mark.store(false, Relaxed);
                 }
                 MARKED.store(false, Relaxed);
@@ -3073,9 +3104,15 @@ fn step_edit(l: L, signal: Option<bool>) {
     }
     if let Some(mark) = mark() {
         let mut marked = mark.load(Relaxed);
-        if marked != MARKED.load(Relaxed) && own_mark(l) && marked && DIRTY.load(Relaxed) == CLEAN {
+        let marks = TEAM_MARKS.swap(0, Relaxed);
+        if marked != MARKED.load(Relaxed) && own_mark(l, marks) && marked && !dirty() {
             mark.store(false, Relaxed);
             marked = false;
+            if marks != 0 {
+                send(0, renium_ipc::Message::TeamMark(false));
+            }
+        } else if marks != 0 {
+            edited();
         }
         if !MARKED.swap(marked, Relaxed) && marked {
             // No script hears of a change to tags or terrain.
@@ -5084,7 +5121,12 @@ unsafe extern "C-unwind" fn set_mark(game: usize, on: bool) {
         }
     }
     if edit && report {
-        edited();
+        if ALONE.load(Relaxed) || MARKED.load(Relaxed) || dirty() {
+            edited();
+        } else if place_open() && TEAM_MARKS.fetch_add(1, Relaxed) == 0 {
+            // Close must keep even an edit that hasn't reached step_edit yet.
+            send(0, renium_ipc::Message::TeamMark(true));
+        }
     }
     if during_save {
         mark_changed();
@@ -5174,6 +5216,8 @@ fn current_camera(s: S) -> usize {
 
 /// How many services the place had when it was opened, or when Studio's mark last changed.
 static SERVICE_COUNT: AtomicI32 = AtomicI32::new(0);
+/// Native marks to check at the next step, before reporting an edit.
+static TEAM_MARKS: AtomicI32 = AtomicI32::new(0);
 
 fn service_count(s: S) -> c_int {
     let all = s.method(s.global(c"game"), c"GetChildren", 1, |_| 0);
@@ -5183,21 +5227,25 @@ fn service_count(s: S) -> c_int {
 /// In Team Create Studio also marks the place for what each editor has for itself and Roblox never
 /// gets: a camera once the session has begun, whose events may come a step after the mark, and a
 /// service that somebody asked for first. What is changed in one counts by itself.
-fn own_mark(l: L) -> bool {
+fn own_mark(l: L, marks: i32) -> bool {
     let mut own = false;
     let _ = run(l, |t| {
         let s = S(t);
         let now = service_count(s);
-        own = now > SERVICE_COUNT.swap(now, Relaxed);
+        let added = now - SERVICE_COUNT.swap(now, Relaxed);
         if !in_team(s) {
-            own = false;
             return;
         }
         let first = FIRST_CAMERA.load(Relaxed);
-        if first != 0 && current_camera(s) != first {
+        // Studio marks twice when it replaces the initial camera, once per new
+        // service afterwards. Keep any extra mark, e.g. a tag or terrain edit.
+        let expected = if first != 0 && current_camera(s) != first {
             FIRST_CAMERA.store(0, Relaxed);
-            own = true;
-        }
+            2
+        } else {
+            added
+        };
+        own = expected > 0 && (marks == 0 || marks == expected);
     });
     own
 }

@@ -46,6 +46,23 @@ const PLAIN: &str = include_str!("plain.luau");
 /// What a request to a test gets whose player went to another place of the experience.
 const LEFT: &str = "the player went to another place before this was done";
 
+/// Releases 1–5 keep their original names. New builds use the last six digits
+/// for minor and patch so older updaters can compare them as integers.
+fn release_name(build: u32) -> String {
+    if build < 1_000_000 {
+        return build.to_string();
+    }
+    let (major, minor, patch) = (build / 1_000_000, build / 1_000 % 1_000, build % 1_000);
+    format!("{major}.{minor}.{patch}")
+}
+
+#[test]
+fn release_names_match_the_numbers_in_old_and_new_updates() {
+    assert_eq!(release_name(5), "5");
+    assert_eq!(release_name(5_001_000), "5.1.0");
+    assert_eq!(release_name(5_010_012), "5.10.12");
+}
+
 /// Keep the largest process for Windows' per-process limit. A large server
 /// test can exhaust the computer even when each process fits by itself.
 fn memory_use<'a>(processes: impl Iterator<Item = (u64, &'a str)>) -> Option<(u64, u64, String)> {
@@ -174,6 +191,60 @@ fn opened(place: Value, actual: u64) -> Result<Value, String> {
     Ok(place)
 }
 
+/// Check both the requested name and its destination before Studio imports a file.
+fn upload_path(path: &str, grants: &[Value]) -> Result<String, String> {
+    if !Path::new(path).is_absolute() && !path.starts_with('/')
+        || path.split(['/', '\\']).any(|s| matches!(s, "." | ".."))
+    {
+        return Err("give an absolute file path without . or .. segments".into());
+    }
+    let path = PathBuf::from(whole(path)?);
+    for grant in grants {
+        let Some(root) = grant["path"].as_str().map(Path::new) else {
+            continue;
+        };
+        let within = |file: &Path, root: &Path| {
+            if grant["folder"] == true {
+                file.starts_with(root)
+            } else {
+                file == root
+            }
+        };
+        if within(&path, root)
+            && let Ok(real) = path.canonicalize()
+            && let Ok(root) = root.canonicalize()
+            && within(&real, &root)
+            && real.is_file()
+        {
+            return Ok(renium_headless::plain(
+                real.to_str().ok_or("invalid file name")?,
+            ));
+        }
+    }
+    Err("select a file in a folder approved for uploads in Studio's MCP Permissions".into())
+}
+
+#[test]
+fn upload_grants_apply_to_files_and_their_destinations() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("assets");
+    std::fs::create_dir(&folder).unwrap();
+    let image = folder.join("image.png");
+    let other = root.path().join("assets.png");
+    std::fs::write(&image, []).unwrap();
+    std::fs::write(&other, []).unwrap();
+    let grants = [json!({"path":folder,"folder":true})];
+    let allowed = |path: &Path| upload_path(path.to_str().unwrap(), &grants).is_ok();
+    assert!(allowed(&image));
+    assert!(!allowed(&other));
+    #[cfg(target_os = "macos")]
+    {
+        let link = folder.join("link.png");
+        std::os::unix::fs::symlink(other, &link).unwrap();
+        assert!(!allowed(&link));
+    }
+}
+
 fn tools() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
@@ -209,7 +280,13 @@ fn tools() -> Value {
             json!({ "method": { "type": "string", "enum": ["GET","POST","PUT","PATCH","DELETE"] },
                 "endpoint": { "type": "string" },
                 "scopes": { "type": "array", "items": { "type": "string" } },
-                "body": { "type": "string" } }),
+                "body": { "type": "string", "description": "JSON, or an object of form fields for multipart." },
+                "bodyEncoding": { "type": "string", "enum": ["json","multipart"] },
+                "files": { "type": "array", "maxItems": 5, "description": "Local assets under folders approved in Studio. Implies multipart.",
+                    "items": { "type": "object", "required": ["name","path"], "properties": {
+                        "name": { "type": "string" }, "path": { "type": "string" }, "contentType": { "type": "string" }
+                    } }
+                } }),
             &["method", "endpoint"]
         ),
         tool(
@@ -776,7 +853,13 @@ impl Session {
                 {
                     return Err("endpoint must be a path under https://apis.roblox.com".into());
                 }
-                if matches!(method, "GET" | "DELETE") && !a["body"].is_null() {
+                let count = a["files"].as_array().map_or(0, Vec::len);
+                if count > 5 || count != 0 && a["bodyEncoding"] == "json" {
+                    return Err("up to five files can be sent with multipart".into());
+                }
+                if matches!(method, "GET" | "DELETE")
+                    && (count != 0 || !a["body"].is_null() || a["bodyEncoding"] == "multipart")
+                {
                     return Err(format!("{method} takes no body"));
                 }
                 if let Some(scopes) = a["scopes"].as_array()
@@ -789,6 +872,17 @@ impl Session {
                     return Err("Open Cloud needs an open Roblox place".into());
                 }
                 let mut args = a.clone();
+                if count > 0 {
+                    let grants =
+                        engine.studio_tool(json!({"name":"upload_access","args":{}}), timeout)?;
+                    let grants = grants["grants"]
+                        .as_array()
+                        .ok_or("upload permissions unavailable")?;
+                    for file in args["files"].as_array_mut().unwrap() {
+                        let path = file["path"].as_str().ok_or("file path is missing")?;
+                        file["path"] = upload_path(path, grants)?.into();
+                    }
+                }
                 args["open"] = engine.place["universeId"].clone();
                 args["place"] = engine.place["placeId"].clone();
                 engine.studio_tool(json!({"name":name,"args":args}), timeout)?
@@ -891,6 +985,10 @@ impl Session {
                 }
                 about
             }
+            "search_asset" | "insert_asset" | "upload_image" | "skill" | "list_skills"
+            | "submit_feedback" => self
+                .engine()?
+                .studio_tool(json!({"name":name, "args":a}), timeout)?,
             "wait_job_finished" => {
                 // The caller's timeout is for the job. A zero-second poll still needs a reply.
                 self.engine()?.studio_tool(
@@ -898,7 +996,12 @@ impl Session {
                     timeout + Duration::from_secs(10),
                 )?
             }
-            "generate_material" | "generate_mesh" => self.generate(name, a)?,
+            "generate_procedural_model"
+            | "generate_animation"
+            | "generate_texture"
+            | "generate_avatar"
+            | "generate_material"
+            | "generate_mesh" => self.generate(name, a)?,
             "run" => {
                 let values = self.engine()?.run(text("code")?, on, timeout);
                 let values = values.map_err(|e| match &e[..] {
@@ -1153,6 +1256,14 @@ impl Session {
     /// The answer to a request that asked for a tool: what it returned with the time it took and
     /// what the engine printed; for a failure, only the errors.
     fn told(&mut self, asked: &Asked, result: Result<Told, String>) -> Result<Told, Failure> {
+        let restore = asked.camera.get().map(|on| self.restore_camera(on));
+        let result = result.and_then(|mut out| {
+            restore.transpose()?;
+            if let ("screen_capture", args) = listen::tool(&asked.request) {
+                out.about["capture_id"] = args["capture_id"].clone();
+            }
+            Ok(out)
+        });
         Self::report(self.engine.as_mut(), asked.at, asked.mcp, result)
     }
 
@@ -1254,6 +1365,8 @@ impl Session {
 
 /// A request at work.
 struct Asked {
+    /// Where this request temporarily moved the camera, until the capture answers.
+    camera: std::cell::OnceCell<&'static str>,
     request: Value,
     at: Instant,
     mcp: bool,
@@ -1640,7 +1753,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if version {
         match installed::number() {
             0 => println!("Headless Studio, compiled from its source"),
-            n => println!("Headless Studio {n}"),
+            n => println!("Headless Studio {}", release_name(n)),
         }
         return Ok(());
     }
@@ -1986,12 +2099,13 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
         }
         let gone = session.engine.as_ref().and_then(|e| e.gone.clone());
         let over = gone.is_some() || session.engine.is_none();
+        session.studio.collect_video(&mut ended, over);
         let done: Vec<_> = captures
             .extract_if(.., |(id, ..)| over || ended.contains_key(id))
             .collect();
         for (id, path, asked, _) in done {
             let result = match ended.remove(&id) {
-                Some(result) => result.map(|c| renium_headless::captured(&path, &c).into()),
+                Some(result) => session.studio.picture(id, &path, result),
                 None => Err(gone.clone().unwrap_or("the place was closed".into())),
             };
             let result = session.told(&asked, result);
@@ -2024,7 +2138,8 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
             .iter()
             .position(free)
             .and_then(|i| waiting.remove(i));
-        let turn = Duration::from_millis(if captures.is_empty() { 100 } else { 5 });
+        let idle = captures.is_empty() && !session.studio.recording();
+        let turn = Duration::from_millis(if idle { 100 } else { 5 });
         let next = next.map_or_else(|| requests.recv_timeout(turn), Ok);
         let interrupted = INTERRUPTED.swap(false, Ordering::Relaxed);
         let request = match next {
@@ -2116,6 +2231,7 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
             answer,
         } = request;
         let asked = Asked {
+            camera: Default::default(),
             mcp: value["method"] == "tools/call",
             request: value,
             at: Instant::now(),

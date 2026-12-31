@@ -176,7 +176,7 @@ pub struct Rules {
     #[serde(default)]
     selection: [u32; 10],
     #[serde(default)]
-    slides: [u32; 22],
+    slides: Vec<u32>,
     #[serde(default)]
     text_measure: u32,
     #[serde(default)]
@@ -2245,12 +2245,12 @@ unsafe extern "C-unwind" fn reference_properties(out: usize, class: usize) -> us
 
 static LAYOUT_OWNER: AtomicUsize = AtomicUsize::new(0);
 static LAYOUT_ANCESTOR: AtomicUsize = AtomicUsize::new(0);
-static LAYOUT_METHODS: OnceLock<[usize; 5]> = OnceLock::new();
+static LAYOUT_METHODS: OnceLock<([usize; 5], [usize; 3])> = OnceLock::new();
 
-pub fn install_layout_owner(base: usize, calls: [u32; 8]) {
+pub fn install_layout_owner(base: usize, rules: &crate::frame::Rules) {
     let Some([a, b, parent, methods @ ..]) = crate::fixed::sites(
         base,
-        calls,
+        rules.layout_owner,
         [
             0x652671e, 0x65269b3, 0x6524c9e, 0xf19a40, 0xf2f830, 0x830ce0, 0xa57010, 0x6524a70,
         ],
@@ -2263,7 +2263,8 @@ pub fn install_layout_owner(base: usize, calls: [u32; 8]) {
         unsafe { crate::frame::redirect_call(base, at, hook, &LAYOUT_OWNER) };
     }
     if crate::speed::Speed::LayoutAncestors.on() {
-        let _ = LAYOUT_METHODS.set(methods);
+        let fields = rules.layout_fields.unwrap_or([111, 0x1c0, 0x638]);
+        let _ = LAYOUT_METHODS.set((methods, fields.map(|d| d as usize)));
         // SAFETY: the recursive update of the parent in GuiBase2d's layout lookup.
         let hook = layout_ancestor as *const () as usize;
         unsafe { crate::frame::redirect_call(base, parent, hook, &LAYOUT_ANCESTOR) };
@@ -2323,7 +2324,8 @@ unsafe extern "C-unwind" fn layout_ancestor(object: usize) {
 
 /// How far above the object the first GUI is whose layout changed, 0 for its own.
 unsafe fn changed_layout(mut object: usize) -> Option<usize> {
-    let &[gui, base, default, empty, parent_lookup] = LAYOUT_METHODS.get().unwrap();
+    let &([gui, base, default, empty, parent_lookup], [slot, node_at, local]) =
+        LAYOUT_METHODS.get().unwrap();
     type Class = extern "C-unwind" fn() -> usize;
     // SAFETY: Studio tests the same class intervals before reading GuiObject's layout
     // or continuing to a GuiBase2d parent. Both classes are initialized by the caller.
@@ -2338,18 +2340,18 @@ unsafe fn changed_layout(mut object: usize) -> Option<usize> {
         };
         let mut above = 0;
         loop {
-            let node = word(object + 0x1c0);
+            let node = word(object + node_at);
             // LayoutDefault's type getter returns 1. Leave other layouts to Studio.
             if word(word(node) + 4 * 8) != default || !same_owner(node, object) {
                 return Some(above);
             }
             let link = *((node + 0x58) as *const [usize; 2]);
-            let lookup = word(word(object) + 111 * 8);
+            let lookup = word(word(object) + slot * 8);
             if !is_a(object, gui) {
                 // A layer collector's lookup returns an empty parent.
                 return (lookup != empty || link != [0, 0]).then_some(above);
             }
-            if lookup != parent_lookup || word(object + 0x638) != 0 {
+            if lookup != parent_lookup || word(object + local) != 0 {
                 return Some(above);
             }
             let parent = word(object + 0x60);
@@ -2360,7 +2362,7 @@ unsafe fn changed_layout(mut object: usize) -> Option<usize> {
                 || link[0] == 0
                 || link[0] == node
                 || link[1] == 0
-                || link != *((parent + 0x1c0) as *const [usize; 2])
+                || link != *((parent + node_at) as *const [usize; 2])
             {
                 return Some(above);
             }
@@ -3413,7 +3415,12 @@ pub fn install(base: usize, rules: &Rules) {
         }
         crate::hits::install(base, rules.gui_tree, rules.screen_gui);
         crate::selection::install(base, rules.selection);
-        crate::slides::install(base, rules.slides, rules.text_measure, rules.cursor_indices);
+        crate::slides::install(
+            base,
+            &rules.slides,
+            rules.text_measure,
+            rules.cursor_indices,
+        );
         crate::boards::install(base, rules.boards);
         crate::surfaces::install(base, rules.surfaces);
         if rules.worn_headset != 0 {

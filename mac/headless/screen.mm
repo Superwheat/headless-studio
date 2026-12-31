@@ -12,6 +12,7 @@
 
 extern "C" NSMutableDictionary *views;
 extern bool emitFile(NSData *, NSString *, uint64_t);
+extern void replyTo(NSNumber *, NSDictionary *);
 extern void startSound(unsigned long long);
 extern bool endSound(unsigned long long, uint64_t);
 struct QSize { int w, h; };
@@ -45,6 +46,14 @@ struct Shot {
 };
 static std::mutex guard;
 static std::vector<Shot> shots;
+// The host restores one viewport at a time and waits at most a second for it.
+struct Restore {
+    const void *layer;
+    unsigned width, height, left;
+    unsigned long long id;
+};
+static Restore restore;
+static std::atomic<uint64_t> restoreUntil;
 enum Phase { Idle, Preparing, Recording };
 static std::atomic<Phase> recording;
 static std::atomic<bool> loading, still;
@@ -87,7 +96,7 @@ void endTestRendering() {
     auto until = now() + 10000, previous = drawUntil.load();
     while (previous > until && !drawUntil.compare_exchange_weak(previous, until)) {}
 }
-bool rendererIdle() { return !recording && now() >= drawUntil; }
+bool rendererIdle() { return !recording && now() >= std::max(drawUntil.load(), restoreUntil.load()); }
 void releaseRenderer() { drawUntil = 0; }
 
 // Each floating dock and its embedded QEngineWidget share an object name. A
@@ -197,7 +206,7 @@ NSDictionary *screen(NSDictionary *request) {
         if (!enableRenderer(server)) return @{@"error": @"Studio could not start Metal"};
     }
 #endif
-    std::lock_guard<std::mutex> lock(guard);
+    std::unique_lock<std::mutex> lock(guard);
     // Nothing more is drawn of a panel that has closed. A film of it is what it has.
     if (request[@"closed"]) {
         for (auto it = shots.begin(); it != shots.end();) {
@@ -229,6 +238,7 @@ NSDictionary *screen(NSDictionary *request) {
         return @{};
     }
     auto name = viewport(request[@"panel"], server);
+    Restore resized{};
     for (NSNumber *key in views.allKeys) {
         NSView *view = views[key];
         bool capture = request[@"capture"];
@@ -256,6 +266,9 @@ NSDictionary *screen(NSDictionary *request) {
             [view setFrameSize:size];
             [view setBoundsSize:size];
             if (game || widget->length(1) != (int)w || widget->length(2) != (int)h) widget->setFixedSize(w, h);
+            if (!capture && [layer isKindOfClass:CAMetalLayer.class]) {
+                resized = {layer, w, h, 2, [request[@"id"] unsignedLongLongValue]};
+            }
         }
 #ifdef RENIUM_LAZY_VIEW
         extern void rememberSize(bool, unsigned, unsigned, bool);
@@ -275,6 +288,18 @@ NSDictionary *screen(NSDictionary *request) {
         ++picturesAsked;
         updateRecording();
         return @{@"sized": @(game && (w != usual[0] || h != usual[1]))};
+    }
+    if (resized.layer) {
+#ifdef RENIUM_LAZY_VIEW
+        extern unsigned restoreFrames(bool);
+        lock.unlock(); // Scripts can run as the camera changes.
+        resized.left = restoreFrames(server);
+        if (!resized.left) return @{};
+        lock.lock();
+#endif
+        restore = resized;
+        restoreUntil = now() + 1000;
+        return nil; // presented answers once the layout has caught up.
     }
     return request[@"capture"] ? @{@"error": @"Studio has no unique viewport for that capture"} : @{};
 }
@@ -308,11 +333,19 @@ static NSData *picture(id<MTLBuffer> pixels, size_t w, size_t h) {
     return data;
 }
 
-static void presented(id<CAMetalDrawable> frame, unsigned scene) {
+static void presented(id<CAMetalDrawable> frame, unsigned scene, uint64_t until) {
     const uint64_t drawn = clock_gettime_nsec_np(CLOCK_REALTIME);
     std::lock_guard<std::mutex> lock(guard);
     auto tex = frame.texture;
     auto time = now();
+    // Without an explicit layout the first frame sizes the camera, the next the GUI.
+    if (until && until == restoreUntil) {
+        if (time >= until) restoreUntil = 0;
+        else if (frame.layer == restore.layer && tex.width == restore.width && tex.height == restore.height && !--restore.left) {
+            restoreUntil = 0;
+            replyTo(@(restore.id), @{});
+        }
+    }
     // Copy before Metal recycles the drawable. Bound the outstanding encodes
     // so a slow destination cannot leave a whole movie in memory.
     static dispatch_semaphore_t slots = dispatch_semaphore_create(2);
@@ -355,9 +388,10 @@ static void presented(id<CAMetalDrawable> frame, unsigned scene) {
 }
 
 extern "C" void reniumDrawable(id<CAMetalDrawable> frame) {
-    if (!recording.load()) return;
+    auto until = restoreUntil.load();
+    if (!recording.load() && !until) return;
     unsigned seen = scenes[frame.layer == serverLayer];
     [frame addPresentedHandler:^(id<MTLDrawable> drawable) {
-        @autoreleasepool { presented((id<CAMetalDrawable>)drawable, seen); }
+        @autoreleasepool { presented((id<CAMetalDrawable>)drawable, seen, until); }
     }];
 }

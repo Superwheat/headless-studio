@@ -5,11 +5,15 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
+mod agent;
+mod docs;
 mod play;
+mod video;
 
 pub struct Studio {
     pub(super) id: String,
     images: Option<tempfile::TempDir>,
+    video: Option<video::Video>,
 }
 
 impl Studio {
@@ -17,6 +21,7 @@ impl Studio {
         Ok(Self {
             id: listen::token()?,
             images: None,
+            video: None,
         })
     }
 
@@ -125,6 +130,12 @@ pub(super) fn extend(list: &mut Vec<Value>, tool: Tool) {
     let string = json!({"type":"string"});
     let side = json!({"type":"string","enum":["Edit","Client","Server"]});
     let positive = json!({"type":"integer","minimum":1});
+    let strings = json!({"type":"array","items":string});
+    let sources = json!({"type":"array","items":{"type":"string","enum":["user","group","universe","creator_store"]}});
+    let number = json!({"type":"number","minimum":0});
+    let mut types = json!([
+        "Model", "Package", "Mesh", "MeshPart", "Image", "Decal", "Audio", "Video"
+    ]);
     list.extend([
         tool("list_roblox_studios", "List the Studio on this connection. Use its id as studio_id.", json!({}), &[]),
         tool("get_studio_state", "Get the open place, play state and available data models.", json!({}), &[]),
@@ -134,8 +145,20 @@ pub(super) fn extend(list: &mut Vec<Value>, tool: Tool) {
         tool("start_stop_play", "Start a solo playtest or stop testing and return to Edit.",
             json!({"is_start":{"type":"boolean"}}), &["is_start"]),
         tool("get_console_output", "Read the most recent Studio output, including previous commands.", json!({}), &[]),
+        tool("subagent", "Use Roblox TextGenerator to explore scripts and instances or drive a playtest. Sends the task and selected Studio results to Roblox. A test started by this tool stops when it finishes.",
+            json!({"subagent_type":{"type":"string","enum":["explore","playtest"]},"description":string,"task":string,"context":string}),
+            &["subagent_type","description","task"]),
         tool("store_image", "Keep a local PNG or JPEG up to 5 MiB for generation. Returns an IMAGEID_ URI.",
             json!({"filePath":string}), &["filePath"]),
+        tool("upload_image", "Upload images from HTTP or HTTPS URLs to the signed-in user's Roblox inventory. Returns each URL's rbxassetid.",
+            json!({"imagePaths":strings}), &["imagePaths"]),
+        tool("search_asset", "Search an inventory or the Creator Store. Auto checks the available sources in order. Prices in cents, audio durations in seconds.",
+            json!({"query":string,"scope":{"type":"string","enum":["auto","user","group","universe","creator_store"]},
+                "includeSources":sources,"excludeSources":sources,"groupId":string,"groupName":string,
+                "assetType":{"type":"string","enum":types},"maxResults":{"type":"integer","minimum":1,"maximum":20},
+                "priceFilter":{"type":"string","enum":["free","paid","all"]},"minPriceCents":number,"maxPriceCents":number,
+                "verifiedCreatorsOnly":{"type":"boolean"},"audioMinDuration":number,"audioMaxDuration":number,
+                "facets":strings,"tags":strings}), &[]),
         tool("script_read", "Read a script by dot path with line numbers. For an inclusive range set should_read_entire_file to false.",
             json!({"target_file":string, "should_read_entire_file":{"type":"boolean"},
                 "start_line_one_indexed":positive, "end_line_one_indexed_inclusive":positive, "datamodel_type":side}), &["target_file"]),
@@ -155,7 +178,12 @@ pub(super) fn extend(list: &mut Vec<Value>, tool: Tool) {
         tool("inspect_instance", "Read properties, attributes and child counts for instances at a dot path.",
             json!({"path":string,"datamodel_type":side}), &["path","datamodel_type"]),
     ]);
+    types.as_array_mut().unwrap().push("Animation".into());
+    list.push(tool("insert_asset", "Insert an asset into Edit under parentPath or Workspace. Supply assetType to skip the metadata lookup.",
+        json!({"assetId":string,"assetName":string,"assetType":{"type":"string","enum":types},"parentPath":string}), &["assetId"]));
     play::extend(list, tool);
+    docs::extend(list, tool);
+    video::extend(list, tool);
     for item in list {
         let name = item["name"].as_str().unwrap();
         if named(name) && name != "list_roblox_studios" {
@@ -180,7 +208,7 @@ impl Session {
         asked: &Asked,
     ) -> Result<Value, String> {
         let args = Value::String(a.to_string());
-        let prelude = include_str!("studio_path.luau");
+        let prelude = include_str!("../../renium-backend/src/studio_path.luau");
         let code = format!(
             "local op, a = {name:?}, game:GetService('HttpService'):JSONDecode({args})\n{prelude}\n{body}"
         );
@@ -219,6 +247,7 @@ impl Session {
             }
             "get_studio_state" => self.studio.describe(self.engine.is_some())?,
             "get_console_output" => json!({"text":self.engine()?.output.console()}),
+            "subagent" => self.subagent(a, asked)?,
             "start_stop_play" => {
                 if a["team_test"] == true || a.get("team_test_session_id").is_some() {
                     return Err("Team Test is not available here".into());
@@ -236,6 +265,34 @@ impl Session {
                 );
             }
             "store_image" => json!({"text":self.studio.store(text("filePath")?)?}),
+            "http_get" => json!({"text":docs::get(text("url")?,a)?}),
+            "skill" | "get_roblox_skill" => {
+                if let Some(guide) = docs::guide(text("skill_name")?) {
+                    json!({"text":guide})
+                } else {
+                    return self.tool("skill", a, asked);
+                }
+            }
+            "list_skills" | "list_roblox_skills" => {
+                let mut skills = docs::names().join("\n");
+                if self.engine.is_some() {
+                    let custom = self.tool("list_skills", a, asked)?;
+                    if let Some(names) = custom.about["text"].as_str().filter(|s| !s.is_empty()) {
+                        skills.push('\n');
+                        skills.push_str(names);
+                    }
+                }
+                json!({"text":skills})
+            }
+            "submit_feedback" => {
+                let feedback = text("feedback")?.trim();
+                if feedback.is_empty() || feedback.len() > 4000 {
+                    return Err("Supply a non-empty feedback message of at most 4000 bytes".into());
+                }
+                return self.tool(name, &json!({"feedback":feedback}), asked);
+            }
+            "screen_capture" => return self.screen_capture(a, asked),
+            "video_capture" => return self.video_capture(a, asked),
             "user_keyboard_input" | "user_mouse_input" => {
                 return self.tool("input", &play::input(name, a)?, asked);
             }

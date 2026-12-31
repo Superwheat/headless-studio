@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Makes the files of a release: the downloads, and what the copies that people have fetch by themselves. See docs/updates.md.
 
-    release.py pack OUT NUMBER OLDEST_STUDIO --windows DIR --linux DIR --mac KIT.tar.gz
+    release.py pack OUT VERSION OLDEST_STUDIO --windows DIR --linux DIR --mac KIT.tar.gz
     release.py sign OUT KEY.pem
 
-NUMBER is one more than that of the last release, OLDEST_STUDIO the oldest version this one works with. DIR of --windows holds
+VERSION is MAJOR.MINOR.PATCH, for example 5.1.0. OLDEST_STUDIO is the oldest Studio this release works with. DIR of --windows holds
 renium-headless.exe, renium-prep.exe, renium_backend.dll and libraries.txt (libraries.py), DIR of --linux is the folder renium-engine
-that linux/build.sh made with the same programs, KIT.tar.gz the archive of mac/headless/package.sh. Each has build.txt with that NUMBER.
+that linux/build.sh made with the same programs, KIT.tar.gz the archive of mac/headless/package.sh. Each has build.txt with the integer MAJOR * 1000000 + MINOR * 1000 + PATCH.
 `pack` needs Linux or a Mac, for the rights of the files. `sign` needs OpenSSL 3 and runs where the key is. It makes the file `feed`,
 without which nobody's copy takes this release. Then upload everything in OUT but `list` as one release."""
 import argparse, gzip, hashlib, io, json, os, re, stat, subprocess, sys, tarfile, tempfile, zipfile
@@ -56,10 +56,15 @@ def tarred(files):
 
 
 def pack(a):
-    if not 0 < a.number < 2**32 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", a.studio):
-        sys.exit("expected a positive build number and a dotted Studio version")
-    note = {"build.txt": f"{a.number}\n"}
-    listed = {"build": a.number, "studio": a.studio}
+    if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.(?:0|[1-9][0-9]{0,2})){2}", a.version):
+        sys.exit("expected MAJOR.MINOR.PATCH with minor and patch in 0..999")
+    major, minor, patch = map(int, a.version.split("."))
+    build = major * 1_000_000 + minor * 1_000 + patch
+    if not 5_001_000 <= build < 2**32 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", a.studio):
+        sys.exit("expected a release from 5.1.0 that fits in 32 bits and a dotted Studio version")
+    # Releases 1 through 5 read this integer from the signed list and the installed files.
+    note = {"build.txt": f"{build}\n"}
+    listed = {"build": build, "version": a.version, "studio": a.studio}
     sums = {}
 
     def put(name, data, *, update=False):
@@ -120,7 +125,7 @@ def sign(a):
 p = argparse.ArgumentParser(usage=__doc__)
 steps = p.add_subparsers(required=True)
 one = steps.add_parser("pack", usage=__doc__); one.set_defaults(do=pack)
-one.add_argument("out", type=Path); one.add_argument("number", type=int); one.add_argument("studio")
+one.add_argument("out", type=Path); one.add_argument("version"); one.add_argument("studio")
 for system in ("windows", "linux", "mac"): one.add_argument(f"--{system}", type=Path, required=True)
 two = steps.add_parser("sign", usage=__doc__); two.set_defaults(do=sign)
 two.add_argument("out", type=Path); two.add_argument("key")

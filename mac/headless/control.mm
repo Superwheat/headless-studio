@@ -153,6 +153,7 @@ static std::atomic<long> ending; // the exit code, -1 while the question is open
 constexpr pid_t NOBODY = INT_MAX;
 static bool isDialog(NSTask *task) { return [task.launchPath hasSuffix:@"/NativeDialog"]; }
 extern "C" bool driverGone();
+extern "C" bool testRemains();
 static bool isOpen() {
     long button;
     if (ending < 0 && driverGone()) ending = 1; // Yes, stop it
@@ -325,6 +326,12 @@ static QAction *enabledAction(const char *id) {
     a->setEnabled(true);
     a = action(soloSwitch);
     return a && a->isEnabled() ? a : nullptr;
+}
+
+extern "C" void stopPlaying() {
+    auto stop = enabledAction("simulationResetAction");
+    if (!stop) stop = enabledAction("cleanupServersAndPlayersAction");
+    if (stop) stop->activate(QAction::Trigger);
 }
 
 static void sendKey(QObject *w, int code, int modifiers, const Array &text) {
@@ -911,6 +918,11 @@ static NSDictionary *execute(NSDictionary *request) {
 #ifdef RENIUM_LAZY_VIEW
     extern bool renderersGone(), testTaken();
     if (request[@"testing"]) return @{@"testing": @(testTaken())};
+    if (request[@"endTest"]) {
+        bool waiting = testRemains();
+        if (waiting) stopPlaying();
+        return @{@"waiting": @(waiting)};
+    }
     if (request[@"recover"]) {
         // What this prepares is for the caller's own test, and Studio won't take that beside another one.
         if (testTaken()) return @{@"testing": @YES};
@@ -954,6 +966,12 @@ bool emitFile(NSData *bytes, NSString *file, uint64_t drawn) {
         !rename(part.fileSystemRepresentation, out.fileSystemRepresentation);
 }
 
+void replyTo(NSNumber *number, NSDictionary *result) {
+    NSString *file = [NSString stringWithFormat:@"reply-%@.json", number];
+    NSData *reply = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+    emitFile(reply, file, 0);
+}
+
 extern "C" void reniumCommand(NSString *recovery) {
     @autoreleasepool {
         if (recovery) {
@@ -975,8 +993,6 @@ extern "C" void reniumCommand(NSString *recovery) {
         if (!bytes) return;
         NSDictionary *request = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
         NSDictionary *result = execute(request);
-        NSString *file = [NSString stringWithFormat:@"reply-%@.json", request[@"id"]];
-        NSData *reply = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
-        emitFile(reply, file, 0);
+        if (result) replyTo(request[@"id"], result);
     }
 }

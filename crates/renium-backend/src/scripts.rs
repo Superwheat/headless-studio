@@ -36,9 +36,17 @@ macro_rules! services {
 
 // Engine prompts and settings still apply without the shell's editing tools.
 const HEADLESS_SERVICES: &str = services!(
+    include_str!("studio_path.luau"),
+    "\n",
     include_str!("studio_tools.luau"),
     "\n",
+    include_str!("gen3d_mesh.luau"),
+    "\n",
     include_str!("generation.luau"),
+    "\n",
+    include_str!("studio_assets.luau"),
+    "\n",
+    include_str!("studio_assistant.luau"),
     "\nserve('mcp', function(request, a) reply(request, {Mcp = studioTool(a.name, a.args, event)}) end)\nend)();(function()\n",
     include_str!("dialog.luau"),
     "\nend)();(function()\n",
@@ -109,6 +117,8 @@ const SERVICES: &str = services!(
     include_str!("wind_control.luau"),
     "\n",
     include_str!("pivot.luau"),
+    "\n",
+    include_str!("gen3d_mesh.luau"),
     "\n",
     include_str!("gen3d_export.luau"),
     "\n",

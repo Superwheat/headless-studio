@@ -356,17 +356,6 @@ do
 		return parts
 	end
 
-	local function applyMesh(target,source,restore)
-		local size,collision,render=target.Size,target.CollisionFidelity,target.RenderFidelity
-		target:ApplyMesh(source)
-		target.Size=size
-		if target.CollisionFidelity~=collision then target.CollisionFidelity=collision end
-		if target.RenderFidelity~=render then target.RenderFidelity=render end
-		local appearance=source:FindFirstChildOfClass("SurfaceAppearance")
-		local old=target:FindFirstChildOfClass("SurfaceAppearance")
-		if old and (appearance or restore or source.TextureContent.SourceType~=Enum.ContentSourceType.None) then old.Parent=nil end
-		if appearance then appearance.Parent=target end
-	end
 
 	-- PartReinsert. Suspend affected joints while changing endpoints, and
 	-- record property edits in order so reverting restores the original graph.

@@ -61,7 +61,11 @@ if [ "$1" != --other ] && ! fetched; then for n in $(builds); do b=$B/$n; [ "$n"
 
 case $1 in
   --help|-h) cat "$H/lib/help.txt"; exit;;
-  --version) if [ -e "$H/app/build.txt" ]; then echo "Headless Studio $(number "$H")"; else echo "Headless Studio, compiled from its source"; fi; exit;;
+  --version)
+    n=$(number "$H")
+    if [[ $n =~ ^[1-9][0-9]{6,9}$ ]]; then n=$((n / 1000000)).$((n / 1000 % 1000)).$((n % 1000)); fi
+    if [ "$n" = 0 ]; then echo "Headless Studio, compiled from its source"; else echo "Headless Studio $n"; fi
+    exit;;
 esac
 
 # Only our own Wine, whatever else is set up on this machine.
@@ -89,8 +93,33 @@ if [ "$1" = --other ]; then
 fi
 : > "$LOG"; exec 9> "$D/setup.lock"
 setup_lock 9 || stopped
+# Skip the system's Vulkan probe on a NixOS server without a card or a chosen driver.
+if [ -d /run/opengl-driver/share/vulkan/icd.d ] &&
+   [[ -d /dev/dri || -c /dev/nvidiactl || -n "$VK_DRIVER_FILES$VK_ICD_FILENAMES$VK_ADD_DRIVER_FILES" ]]; then
+  # NixOS keeps the loader among the drivers' dependencies. Ask Nix only when the driver set changes.
+  if ! read -r drivers loader 2> /dev/null < "$D/nix-vulkan" || [ ! "$drivers" -ef /run/opengl-driver ] || [ ! -r "$loader/libvulkan.so.1" ]; then
+    drivers=$(readlink -f /run/opengl-driver) loader=
+    for p in "$drivers" /run/current-system/sw $(nix-store -qR "$drivers" 2> /dev/null | grep -F -- -vulkan-loader-); do
+      [ -r "$p/lib/libvulkan.so.1" ] || continue
+      loader=$p/lib
+      echo "$drivers $loader" > "$D/nix-vulkan"
+      break
+    done
+  fi
+  [ -z "$loader" ] || export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$loader
+  # NVIDIA 580 needs Mesa alongside it to advertise VK_EXT_headless_surface.
+  if [ -n "$RENIUM_LAVAPIPE" ] && [ -e "$drivers/lib/libGLX_nvidia.so.0" ] && [ ! -e "$drivers/lib/libvulkan_lvp.so" ]; then
+    export VK_ADD_DRIVER_FILES=${VK_ADD_DRIVER_FILES:+$VK_ADD_DRIVER_FILES:}$RENIUM_LAVAPIPE
+  fi
+fi
 # Before half a gigabyte is loaded for a system it cannot run on
-same_wine "$H" || wine --version > /dev/null 2>> "$LOG" || fail "Headless Studio cannot run on this Linux. It needs glibc 2.31 or newer, as in Ubuntu 20.04 and Debian 11." "What happened is written in $LOG"
+same_wine "$H" || wine --version > /dev/null 2>> "$LOG" || {
+  if [ $? = 127 ] && grep -qsx 'ID=nixos' /etc/os-release; then
+    p="nix-ld (programs.nix-ld.enable = true)"
+    fail "Headless Studio needs the program $p, which is not installed here."
+  fi
+  fail "Headless Studio cannot run on this Linux. It needs glibc 2.31 or newer, as in Ubuntu 20.04 and Debian 11." "What happened is written in $LOG"
+}
 read -r P W < "$H/package.txt"
 # Two unpacked releases can run together. Neither may replace the other's prepared Studio.
 if [ "$APP" = "$D/headless" ]; then

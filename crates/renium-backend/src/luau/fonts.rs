@@ -11,7 +11,7 @@ pub struct Rule {
     new: usize,
     has: usize,
     get: usize,
-    missing: usize,
+    missing: Option<usize>,
     load: usize,
     skip: usize,
     mark: usize,
@@ -33,13 +33,13 @@ pub(super) fn install(base: usize, rule: Option<Rule>) {
             &mut rule.new,
             &mut rule.has,
             &mut rule.get,
-            &mut rule.missing,
             &mut rule.load,
             &mut rule.typesetter,
             &mut rule.later,
         ] {
             *f += base;
         }
+        rule.missing = rule.missing.map(|at| base + at);
         // SAFETY: a jump of six bytes, and a function of eight with two free ones behind it, changed
         // before a place opens. `jrcxz 7`: a layer without a picture has nothing to mark.
         unsafe {
@@ -126,15 +126,17 @@ unsafe fn fetch(rule: &Rule, game: usize) -> Option<usize> {
     // SAFETY: functions of the engine, called as its pictures call them.
     unsafe {
         let modules = *((game + rule.modules) as *const usize) & !7;
-        let [new, has, missing] =
-            [rule.new, rule.has, rule.missing].map(|f| std::mem::transmute::<usize, Ask>(f));
+        let [new, has] = [rule.new, rule.has].map(|f| std::mem::transmute::<usize, Ask>(f));
         let get: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(rule.get);
         let load: unsafe extern "C" fn(usize) = std::mem::transmute(rule.load);
         if !new(0) || !has(modules) {
             return None;
         }
         let fonts = get(modules);
-        if missing(fonts) {
+        if rule
+            .missing
+            .is_none_or(|at| std::mem::transmute::<usize, Ask>(at)(fonts))
+        {
             load(fonts);
         }
         Some(fonts)

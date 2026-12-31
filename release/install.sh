@@ -91,16 +91,19 @@ main() {
   [ -f "$launcher" ] && [ -s "$launcher" ] && [ -x "$launcher" ] || stop "$file has no executable launcher."
 
   if [ "$(uname -s)" = Darwin ]; then
+    n=$(cat "$kit/build.txt")
     "$launcher" --install
   else
     for part in app/build.txt app/renium-headless.exe app/renium_backend.dll lib/renium-prep lib/renium-setup package.txt; do
       [ -f "$kit/$part" ] && [ -s "$kit/$part" ] || stop "$file is missing $part."
     done
+    n=$(cat "$kit/app/build.txt")
     replace
   fi
 
   ln -sfn "$to/renium-headless" "$bin/renium-headless"
-  echo "Installed Headless Studio in $to"
+  if [ "$n" -ge 1000000 ]; then n=$((n / 1000000)).$((n / 1000 % 1000)).$((n % 1000)); fi
+  echo "Installed Headless Studio $n in $to"
   case :$PATH: in *:"$bin":*) ;; *)
     case ${SHELL:-} in */zsh) rc=${ZDOTDIR:-$HOME}/.zshrc;; */bash) rc=$HOME/.bashrc;; *) rc=$HOME/.profile;; esac
     line='export PATH="$HOME/.local/bin:$PATH"'

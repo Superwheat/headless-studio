@@ -24,7 +24,11 @@ Point an MCP client at `renium-headless`. Roblox's separate `StudioMCP.exe` is o
 With Studio 0.751.0.7511605 on Windows, that program answered `initialize` but listed no tools while a
 headless place was open in a fresh profile.
 
-The same server accepts Studio's tool names alongside the original requests. Call
+The same server accepts most of the tool names of Studio's own server alongside the original
+requests. Not there yet are `generate_scene`, `segment_mesh`, `auto_setup_avatar`,
+`generate_animation_from_video`, `create_skill`, `edit_skill`, `get_best_practices`,
+`request_permission_change` and the names for plugin windows, which have
+requests of their own here. Call
 `list_roblox_studios` and use the returned `studios[0].id` as `studio_id` on this connection.
 Each driver has its own ID and can open one place. `get_studio_state` reports the available
 data models. For example, with a place open, call `execute_luau` with `datamodel_type` set
@@ -34,13 +38,59 @@ starts a Solo test where `Client` and `Server` are available. Send false to stop
 `store_image` takes a local `filePath` to a PNG or JPEG up to 5 MiB. Its `IMAGEID_` reference
 lasts until the driver exits.
 
+`search_asset` looks in the user's inventory, the owning group, the current experience
+and the Creator Store. Set `scope` to search just one. In Edit, pass a result's
+`assetId`, `assetType` and name as `assetName` to `insert_asset`. It inserts at
+`parentPath` or Workspace and sandboxes imported scripts. It never buys an asset.
+`upload_image` accepts HTTP or HTTPS URLs in `imagePaths`, uploads to the signed-in
+user's inventory and returns a map from each URL to its `rbxassetid://` URI.
+
 With a place open in Edit, `generate_mesh` takes a `textPrompt` or a stored `hintImage`
-and inserts a textured model in Workspace. `generate_material` makes a MaterialVariant
-in MaterialService. For example, give it `materialDescription` "Weathered limestone",
+and inserts a textured model in Workspace. `generate_material` puts the generated
+variants in MaterialService and returns the first variant's `BaseMaterial` and `Name`.
+For example, give it `materialDescription` "Weathered limestone",
 `baseMaterial` "Limestone", `materialPattern` "Regular" and `materialId` "Weathered".
+If Studio reports "Job polling limit reached", the tool uses Roblox's texture
+generator on a square tile instead. This uploads a private mesh and model, uses
+texture generation quota and returns one variant with a `textureGenerationId`.
+Other errors, including permissions and quota errors, are returned directly.
 Use the returned `BaseMaterial` and `Name` as a part's Material and MaterialVariant.
-In our tries on 31 December 2026 Roblox never finished a material, also when Studio's own `MaterialGenerationService`
-asked for it. Such a job stays `Running`.
+`generate_texture` takes a `textPrompt`, a stored `hintImage` or both. Pass the
+`instance_path` of a MeshPart or a Model, or select one in Studio. The tool uploads
+the meshes to Roblox and applies the result in place. `model` defaults to `Quality`
+for PBR textures. Choose `Fast` for a color map only.
+`generate_procedural_model` takes a `prompt` and an optional `attachedImageUri` from
+`store_image`. For specific parts, set `segmentation` to `explicit` and give `partNames`
+such as `"seat,legs,back"`. Edit the resulting ProceduralModel's Size or attributes to
+regenerate the parts locally. Its generator runs in Studio's script sandbox.
+
+`generate_animation` takes a `textPrompt` or the `inputAssetId` of an R6 animation
+to convert. An optional `duration` is in seconds, up to 10. The R15 clip goes in
+`ServerStorage.RBX_ASSISTANT_ANIMGEN` and, with an `instance_path` to an R15 rig, in
+that rig's animation saves. The result includes `clipPath`, Studio's generated
+`fbxFilePath` and either `publishedAssetId` or the reason the upload failed in
+`publishError`. Studio can leave the FBX in the working directory.
+
+`generate_avatar` inserts an R15 rig in Workspace from a `textPrompt` or a stored
+`attachedImageUri`. Set `avatarName` to name the rig. The default `npc` pipeline
+includes clothing, and `modesty` creates a body to dress separately. This can take
+more than ten minutes. With `"async":true`, the wait response includes `progress`
+from zero to one when Studio reports it.
+
+Headless Studio enables [animation generation](https://devforum.roblox.com/t/studio-beta-generate-r15-animations-from-a-prompt-plus-optional-r6-motion-rebuilder/4977709)
+in its prepared engine without changing the desktop Studio profile.
+When the [Prompt-to-Avatar](https://devforum.roblox.com/t/studio-beta-generate-game-characters-with-prompt-to-avatar/4964945)
+beta is off or returns `STAGE_FAILED` or `INTERNAL_ERROR`, Headless Studio uses
+Roblox mesh generation and Studio's Avatar Setup.
+This uses mesh generation quota, uploads a private character model and returns
+`"autoSetup":true`. For a reference image, use a single front-facing character with
+the arms away from the torso. If you also supply text or choose `modesty`, this
+route asks Roblox for an image preview to apply the changes before making the
+mesh. The preview can change facial features, and any clothing it keeps becomes
+part of the generated texture.
+
+Save advanced R15 rigs (`r15Plus`) as `.rbxl`. Studio can drop the
+`HumanoidRigDescription` when it reopens an XML place.
 
 Generation sends the prompt and any reference to Roblox under the signed-in creator's
 account. Roblox's permissions and generation quotas apply. By default the call waits
@@ -60,6 +110,30 @@ inspection is JSON. See `tools/list` for the argument shapes and limits.
 A keyboard action with an `instance_path` clicks the target first. For a plugin panel use
 `plugin_gui_id` and the coordinates from `look`. `character_navigation` walks the client
 to a part, a model or coordinates along a path computed by Studio.
+
+`screen_capture` returns the PNG and echoes `capture_id`. To take a temporary view,
+pass both `camera_position` and `look_at_position` as arrays of three coordinates.
+In a playtest, call `video_capture` with `datamodel_type` set to `Client` and `is_start`
+true, issue input or other commands, then send false to get `artifacts.video`.
+The silent AVI contains PNG frames at 15 fps, up to 30 seconds. Keep or delete the
+returned files as you would with `capture`.
+
+`http_get` reads Roblox Creator docs and LibMP Markdown or `llms.txt`. A `query`
+returns matching lines with `context_lines` on each side, three by default. Set
+`return_full` for the whole matching page. `list_skills` and `skill` (also
+`list_roblox_skills` and `get_roblox_skill`) provide Headless Studio's own guides
+under the familiar names. With a place open they can also read enabled Assistant
+skills from the account. `submit_feedback` sends the supplied text to Roblox
+through Studio. Keep personal data, credentials and project code out of it.
+
+`subagent` takes `subagent_type`, `description`, `task` and optional `context`.
+`explore` searches the tree and scripts. `playtest` can walk, click, type and
+inspect the running client. It leaves an existing test running and stops a
+test it starts itself. This tool sends the task and selected results, including
+source when read, to Roblox TextGenerator. Each task has up to twelve steps.
+The model can select only these operations. It cannot run arbitrary Luau,
+edit scripts, publish or call other agents. Verify the generated report.
+It often gives no answer yet: most of our tries ended without one.
 
 **Where it is.** After the [installation](../README.md#install) the command `renium-headless` works in every new terminal.
 
@@ -149,7 +223,7 @@ player’s name and the height. These replies came from a Linux run with paths s
 
 | Method | Does |
 |---|---|
-| `open`, `save`, `close` | One place at a time. `open` takes a `path`, or the `placeId` of a published place, and answers like `status`. Passing `universeId` as well skips the lookup on Roblox. With its `version` too, an older one of a published place opens, as a copy of its own. A file that is empty, cut off or no place at all is refused before an engine starts. With `changes`, the copy that an earlier session of the place at `path` left with what was not saved, the place opens with those changes, still unsaved, and its file stays as it is until a `save`; another Studio isn't warned before that `save` that the place is open here. `save` with a `path` writes to that file, which is the place's file from then on, and answers with that `place`: a name without a place's ending gets `.rbxl`. A place opened from Roblox has no file, so its first `save` needs the `path`; what is on Roblox stays as it is until `publish`. While Studio writes its own recovery copy, a `save` waits for that; ordinary Studio refuses it then. During a test it saves the place as it is in Edit, without what the test changed. `close` does not save the place. It ends a test first, as the program does when it exits on its own. Studio gives the game about 30 s to finish. Time spent in `PlayerRemoving` can leave less for `BindToClose`. The `close` reply includes any output still waiting, even if the game printed it after `stop` returned. When Studio logs a failed or timed-out close handler, its error appears in the server output. `close` ends a running test that stays unresponsive for 12 s. |
+| `open`, `save`, `close` | One place at a time. `open` takes a `path`, or the `placeId` of a published place, and answers like `status`. Passing `universeId` as well skips the lookup on Roblox. With its `version` too, an older one of a published place opens, as a copy of its own. A file that is empty, cut off or no place at all is refused before an engine starts. With `changes`, the copy that an earlier session of the place at `path` left with what was not saved, the place opens with those changes, still unsaved, and its file stays as it is until a `save`; another Studio isn't warned before that `save` that the place is open here. `save` with a `path` writes to that file, which is the place's file from then on, and answers with that `place`: a name without a place's ending gets `.rbxl`. A place opened from Roblox has no file, so its first `save` needs the `path`; what is on Roblox stays as it is until `publish`. While Studio writes its own recovery copy, a `save` waits for that; ordinary Studio refuses it then. During a test it saves the place as it is in Edit, without what the test changed. `close` does not save the place. It ends a test first, as the program does when it exits on its own. Studio gives the game about 30 s to finish. Time spent in `PlayerRemoving` can leave less for `BindToClose`. The `close` reply includes any output still waiting, even if the game printed it after `stop` returned. When Studio logs a failed or timed-out close handler, its error appears in the server output. `close` asks Studio to stop the test even when a script won’t yield. |
 | `publish` | Sends the open place to Roblox as a new version, as Publish to Roblox does, and answers once Roblox has it. With `"live":false` as Save to Roblox: players keep the version they have. It goes to where the place was opened from, or to the `placeId` and `universeId` given with it, which it replaces; a local file or an older version needs them. A file or a published place that was sent to another one stays open as what it was: `save` and a `publish` without numbers go where it is from, and its changes stay `unsaved` until then. An older version becomes the place it was sent to. An error during a test, and with Roblox's reason when it does not take the place. It has ten minutes unless a `timeout` says otherwise. After a timeout the place may still get there. The next `publish` or `teamCreate` waits for that result within its own timeout. |
 | `teamCreate` | Turns Team Create `on` or off for the open published place; Studio then opens it again from Roblox. See Published places below. |
 | `secrets` | Outside a test, list or update the open experience's local secrets. Studio shares them on this computer for this account. The test server can use them with `HttpService:GetSecret`. Use `{"set":[{"name":"key","value":"example","domain":"api.example.com"}]}` to add a secret. An existing secret keeps its value or domain if omitted. Use `{"remove":["key"]}` to delete it. Replies contain only names and domains, as in `{"secrets":[{"name":"key","domain":"api.example.com"}]}`. |
@@ -381,12 +455,15 @@ closed script even with that option.
 
 ### Signing in from a terminal
 
-When nobody is signed in, `open` fails and says so. Studio itself opens no place without a sign-in. When there was one and
-Roblox no longer takes it, it says that instead. Roblox can end the Studio sign-ins on an account's other computers
-when somebody signs in on a new one, so this can happen without a fault here; ordinary Studio is signed out the same way.
+When nobody is signed in, `open` fails and says so. If Roblox rejects a saved sign-in, run
+`renium-headless --sign-in` and reopen the place. Studio can renew a sign-in successfully and still
+get a 401 when it checks who is signed in. If Studio then needs a new login, Headless reports the
+rejection without restarting Studio. A 401 for a particular place or version alone does not mean this.
+
+Roblox can end the Studio sign-ins on an account's other computers when somebody signs in on a new one.
 Each time we saw it, the new sign-in was one with a code. Those through a browser ended none.
 
-On Windows, if Studio asks to sign in again while a place is open, `status` includes `"signed_out":true`
+On Windows and Linux, if Studio asks to sign in again while a place is open, `status` includes `"signed_out":true`
 and the driver reports a warning in `output`. Save your changes to a local file, sign in again and reopen the place.
 
 A local open still needs Roblox to answer. Until it does, `open` tries again every second or two,
@@ -863,7 +940,10 @@ For example, replace 123 with the open experience's universe id and pass the req
 
 Studio authorizes the call. Supply no API key or headers. The endpoint is a path under
 `https://apis.roblox.com` including its query string. For POST, PUT or PATCH, `body` is a
-JSON string. Writes affect live data. The result includes `statusCode`, `success`, and `body`.
+JSON string. With `bodyEncoding` set to `multipart`, it holds a JSON object of form fields.
+Pass up to five assets in `files`, each with a field `name`, an absolute `path` and an optional
+`contentType`. This selects multipart automatically. The user approves upload folders in Studio.
+Writes affect live data. The result includes `statusCode`, `success`, and `body`.
 Use pagination when `truncated` is true. If Studio lacks MCP permissions or denies a scope,
 the request fails without trying another way to sign it.
 Uploading a file (a multipart body) does not work yet.
@@ -936,12 +1016,14 @@ other places end too, and Roblox makes no version of them: the place there lacks
 Ordinary Studio then has these changes only in the local copy that its window offers, and headless only in its own
 copy. So after `Team Create ended for this editor`, compare the copy with the place before you go on.
 
-When everybody has left, Roblox makes a version of the session within a second, and the next session should begin with
-that one. For about 15 s after a session began, Roblox often gives the next one the version before, and now and then it
+When the last editor leaves Team Create, Roblox can add a version even if nobody edited the place. If you only
+looked, headless closes without requesting a save or waiting for the next version.
+
+For about 15 s after a session began, Roblox often starts the next session with the previous version. Sometimes it
 still does so a minute later. Such a session lacks the last changes, and when it ends, its state becomes the newest
 version. The changes are then only in the place's version history. Here `close`, and the end of the program, first save
-what changed as a version and return no sooner than 20 s after the session began. They wait as long after a `publish` in
-the session, or when Team Create was switched off since then. If Studio cannot confirm that save, the editor still
+what changed as a version and return no sooner than 20 s after the session began. The same wait applies if you saved
+a version, published or switched off Team Create in that session. If Studio cannot confirm the save, the editor still
 closes and `close` returns the error. Opening the place again immediately can then lose changes.
 Switching Team Create off opens the last version too, so what changed is saved first. Switching it on within 20 s of the
 start of the last session waits for the rest of them.
@@ -965,6 +1047,19 @@ Run had no player. The player tests saved once on leaving and once in `BindToClo
 handler raised an error. This included closing Solo directly and a separate player leaving before the server stopped.
 In another Solo test, a second Play timed out during shutdown. Closing then still let the first game save after 17 s.
 We removed the test entries and their versions and switched Studio API access back off.
+
+On Windows and under Wine we killed the driver during Solo and during a server test. We also triggered the
+low-memory stop in a server test. In all three cases a fresh session read back one write from `PlayerRemoving`
+and one from `BindToClose` at Roblox. This needs the Studio processes to stay alive while the game saves.
+
+A published game can also save only in `PlayerRemoving`. In Solo and with a separate server on Windows,
+under Wine and on the Mac we first opened the store 28 s into that handler. The next Play read the write
+at Roblox before the editor closed. On all three systems a short write in a separate server took 1 to 2 s to stop.
+
+If a game queues saves for a background loop, wait for that queue to drain in `BindToClose`. The server can
+close before the loop runs again once the handlers have returned. If Studio cannot tell which handlers
+are still running, Stop can take about 29 s. A script error, a failed request, Studio's own time limit or
+a forced exit of Studio itself can still lose a save.
 
 ## When an engine takes too much
 
@@ -1062,10 +1157,10 @@ made in the other station left nothing behind. Where Windows refuses that statio
 
 **Beside a normal Studio.** Read in the engine's code, not run. While both run, they renew the sign-in under a
 mutex of Studio's own; the one that has to wait takes the new one from the other. Headless can not sign
-anybody out: its sign-out does nothing, and the saved sign-in can not be deleted by it. Studio's own reasons for it, a failed login or a cookie that Roblox does not know any
-more, lead to a new try and a renewal first. A
-normal Studio in which rbx works takes the same turns as headless. What is left is one without rbx that
-starts within the same second. If headless is the one refused then, it tries again; Studio may ask for a sign-in.
+anybody out: its sign-out does nothing, and the saved sign-in can not be deleted by it. A normal Studio in which rbx
+works takes the same turns as headless.
+When another Studio renews at the same time, Headless can retry a refused renewal once.
+If Roblox rejects the saved user and Studio asks for a new sign-in, Headless reports it right away.
 
 **Losing the connection.** The open place stays usable, see
 [without a connection](#without-a-connection-on-a-bad-one-and-behind-a-proxy). Keep a local copy, since nothing can be
@@ -1485,8 +1580,8 @@ a renderer.
 - A texture pack for a `SurfaceAppearance` can lose its last task when a test ends.
   Studio kept the whole place waiting for that pack. Once only the pack queue and
   the scheduler hold the closed place, the editor removes its empty queue and the
-  scheduler lets go. If uploads outlast the first two checks, the editor checks
-  again while returning fiber stacks, even when commands keep Edit awake.
+  scheduler lets go. The editor checks for the last upload even after the
+  final heap pass or while another test is running.
   In a Solo that stored 100 MB on `game` and stopped while
   80 appearances loaded, the editor settled at 116 MiB instead of 231 on Windows
   and 97 MiB instead of 204 on Linux.

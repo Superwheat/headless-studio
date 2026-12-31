@@ -6,6 +6,29 @@ while not test:GetAttribute("ReniumProcess") do test:GetAttributeChangedSignal("
 local process = test:GetAttribute("ReniumProcess")
 local edit = test.EditModeActive
 local side = if edit then "edit" elseif run:IsClient() then "client" else "server"
+
+-- A player can open the game's first store after yielding in PlayerRemoving.
+-- Studio closes as soon as the last BindToClose returns. If the server
+-- didn't see the stop coming, give those scripts their full time.
+-- touchDate in view.mm answers these queries without yielding.
+local beforeLeave
+if side == "server" and not run:IsRunMode() then
+	local players = game:GetService("Players")
+	local left, tracked
+	beforeLeave = function()
+		if not left and game.GameId ~= 0 then os.date("!", 2 ^ 61 + 1024) end
+	end
+	players.PlayerAdded:Connect(beforeLeave)
+	players.PlayerRemoving:Connect(function()
+		if not left then tracked = os.date("!", 2 ^ 61) end
+		left = os.clock()
+	end)
+	game:BindToClose(function()
+		if game.GameId == 0 then return end
+		repeat task.wait(.05) until not left or os.clock() - left >= 29
+			or tracked and os.date("!", 2 ^ 61 + 512)
+	end)
+end
 if side == "client" then
 	local players = game:GetService("Players")
 	while not players.LocalPlayer do players:GetPropertyChangedSignal("LocalPlayer"):Wait() end
@@ -436,6 +459,8 @@ local function command(c)
 		-- wrong side.
 		task.wait()
 		repeat task.wait() until not switch or hasCommandBar() or os.clock() >= deadline
+		-- A command can start long-lived scripts after the players join.
+		if beforeLeave then beforeLeave() end
 		if not result[1] then error(result[2], 0) end
 		return result[2]
 	elseif c.prepare ~= nil then
@@ -588,7 +613,7 @@ end
 -- instances of this plugin, leaving the game's replication tree alone.
 -- Leave first use of the service in Edit to the place's plugins until Play.
 local connections = if edit then nil else game:GetService("PluginConnectionService")
-local solo
+local solo, soloLevel
 local function relayClients()
 	if connections then return end
 	connections = game:GetService("PluginConnectionService")
@@ -610,7 +635,13 @@ local function relayClients()
 		local bound = conn:BindToMessage(function(message)
 			if not pid then
 				pid = http:JSONDecode(message).pid or 0
-				if pid == 0 then solo = conn else players[pid] = conn end
+				if pid == 0 then
+					solo = conn
+					local level = soloLevel()
+					if level ~= 0 then conn:SendMessage(H:JSONEncode({soloLevel = level})) end
+				else
+					players[pid] = conn
+				end
 			end
 			if pid ~= 0 and not listening then
 				listening = true
@@ -676,6 +707,7 @@ if side == "client" then
 	end
 	conn:BindToMessage(function(message)
 		local c = http:JSONDecode(message)
+		if c.soloLevel then return playQuality(c.soloLevel, true) end
 		if c.stopping then
 			stopping = true
 			limit()
@@ -687,7 +719,7 @@ if side == "client" then
 	return
 elseif edit then
 	local restoreQuality
-	restoreQuality, waitForSlider = watchQuality("mac")
+	restoreQuality, waitForSlider, soloLevel = watchQuality("mac")
 	run:GetPropertyChangedSignal("RunState"):Connect(function() post(encode({ flush = true })) end)
 	-- Another plugin (including rbx) can start Play without a host request.
 	test:GetPropertyChangedSignal("EditModeActive"):Connect(function()

@@ -94,10 +94,14 @@ To interrupt a running driver, use Ctrl+C or send SIGTERM to the driver. It lets
 finish and asks Studio to close, with `--try` too. A listener uses its usual idle recovery for unsaved edits.
 SIGTERM to the editor's own process makes it write the unsaved edits to its recovery copy and end. The driver
 answers as after a crash, with the path of the copy. A server or client of a test ends at once.
-During `--sign-in` you can cancel a pending browser prompt. If the browser has already
-answered, the driver gives Studio up to 30 seconds to finish opening before shutting down.
+During `--sign-in` you can cancel a pending browser prompt. If the browser helper closes its pipe
+without returning a sign-in link, the driver reports the failure. Once the browser has answered,
+the driver gives Studio up to 30 seconds to finish opening before shutting down.
 If an `open` deadline expires during startup, the driver answers first and then gives Studio
 up to 30 seconds from launch to accept the close request.
+
+Keep `home` inside the bundle folder. A link pointing outside it puts the saved sign-in beyond
+Studio's sandbox, and the launcher reports this before starting Studio.
 
 **One sign-in for many engines.** All engines of a private home share its sign-in: the sessions that
 run beside each other, and the server and clients of a test. Roblox takes a token for a renewal only
@@ -127,8 +131,12 @@ The driver's `curl` takes the same proxy as Studio, and Studio reaches the drive
 **A renewal that fails.** After any failed step of its login, even a 429, Studio by itself asks Roblox to cancel the saved
 sign-in (`/oauth/v1/token/revoke`), and then the next Studio is signed out for good. `startRequest` sends that request
 nowhere, except during `--sign-in`. A Studio renews only as it starts, when its token lasts for less than a minute. One that
-stays open does not (0.751: the settings for it are there, but nothing reads them). `open` says "Mac Studio is signed out" only when Roblox refused the sign-in
-(400, 401, 403) or none is saved.
+stays open does not (0.751: the settings for it are there, but nothing reads them).
+
+A successful renewal does not always mean Roblox accepts the saved user. If Studio reports a rejected
+cookie and asks for a login page, `open` and `play` tell you to run `renium-headless --sign-in`.
+They also do this when Roblox refuses the renewal or nobody is signed in. Outside `--sign-in`,
+the adapter stops Studio's hidden login page from requesting quick sign-in codes.
 
 **A test whose programs cannot sign in.** The server and the players of a test with several are Studios of their own and
 sign in as they start. One that Roblox did not answer stood at Studio's sign-in page, which nobody sees: `play` and `stop`
@@ -449,9 +457,10 @@ between live blocks, so they cannot correct older readings retroactively.
 
 ## Smaller allocator pages
 
-On Macs with 16 KiB pages, `pages.py` recognizes the exact mimalloc libraries
-from 7511598 and 7511605. When both Studio and the library match, preparation
-links the copied engine to its own `librenium-mi.dylib`. The crash handler
+On Macs with 16 KiB pages, `pages.py` finds the allocator routines by their
+instructions and both heap templates by their contents. It gives the bridge
+the addresses of the allocator's mapping and decommit calls. When everything
+matches, preparation links the copied engine to its own `librenium-mi.dylib`. The crash handler
 keeps Roblox's original signed library. A small allocation page keeps its
 64 KiB address range but puts its slots and metadata in the first 16 KiB.
 One surviving object then keeps just one OS page occupied. The allocator
@@ -478,7 +487,7 @@ The engine used 72.8 and 71.1 CPU seconds respectively.
 
 ## Returning unused memory to macOS
 
-On the two matched allocator builds, the bridge replaces the backing of
+On a matched allocator, the bridge replaces the backing of
 whole pages when mimalloc decommits them. The addresses stay reserved and
 macOS supplies zeroed pages on demand. Only the allocator's decommit call
 uses this path. Partly occupied pages stay with the allocator.
@@ -974,6 +983,7 @@ Studio makes the texture packs of `SurfaceAppearance`s with requests, tasks and 
 place. When a test ended first, some of these never ran, and Studio kept the whole place for the
 packs that were missing. In Game A this was about one Solo in twelve, and each left between 2 MiB
 and 1.3 GiB. The same clean-up now drops the packs of a place that nothing else uses any more.
+While a reply still holds the place and Edit is idle, Studio checks again once a second.
 A small place with 100 MB on `game`, stopped three times while 80 of them loaded, went from 142 to
 456 MiB before and to 153 MiB now. Game A has 609 MiB after opening, 684 to 690 after 3 to 18
 Solos with a picture after each, and 677 after another minute and one more rest.

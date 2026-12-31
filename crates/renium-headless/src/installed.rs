@@ -236,7 +236,8 @@ pub fn update(version: &str) -> anyhow::Result<()> {
                 .status();
             if !status.is_ok_and(|s| s.success()) {
                 let why = format!(
-                    "Headless Studio {build} failed its trial. Continuing with the current build."
+                    "Headless Studio {} failed its trial. Continuing with the current build.",
+                    crate::release_name(build)
                 );
                 fs::write(bundle.join(".renium-update"), &why)?;
                 anyhow::bail!(why);
