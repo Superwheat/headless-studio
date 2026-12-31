@@ -56,7 +56,7 @@ Run `python docs/benchmarks/chart.py` to regenerate the charts from the [benchma
 | Input | Keyboard, mouse, touch, gamepad, VR controllers | Keyboard, mouse |
 | Recordings | Edit & Play, PNG + WAV, over 30 s | Play only, up to 30 s |
 | `StudioTestService`, purchase prompts, attribute-only saves | Yes | No |
-| Built-in Open Cloud & `list_place` without an API key | Yes (file uploads tried on Linux only so far) | Yes |
+| Built-in Open Cloud & `list_place` without an API key | Yes | Yes |
 | Built-in AI generation (scenes, meshes, textures, materials, animations, characters, procedural models) | Yes | Yes |
 | Splitting meshes, rigging your own avatar, animation from video | Yes | Yes |
 | Open published place by `placeId` alone / version save notes | Yes | Yes |

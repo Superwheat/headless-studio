@@ -1009,7 +1009,6 @@ Pass up to five assets in `files`, each with a field `name`, an absolute `path` 
 Writes affect live data. The result includes `statusCode`, `success`, and `body`.
 Use pagination when `truncated` is true. If Studio lacks MCP permissions or denies a scope,
 the request fails without trying another way to sign it.
-Uploading a file (a multipart body) does not work yet.
 
 ### Published places
 
