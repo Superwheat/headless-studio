@@ -152,16 +152,21 @@ Each runner checks the download's SHA-256, prepares that Studio with the publish
 profile. A missing rule, a switch to another Studio or a failure to reach the signed-out message fails the job.
 There is no account on the runner. Opening a place, saving and Play still need the signed-in release checks.
 Only the versions and public download details go into the small Actions artifacts that record the results.
-The next automatic run retries a failed check. After two failures, that combination waits until the first failure
-record expires after a day.
+The next automatic run retries a failed check. After two failures, that system stays red on GitHub.
+It reports the previous failures without running Studio again until the first failure record expires
+after a day. A new Studio or Headless Studio package gets tested on the next run.
 
 If an automatic check fails, the workflow opens an issue and mentions the maintainer. The issue lists
-the systems and versions that failed, when available, and links to the run. Close it once resolved.
-While it stays open the workflow won't file another. A manual run reports its result in Actions only.
+the systems and versions that failed, when available, and links to the run. If the workflow can't start
+the next check, it opens a separate issue. Neither alert repeats while its issue is open. Close each
+issue once resolved. A manual run reports its result in Actions only.
 
-A push to `main` starts the checks. In parallel with each check, GitHub waits on the `studio-interval`
-[environment timer](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#wait-timer)
-without occupying a runner. Then the `next` job starts another run, even if the check failed.
+A push to `main` starts the checks and the timer. The [timer workflow](../.github/workflows/studio-timer.yml)
+runs on the `studio-timer` branch so the checks on `main` can finish and show their result. Keep that
+file on both branches, with a separate commit on `studio-timer`. It calls the workflow on `main`.
+
+GitHub waits on the `studio-interval` [environment timer](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#wait-timer)
+without occupying a runner. Then the `next` job starts another check on `main`, even if the last one failed.
 Keep the timer set to 90 minutes. If less than an hour has elapsed the job stops to prevent rapid restarts.
 As a backup, a schedule requests a run every two hours. [GitHub can delay or drop scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 and disables the schedule after 60 days without repository activity. Re-enable it in Actions.

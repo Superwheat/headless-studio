@@ -46,8 +46,9 @@ def offers():
                 errors.append(f"No checked download for {system} in {release['tag_name']}")
                 continue
             key = f"studio-{system}-{asset['id']}-{folder}-{version}"
-            if not results[key + "-success"] and results[key + "-failure"] < 2:
+            if not results[key + "-success"]:
                 checks.append(dict(os=system, key=key, folder=folder, version=version, tag=release["tag_name"],
+                                   held=results[key + "-failure"] >= 2,
                                    url=asset["browser_download_url"], digest=asset["digest"]))
     if checks:
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:

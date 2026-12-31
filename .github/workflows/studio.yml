@@ -6,27 +6,27 @@ on:
   schedule:
     - cron: '27 */2 * * *'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
-# A manual check needn't wait for the next automatic one.
-concurrency: studio-check-${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && 'manual' || 'automatic' }}
+# Keep manual checks, automatic checks and the timer independent.
+concurrency: >-
+  studio-check-${{ github.ref_name == 'main' && github.event_name == 'workflow_dispatch' &&
+  github.actor != 'github-actions[bot]' && 'manual' || github.ref_name }}
 
 jobs:
-  next:
+  schedule:
     if: >-
       github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_dispatch' || github.actor == 'github-actions[bot]')
-    environment:
-      name: studio-interval
-      deployment: false
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       actions: write
-    steps:
-      - name: Start the next check
+    steps: &dispatch
+      - name: Schedule the next check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -39,21 +39,40 @@ jobs:
             done
             return 1
           }
+          actions="repos/$GITHUB_REPOSITORY/actions"
+          if [[ "$GITHUB_REF_NAME" == main ]]; then
+            # Pushes and cron can restart a stopped timer. A timer that just
+            # dispatched this check may still be finishing and needs replacing.
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              active=$(request "$actions/runs?branch=studio-timer" --jq '
+                .workflow_runs[] | select(.status != "completed") | .id')
+              if [[ -n "$active" ]]; then exit 0; fi
+            fi
+            request "$actions/workflows/studio-timer.yml/dispatches" -f ref=studio-timer
+            exit 0
+          fi
+
           # A missing environment is created without a timer. Never dispatch in a tight loop.
-          start=$(request "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          start=$(request "$actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           if (( $(date +%s) - $(date -d "$start" +%s) < 3600 )); then
             echo "::error::Check the wait timer on the studio-interval environment"
             exit 1
           fi
-          # A push or scheduled run already in line will take over the timer.
-          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/studio.yml"
-          pending=$(request "$workflow/runs?branch=main&status=pending" --jq '
-            .workflow_runs[] | select(.event != "workflow_dispatch") | .id')
-          if [[ -z "$pending" ]]; then
-            request "$workflow/dispatches" -f ref="$GITHUB_REF_NAME"
-          fi
+          request "$actions/workflows/studio.yml/dispatches" -f ref=main
+
+  next:
+    if: github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/studio-timer'
+    environment:
+      name: studio-interval
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps: *dispatch
 
   offers:
+    if: github.ref != 'refs/heads/studio-timer'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -83,10 +102,15 @@ jobs:
         include: ${{ fromJSON(needs.offers.outputs.checks) }}
     name: >-
       ${{ startsWith(matrix.os, 'windows') && 'Windows' || startsWith(matrix.os, 'ubuntu') && 'Linux' || 'Mac' }}
-      · Studio ${{ matrix.version }} · Headless Studio ${{ matrix.tag }}
-    runs-on: ${{ matrix.os }}
+      · Studio ${{ matrix.version }} · Headless Studio ${{ matrix.tag }}${{ matrix.held && ' · Failed twice' || '' }}
+    runs-on: ${{ matrix.held && 'ubuntu-24.04' || matrix.os }}
     timeout-minutes: 15
     steps:
+      - name: Report the previous failures
+        if: matrix.held
+        run: |
+          echo "::error::Two checks failed. The next retry is a day after the first failure. Use Run workflow to retry now."
+          exit 1
       - *checkout
       - name: Prepare and start the offered Studio
         timeout-minutes: 12
@@ -94,7 +118,7 @@ jobs:
           CHECK: ${{ toJSON(matrix) }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -u .github/studio.py check
       - name: Remember this check
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !matrix.held }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-${{ job.status }}
@@ -112,23 +136,47 @@ jobs:
     permissions:
       actions: read
       issues: write
-    steps:
+    steps: &report
       - name: Report a failed automatic check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          title="Could not verify the latest Roblox Studio"
-          issues="repos/$GITHUB_REPOSITORY/issues"
-          open=$(gh api "$issues?creator=github-actions%5Bbot%5D&state=open&per_page=100" --paginate --jq '.[].title')
-          if grep -Fxq "$title" <<< "$open"; then exit 0; fi
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '
-            .jobs[] | select(.conclusion == "failure" and (.name | contains(" · Studio "))) | "- " + .name')
-          body="The [automatic check]($url) could not confirm compatibility with the latest Roblox Studio.
+          if [[ "$GITHUB_JOB" == notify-next ]]; then
+            title="Automatic Roblox Studio checks may be delayed"
+            body="The [last run]($url) could not start the next check.
+
+          Installed copies of Headless Studio still check for updates on their own."
+          else
+            title="Could not verify the latest Roblox Studio"
+            failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '
+              .jobs[] | select(.conclusion == "failure" and (.name | contains(" · Studio "))) | "- " + .name')
+            body="The [automatic check]($url) could not confirm compatibility with the latest Roblox Studio.
 
           ${failed:-The check could not get the versions to test.}
 
-          If a Studio update fails, Headless Studio keeps the last working version.
+          If a Studio update fails, Headless Studio keeps the last working version."
+          fi
+          body="$body
 
           @$GITHUB_REPOSITORY_OWNER"
-          gh api "$issues" -f title="$title" -f body="$body"
+
+          # A GitHub outage can also affect Issues. Check before each attempt.
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          for delay in 0 15 45; do
+            sleep "$delay"
+            open=$(gh api "$issues?creator=github-actions%5Bbot%5D&state=open&per_page=100" \
+              --paginate --jq '.[].title') || continue
+            if grep -Fxq "$title" <<< "$open"; then exit 0; fi
+            gh api "$issues" -f title="$title" -f body="$body" && exit 0
+          done
+          exit 1
+
+  notify-next:
+    needs: [schedule, next]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      issues: write
+    steps: *report
