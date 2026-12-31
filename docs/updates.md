@@ -143,7 +143,7 @@ the next `open` explains why it kept the old copy.
 
 **Checking Studio on GitHub**
 
-[Check Roblox Studio](../.github/workflows/studio.yml) asks Roblox for the public Windows and Mac versions once an hour.
+[Check Roblox Studio](../.github/workflows/studio.yml) asks Roblox for the public Windows and Mac versions about every 90 minutes.
 Windows and Linux take the same offer. Each system gets a check when its Studio offer or its package in the latest
 Headless Studio release changes. If one Roblox channel is unavailable, the run fails but checks on the other continue.
 **Run workflow** in Actions tries all three again, even if the versions have stayed the same.
@@ -152,15 +152,19 @@ Each runner checks the download's SHA-256, prepares that Studio with the publish
 profile. A missing rule, a switch to another Studio or a failure to reach the signed-out message fails the job.
 There is no account on the runner. Opening a place, saving and Play still need the signed-in release checks.
 Only the versions and public download details go into the small Actions artifacts that record the results.
-The next hourly run retries a failed check. After two failures, that combination waits until the first failure
+The next automatic run retries a failed check. After two failures, that combination waits until the first failure
 record expires after a day.
 
-[GitHub sends the alert](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)
-to whoever last changed the schedule or re-enabled the workflow. That person should enable
-[notifications for failed workflows](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications).
-The failed job names the system and both versions. Its log shows what preparation or startup reported.
-[GitHub can delay scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
-and turns the schedule off after 60 days without repository activity. Enable it again in Actions.
+If an automatic check fails, the workflow opens an issue and mentions the maintainer. The issue lists
+the systems and versions that failed, when available, and links to the run. Close it once resolved.
+While it stays open the workflow won't file another. A manual run reports its result in Actions only.
+
+A push to `main` starts the checks. In parallel with each check, GitHub waits on the `studio-interval`
+[environment timer](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#wait-timer)
+without occupying a runner. Then the `next` job starts another run, even if the check failed.
+Keep the timer set to 90 minutes. If less than an hour has elapsed the job stops to prevent rapid restarts.
+As a backup, a schedule requests a run every two hours. [GitHub can delay or drop scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+and disables the schedule after 60 days without repository activity. Re-enable it in Actions.
 
 **Investigating a Studio that did not pass**, for example 0.751.0.7511608:
 

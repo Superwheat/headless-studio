@@ -1,16 +1,58 @@
 name: Check Roblox Studio
 
 on:
+  push:
+    branches: [main]
   schedule:
-    - cron: '27 * * * *'
+    - cron: '27 */2 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency: studio-check
+# A manual check needn't wait for the next automatic one.
+concurrency: studio-check-${{ github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]' && 'manual' || 'automatic' }}
 
 jobs:
+  next:
+    if: >-
+      github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_dispatch' || github.actor == 'github-actions[bot]')
+    environment:
+      name: studio-interval
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A transient API failure here could stop future checks.
+          request() {
+            local delay response
+            for delay in 0 10 30; do
+              sleep "$delay"
+              if response=$(gh api "$@"); then echo "$response"; return; fi
+            done
+            return 1
+          }
+          # A missing environment is created without a timer. Never dispatch in a tight loop.
+          start=$(request "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          if (( $(date +%s) - $(date -d "$start" +%s) < 3600 )); then
+            echo "::error::Check the wait timer on the studio-interval environment"
+            exit 1
+          fi
+          # A push or scheduled run already in line will take over the timer.
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/studio.yml"
+          pending=$(request "$workflow/runs?branch=main&status=pending" --jq '
+            .workflow_runs[] | select(.event != "workflow_dispatch") | .id')
+          if [[ -z "$pending" ]]; then
+            request "$workflow/dispatches" -f ref="$GITHUB_REF_NAME"
+          fi
+
   offers:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -39,7 +81,9 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.offers.outputs.checks) }}
-    name: ${{ matrix.os }} · Studio ${{ matrix.version }} · Headless Studio ${{ matrix.tag }}
+    name: >-
+      ${{ startsWith(matrix.os, 'windows') && 'Windows' || startsWith(matrix.os, 'ubuntu') && 'Linux' || 'Mac' }}
+      · Studio ${{ matrix.version }} · Headless Studio ${{ matrix.tag }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -57,3 +101,34 @@ jobs:
           path: checked.txt
           retention-days: ${{ job.status == 'success' && 30 || 1 }}
           if-no-files-found: error
+
+  notify:
+    needs: [offers, check]
+    if: >-
+      failure() && github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_dispatch' || github.actor == 'github-actions[bot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Report a failed automatic check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Could not verify the latest Roblox Studio"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          open=$(gh api "$issues?creator=github-actions%5Bbot%5D&state=open&per_page=100" --paginate --jq '.[].title')
+          if grep -Fxq "$title" <<< "$open"; then exit 0; fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '
+            .jobs[] | select(.conclusion == "failure" and (.name | contains(" · Studio "))) | "- " + .name')
+          body="The [automatic check]($url) could not confirm compatibility with the latest Roblox Studio.
+
+          ${failed:-The check could not get the versions to test.}
+
+          If a Studio update fails, Headless Studio keeps the last working version.
+
+          @$GITHUB_REPOSITORY_OWNER"
+          gh api "$issues" -f title="$title" -f body="$body"

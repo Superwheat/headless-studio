@@ -24,7 +24,7 @@ def offers():
     release = github("releases/latest")
     assets = {a["name"]: a for a in release["assets"]}
     results = Counter()
-    if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+    if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or os.environ["GITHUB_ACTOR"] == "github-actions[bot]":
         pages = github("actions/artifacts?per_page=100", "--paginate", "--slurp")
         results.update(a["name"] for page in pages for a in page["artifacts"] if not a["expired"])
     checks = []
