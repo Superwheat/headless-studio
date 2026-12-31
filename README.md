@@ -1,22 +1,22 @@
 <div align="center">
 
-# Headless Studio
+# Rodium
 
 **Roblox Studio's own engine without a window. JSON lines and MCP on Windows, Linux, and Apple silicon.**
 
 Real Edit and Play, multiplayer servers, plugins, and on-demand captures. **Up to 4.7× less memory**, **up to 16× less idle CPU**, and **1.8× faster Play** than Roblox's Headless Studio on the same PC.
 
-[Install](#install) · [Quick start](#quick-start) · [Comparison](#vs-robloxs-headless-studio) · [Docs](docs/HEADLESS.md) · [Releases](https://github.com/Superwheat/headless-studio/releases/latest)
+[Install](#install) · [Quick start](#quick-start) · [Comparison](#vs-robloxs-headless-studio) · [Docs](docs/HEADLESS.md) · [Releases](https://github.com/Superwheat/rodium/releases/latest)
 
 ---
 
-<img src=".github/assets/benchmarks/memory.png" width="100%" alt="Memory in MiB on the same Windows 11 PC, Headless Studio vs Roblox Headless Studio. Empty place: Edit 129 vs 565 MiB (4.4x), Play 365 vs 1,074 MiB (2.9x), Edit after Stop 147 vs 688 MiB (4.7x). 62k-instance game: Edit 281 vs 701 MiB (2.5x), Play 768 vs 1,611 MiB (2.1x), Play + capture 1,500 vs 2,360 MiB (1.6x), Edit after Stop 301 vs 946 MiB (3.1x).">
+<img src=".github/assets/benchmarks/memory.png" width="100%" alt="Memory in MiB on the same Windows 11 PC, Rodium vs Roblox Headless Studio. Empty place: Edit 129 vs 565 MiB (4.4x), Play 365 vs 1,074 MiB (2.9x), Edit after Stop 147 vs 688 MiB (4.7x). 62k-instance game: Edit 281 vs 701 MiB (2.5x), Play 768 vs 1,611 MiB (2.1x), Play + capture 1,500 vs 2,360 MiB (1.6x), Edit after Stop 301 vs 946 MiB (3.1x).">
 
-<img src=".github/assets/benchmarks/speed-and-cpu.png" width="100%" alt="Speed and idle CPU in seconds on the same Windows 11 PC, Headless Studio vs Roblox Headless Studio. Empty place: Open 2.51 vs 3.97 s (1.6x), Play 1.64 vs 3.02 s (1.8x), Stop 0.02 vs 1.53 s (76x), idle CPU over 20 s 0.16 vs 2.59 s (16.2x). 62k-instance game: Open 2.79 vs 5.84 s (2.1x), Play 2.50 vs 4.39 s (1.8x), first capture 2.33 vs 3.18 s (1.4x), Stop 0.02 vs 2.25 s (112x), idle CPU over 20 s 0.55 vs 4.62 s (8.4x).">
+<img src=".github/assets/benchmarks/speed-and-cpu.png" width="100%" alt="Speed and idle CPU in seconds on the same Windows 11 PC, Rodium vs Roblox Headless Studio. Empty place: Open 2.51 vs 3.97 s (1.6x), Play 1.64 vs 3.02 s (1.8x), Stop 0.02 vs 1.53 s (76x), idle CPU over 20 s 0.16 vs 2.59 s (16.2x). 62k-instance game: Open 2.79 vs 5.84 s (2.1x), Play 2.50 vs 4.39 s (1.8x), first capture 2.33 vs 3.18 s (1.4x), Stop 0.02 vs 2.25 s (112x), idle CPU over 20 s 0.55 vs 4.62 s (8.4x).">
 
 </div>
 
-Measured on the same Windows 11 PC with a GPU, the same Studio settings (graphics level 21) and no plugins: Roblox's early-access Headless Studio (`0.752.400.7521760`) vs ours on Studio `0.751.0.7511608`, running the same script (open, wait 10 s, start Play, wait 14 s, two captures 3 s apart, Stop, wait 12 s, then 20 s at rest; empty place played 3 times, 62k-instance game once).
+Measured on the same Windows 11 PC with a GPU, the same Studio settings (graphics level 21) and no plugins: Roblox's early-access Headless Studio (`0.752.400.7521760`) vs Rodium on Studio `0.751.0.7511608`, running the same script (open, wait 10 s, start Play, wait 14 s, two captures 3 s apart, Stop, wait 12 s, then 20 s at rest; empty place played 3 times, 62k-instance game once).
 
 <details>
 <summary>All measured numbers</summary>
@@ -47,7 +47,7 @@ Run `python docs/benchmarks/chart.py` to regenerate the charts from the [benchma
 
 ## vs Roblox's Headless Studio
 
-| | Headless Studio | Roblox Headless (early access) |
+| | Rodium | Roblox Headless (early access) |
 | --- | --- | --- |
 | Platforms | Windows x64, Linux x64 (no X / no GPU), macOS arm64 | No Linux |
 | Multiplayer tests | Server + up to 50 clients, each in its own process | Single player |
@@ -72,26 +72,26 @@ No prompts, no admin/root rights, checks `SHA256SUMS`, puts `renium-headless` on
 **Windows (64-bit):**
 
 ```powershell
-irm https://github.com/Superwheat/headless-studio/releases/latest/download/install.ps1 | iex
+irm https://github.com/Superwheat/rodium/releases/latest/download/install.ps1 | iex
 ```
 
 **Linux (x86-64) & macOS (Apple silicon):**
 
 ```sh
-curl -fsSL https://github.com/Superwheat/headless-studio/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/Superwheat/rodium/releases/latest/download/install.sh | sh
 ```
 
-The command is named `renium-headless`. `rbx` 0.8.1 and newer finds it by itself. On first use it fetches and prepares Roblox Studio (`0.751.0.7511608`) by itself on all three systems and keeps itself and Studio up to date.
+In 5.2.1 the command is still named `renium-headless`. `rbx` 0.8.1 and newer finds it by itself. On first use it fetches and prepares Roblox Studio (`0.751.0.7511608`) by itself on all three systems and keeps itself and Studio up to date.
 
 <details>
 <summary>Manual downloads</summary>
 
 <br/>
 
-- [`headless-studio-windows-x64.zip`](https://github.com/Superwheat/headless-studio/releases/latest/download/headless-studio-windows-x64.zip)
-- [`headless-studio-linux-x64.tar.gz`](https://github.com/Superwheat/headless-studio/releases/latest/download/headless-studio-linux-x64.tar.gz)
-- [`headless-studio-macos-arm64.tar.gz`](https://github.com/Superwheat/headless-studio/releases/latest/download/headless-studio-macos-arm64.tar.gz) (macOS blocks it when a browser loaded it. [What to do](docs/mac.md#installing-it))
-- [`SHA256SUMS`](https://github.com/Superwheat/headless-studio/releases/latest/download/SHA256SUMS)
+- [`headless-studio-windows-x64.zip`](https://github.com/Superwheat/rodium/releases/latest/download/headless-studio-windows-x64.zip)
+- [`headless-studio-linux-x64.tar.gz`](https://github.com/Superwheat/rodium/releases/latest/download/headless-studio-linux-x64.tar.gz)
+- [`headless-studio-macos-arm64.tar.gz`](https://github.com/Superwheat/rodium/releases/latest/download/headless-studio-macos-arm64.tar.gz) (macOS blocks it when a browser loaded it. [What to do](docs/mac.md#installing-it))
+- [`SHA256SUMS`](https://github.com/Superwheat/rodium/releases/latest/download/SHA256SUMS)
 
 </details>
 

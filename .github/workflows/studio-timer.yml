@@ -6,9 +6,9 @@ on:
 # Keep this file on studio-timer too. Only the wait belongs to that branch.
 jobs:
   timer:
-    if: github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/studio-timer'
+    if: github.repository == 'Superwheat/rodium' && github.ref == 'refs/heads/studio-timer'
     permissions:
       contents: read
       actions: write
       issues: write
-    uses: Superwheat/headless-studio/.github/workflows/studio.yml@main
+    uses: Superwheat/rodium/.github/workflows/studio.yml@main

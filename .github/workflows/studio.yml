@@ -19,7 +19,7 @@ concurrency: >-
 jobs:
   schedule:
     if: >-
-      github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/main' &&
+      github.repository == 'Superwheat/rodium' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_dispatch' || github.actor == 'github-actions[bot]')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -61,7 +61,7 @@ jobs:
           request "$actions/workflows/studio.yml/dispatches" -f ref=main
 
   next:
-    if: github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/studio-timer'
+    if: github.repository == 'Superwheat/rodium' && github.ref == 'refs/heads/studio-timer'
     environment:
       name: studio-interval
       deployment: false
@@ -102,7 +102,7 @@ jobs:
         include: ${{ fromJSON(needs.offers.outputs.checks) }}
     name: >-
       ${{ startsWith(matrix.os, 'windows') && 'Windows' || startsWith(matrix.os, 'ubuntu') && 'Linux' || 'Mac' }}
-      · Studio ${{ matrix.version }} · Headless Studio ${{ matrix.tag }}${{ matrix.held && ' · Failed twice' || '' }}
+      · Studio ${{ matrix.version }} · Rodium ${{ matrix.tag }}${{ matrix.held && ' · Failed twice' || '' }}
     runs-on: ${{ matrix.held && 'ubuntu-24.04' || matrix.os }}
     timeout-minutes: 15
     steps:
@@ -129,7 +129,7 @@ jobs:
   notify:
     needs: [offers, check]
     if: >-
-      failure() && github.repository == 'Superwheat/headless-studio' && github.ref == 'refs/heads/main' &&
+      failure() && github.repository == 'Superwheat/rodium' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_dispatch' || github.actor == 'github-actions[bot]')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -146,7 +146,7 @@ jobs:
             title="Automatic Roblox Studio checks may be delayed"
             body="The [last run]($url) could not start the next check.
 
-          Installed copies of Headless Studio still check for updates on their own."
+          Installed copies of Rodium still check for updates on their own."
           else
             title="Could not verify the latest Roblox Studio"
             failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '
@@ -155,7 +155,7 @@ jobs:
 
           ${failed:-The check could not get the versions to test.}
 
-          If a Studio update fails, Headless Studio keeps the last working version."
+          If a Studio update fails, Rodium keeps the last working version."
           fi
           body="$body
 
