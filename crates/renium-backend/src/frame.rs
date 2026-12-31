@@ -181,6 +181,8 @@ pub struct Rules {
     #[serde(default)]
     pub arena_writers: [u32; 3],
     #[serde(default)]
+    pub storage_writer: u32,
+    #[serde(default)]
     pub add_task: Vec<u32>,
     /// What takes the message that an object was taken out of its parent, its prologue, and what
     /// forgets the record of one.

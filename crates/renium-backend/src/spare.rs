@@ -15,9 +15,9 @@ use std::sync::atomic::{
 use std::sync::{Mutex, OnceLock};
 
 /// Studio's own functions behind the hooks, in the order of [`hooks`].
-static OWN: [AtomicUsize; 73] = [const { AtomicUsize::new(0) }; 73];
+static OWN: [AtomicUsize; 75] = [const { AtomicUsize::new(0) }; 75];
 
-fn hooks() -> [(usize, usize, usize); 73] {
+fn hooks() -> [(usize, usize, usize); 75] {
     [
         (0xc38890, 16, spawn_leaves as *const () as usize),
         (0x5129660, 15, camera_moves as *const () as usize),
@@ -92,6 +92,8 @@ fn hooks() -> [(usize, usize, usize); 73] {
         (0xc0eb40, 16, moves_by_joints as *const () as usize),
         (0x5fbb490, 14, animators_step as *const () as usize),
         (0x652eec0, 15, queue_text as *const () as usize),
+        (0x4d40350, 16, network_rate::<73> as *const () as usize),
+        (0x4d41eb0, 16, network_rate::<74> as *const () as usize),
     ]
 }
 
@@ -1685,6 +1687,19 @@ unsafe extern "C-unwind" fn queue_text(layer: usize, item: usize) {
     let _writer = WRITER.lock().unwrap();
     // SAFETY: the original append takes this layer and a temporary weak reference.
     unsafe { own::<unsafe extern "C-unwind" fn(usize, usize)>(72)(layer, item) }
+}
+
+/// Reading the network rates on Stats refreshes the same counters and their formatted
+/// strings. Parallel Actors can otherwise reallocate a string while another writes to it.
+unsafe extern "C-unwind" fn network_rate<const N: usize>(stats: usize, name: usize) -> f32 {
+    // Both getters share one Studio lock. A task can resume on another thread.
+    static WRITER: AtomicUsize = AtomicUsize::new(1);
+    // SAFETY: 1 is the unlocked state. Neither getter calls the other.
+    unsafe {
+        crate::unknown::with_lock_at(WRITER.as_ptr() as usize, || {
+            own::<unsafe extern "C-unwind" fn(usize, usize) -> f32>(N)(stats, name)
+        })
+    }
 }
 
 /// The layouts that sort right now, and whether each has to do it once more.

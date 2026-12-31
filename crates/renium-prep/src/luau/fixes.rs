@@ -172,6 +172,7 @@ const GROUPS: &[(&str, &[Need])] = &[
     ("ik_move", &[Hook(0xc0eb40)]),
     ("ik_controls", &[Hook(0x5fbb490)]),
     ("queue_text", &[Hook(0x652eec0)]),
+    ("network_rate", &[Hook(0x4d40350), Hook(0x4d41eb0)]),
     (
         "humanoid",
         &[
@@ -226,11 +227,11 @@ pub fn sites() -> impl Iterator<Item = u32> {
 }
 
 impl Image<'_> {
-    pub fn reference_sites(&self, bytes: &[u8], luau: &Luau) -> Result<Value> {
+    pub fn reference_sites(&self, bytes: &[u8], rules: &Rules) -> Result<Value> {
         let digest = <sha2::Sha256 as sha2::Digest>::digest(bytes);
         let moved = addresses::moved(&format!("{digest:x}"));
         let mut values = serde_json::Map::new();
-        let other = moved.is_none().then(|| self.fixed(luau));
+        let other = moved.is_none().then(|| self.fixed(rules));
         for site in sites() {
             let at = match moved {
                 Some(moved) => addresses::rva(site as usize, moved) as u32,
@@ -357,7 +358,7 @@ impl Image<'_> {
         found
     }
 
-    pub fn fixed(&self, luau: &Luau) -> BTreeMap<u32, Place> {
+    pub fn fixed(&self, (luau, render, ..): &Rules) -> BTreeMap<u32, Place> {
         let mut found = self.extra_sites();
         // The two notifications anchor the send routine. Other senders can
         // move, merge or split. Guard every direct call of the same routine.
@@ -409,6 +410,7 @@ impl Image<'_> {
                         && w[1].near_branch_target() < u64::from(p.at)
                 })
             }),
+            0x4d40350 | 0x4d41eb0 => !render.unknown.lock.contains(&0),
             0xa0f5800 => self.view_task(p.at).is_some(),
             _ => true,
         });

@@ -4495,6 +4495,7 @@ extern "C" size_t markerNames(void *names, const std::string &data, size_t from)
     return read(names, data, from);
 }
 
+extern "C" void needSteps(unsigned ms);
 // A script asks for a way between two points. Studio refuses more than 3000 studs, but not a distance
 // that is no number, as when one height isn't, and then builds its map of every square between the two,
 // with the place locked and until the memory is full. Where they are few enough it finds no way in the
@@ -4508,6 +4509,8 @@ extern "C" void askWay(void *finder, const float *from, const float *to, void *f
     for (int i = 0; i < 3; ++i) far += (to[i] - from[i]) * (to[i] - from[i]);
     if (!(std::sqrt(far) > 3000) && std::max(apart(a, b), apart(a >> 16, b >> 16)) > 3000 / 64 + 2) from = to = nowhere;
     ((decltype(&askWay))(base + 0x13831d8))(finder, from, to, found, failed);
+    // Building the first navigation mesh needs several whole steps in Edit.
+    needSteps(250);
 }
 
 // As in spare.rs. A script gives a PathfindingLink another label or direction, and Studio changes the link
@@ -4806,6 +4809,7 @@ extern "C" void jobMade(void *lock, const char *name, const char *job) {
         std::lock_guard<std::mutex> lock(operandsGuard);
         operands.push_back(std::move(own));
     }
+    needSteps(100); // Deliver the solid even when no renderer is running.
 }
 extern "C" void jobDone(void *place, void *parts, int kind, const char *job) {
     dropOperands(job);
@@ -6346,7 +6350,8 @@ static bool hiddenImage(char *image) {
     return false;
 }
 
-static bool clientImage(void *provider, const std::weak_ptr<void> &origin, const ContentId &id, bool label, int request) {
+static bool clientImage(void *provider, const std::weak_ptr<void> &origin, const ContentId &id,
+                        bool label, int request, bool plugin) {
     if (lacks("clientImage")) return false;
     constexpr unsigned file = 3, assetId = 5, thumbnail = 11;
     auto image = origin.lock();
@@ -6359,10 +6364,19 @@ static bool clientImage(void *provider, const std::weak_ptr<void> &origin, const
         // bare ids, including a failed decode. Labels have their own result.
         if (!label && (image || id.type == assetId)) return false;
     }
-    if (image && !hiddenImage((char *)image.get())) return false;
-    // RunService::IsClient finds the model above the provider even while
-    // Solo still shows the editor. A server waits for its own texture manager.
-    if (!((bool (*)(void *))(base + 0x497b090))(provider)) return false;
+    if (plugin) {
+        // A plugin can read a bundled PNG for a detached Decal without
+        // starting a Metal renderer for the whole editor.
+        auto edit = editModel.load();
+        auto decal = (char *)image.get();
+        if (!edit || parentOf((char *)provider) != providerOf(edit) ||
+            !decal || parentOf(decal) || nameOf(classOf(decal)) != "Decal") return false;
+    } else {
+        if (image && !hiddenImage((char *)image.get())) return false;
+        // RunService::IsClient finds the model above the provider even while
+        // Solo still shows the editor. A server waits for its own texture manager.
+        if (!((bool (*)(void *))(base + 0x497b090))(provider)) return false;
+    }
     // Let the texture cache decide which repeated requests fire signals.
     // Anyone can also poll a new download without connecting to a signal.
     auto key = id;
@@ -6381,6 +6395,7 @@ static bool clientImage(void *provider, const std::weak_ptr<void> &origin, const
         ((Status)(base + 0x69154))(provider, key, kind, request, loading);
     }
     preload = label ? Preload::Label : Preload::Id;
+    if (plugin) needSteps(100);
     return true;
 }
 
@@ -6389,7 +6404,7 @@ extern "C" bool queueTexture(void *provider, const std::weak_ptr<void> &origin, 
                              void *callback, void *context, void *resume, void *pending,
                              const uintptr_t *kind, int *request, unsigned char fromInstance) {
     constexpr unsigned file = 3, assetId = 5, assetUrl = 7;
-    constexpr unsigned gameScript = 2, coreScript = 3, studioPlugin = 6;
+    constexpr unsigned gameScript = 2, coreScript = 3, plugin = 4, studioPlugin = 6;
     auto currentContext = (const unsigned *(*)())(base + 0x2f65f2c);
     if (!fromInstance && (id.type == assetId || id.type == assetUrl) && *kind == base + 0x5f778 &&
         !lacks("clientImage") && ((bool (*)(void *))(base + 0x497b090))(provider) &&
@@ -6407,10 +6422,23 @@ extern "C" bool queueTexture(void *provider, const std::weak_ptr<void> &origin, 
             auto image = origin.lock();
             if (image && !parentOf((char *)image.get())) return false;
         }
-        if (script == gameScript && clientImage(provider, origin, id, fromInstance, *request)) return false;
+        bool local = script == plugin && id.type == file && !fromInstance;
+        if ((script == gameScript || local) && clientImage(provider, origin, id, fromInstance, *request, local)) return false;
     }
     return ((decltype(&queueTexture))(base + 0x6a54c))(
         provider, origin, id, callback, context, resume, pending, kind, request, fromInstance);
+}
+
+// Each network rate read refreshes the same counters and rewrites their strings,
+// even when parallel Actors ask for different rates.
+static uintptr_t networkRates = 1;
+extern "C" float networkRate(void *stats, const void *name) {
+    StudioLock hold(networkRates);
+    return ((decltype(&networkRate))(base + 0x4f3ff14))(stats, name);
+}
+extern "C" float physicsRate(void *stats, const void *name) {
+    StudioLock hold(networkRates);
+    return ((decltype(&physicsRate))(base + 0x4f401cc))(stats, name);
 }
 
 // Parallel TextBounds reads can grow the same layer's list of weak references at once.
@@ -6764,17 +6792,33 @@ extern "C" void clearModules(void *table) {
     ((void (*)(Modules *))(base + 0x2f7eeb4))(&old);
 }
 
-// RapidJSON's nesting stack can own a default ArenaAllocator with no
-// arena. It grows on Studio's heap, but the writer only deletes the
-// allocator. Leave the output buffer and all arena storage to Studio.
-extern "C" void closeJsonWriter(char *writer, void (*destroy)(void *)) {
-    if ((uintptr_t)destroy == base + 0x42f4284 || (uintptr_t)destroy == base + 0x42f29bc) {
-        struct Stack { void **allocator, **owned; void *data; };
-        auto &stack = *(Stack *)(writer + at(0x42eb91c, 0x18));
-        if (stack.owned && stack.allocator == stack.owned && !*stack.owned)
-            ((void (*)(void *))(base + 0x42d769c))(stack.data);
+// RapidJSON's default ArenaAllocator has no arena. It grows the stack
+// on Studio's heap, but the writer only deletes the allocator.
+struct JsonStack {
+    void **allocator, **owned;
+    void *data;
+    void release() {
+        if (owned && allocator == owned && !*owned)
+            ((void (*)(void *))(base + 0x42d769c))(std::exchange(data, nullptr));
     }
+};
+extern "C" void closeJsonWriter(char *writer, void (*destroy)(void *)) {
+    if ((uintptr_t)destroy == base + 0x42f4284 || (uintptr_t)destroy == base + 0x42f29bc)
+        ((JsonStack *)(writer + at(0x42eb830, 0x18)))->release();
     destroy(writer);
+}
+
+// LocalStorage's output can outgrow its 512 KiB arena. Each growth then
+// leaves another heap block behind. Let RapidJSON grow just this stack
+// with realloc from the start and release it after the write, even on error.
+extern "C" JsonStack **storageJson(JsonStack **writer, void *arena, int pretty) {
+    ((decltype(&storageJson))(base + 0x42eb700))(writer, arena, pretty);
+    (*writer)->allocator = nullptr;
+    return writer;
+}
+extern "C" JsonStack **closeStorageJson(JsonStack **writer) {
+    (*writer)->release();
+    return ((decltype(&closeStorageJson))(base + 0x42eb8c4))(writer);
 }
 
 // The dialog transfers its items to QListWidget but keeps the temporary
@@ -8787,6 +8831,12 @@ uintptr_t updatingLayer = base + 0x63853dc;
 uintptr_t atPoint = base + 0x638c31c;
 uintptr_t inCircle = base + 0x638c62c;
 uintptr_t textQueued = base + 0x6388344;
+uintptr_t dataReceived = base + 0x4f40470;
+uintptr_t dataSent = base + 0x4f404ec;
+uintptr_t physicsReceived = base + 0x4f405bc;
+uintptr_t physicsSent = base + 0x4f406d8;
+uintptr_t physicsReceivedOther = base + 0x4f405ec;
+uintptr_t physicsSentOther = base + 0x4f40708;
 uintptr_t labelLayout = base + 0x6388838;
 uintptr_t labelMeasured = base + 0x63b8308;
 uintptr_t buttonMeasured = base + 0x63bc40c;
@@ -8925,6 +8975,9 @@ uintptr_t pointNamed = base + 0x3687b18;
 uintptr_t statNamed = base + 0x3687f08;
 uintptr_t resultListed = base + 0x477cb74;
 uintptr_t jsonClosed = base + 0x42eb914;
+uintptr_t storageOpened = base + 0x308494c;
+uintptr_t storageWritten = base + 0x3084a94;
+uintptr_t storageFailed = base + 0x3084b20;
 uintptr_t taskRun = base + 0x864bff0;
 uintptr_t scriptCompiled = base + 0x474953c;
 uintptr_t scriptLoaded = base + 0x474958c;
@@ -9198,6 +9251,12 @@ __attribute__((naked)) static void studioCall() {
             FROM(atPoint, 154)
             FROM(inCircle, 154)
             FROM(textQueued, 422)
+            FROM(dataReceived, 423)
+            FROM(dataSent, 423)
+            FROM(physicsReceived, 423)
+            FROM(physicsSent, 423)
+            FROM(physicsReceivedOther, 424)
+            FROM(physicsSentOther, 424)
             FROM(labelLayout, 21)
             FROM(labelMeasured, 419)
             FROM(buttonMeasured, 419)
@@ -9287,6 +9346,9 @@ __attribute__((naked)) static void studioCall() {
             FROM(shapesWalked, 68)
             FROM(itemsInserted, 27)
             FROM(jsonClosed, 28)
+            FROM(storageOpened, 425)
+            FROM(storageWritten, 426)
+            FROM(storageFailed, 426)
             FROM(taskRun, 70)
             FROM(scriptCompiled, 77)
             FROM(scriptLoaded, 65)
@@ -9482,6 +9544,8 @@ __attribute__((naked)) static void studioCall() {
             "420: b _findLetter\n"
             "421: b _seekLetter\n"
             "422: b _queueText\n"
+            "423: b _networkRate\n"
+            "424: b _physicsRate\n"
             "21: b _markLayer\n"
             "85: b _textBounds\n"
             "86: mov x30, x9\nldr x0, [x2], #16\nb _textBounds\n"
@@ -9656,6 +9720,8 @@ __attribute__((naked)) static void studioCall() {
             "27: mov x0, x20\nmov x20, x30\nbl _dropItemList\n"
             "ldp x29, x30, [sp, #64]\nret x20\n"
             "28: mov x1, x8\nb _closeJsonWriter\n"
+            "425: b _storageJson\n"
+            "426: b _closeStorageJson\n"
             "70: mov x1, x8\nb _runTask\n"
             "71: mov x30, x9\nb _putText\n"
             "72: b _askTree\n"

@@ -1810,12 +1810,15 @@ gui.ResetOnSpawn = false
 for i = 1, 4 do
     local actor, s = Instance.new('Actor', gui), Instance.new('LocalScript')
     s.Source = [[local gui, buttons = script.Parent.Parent, {}
+local stats = game:GetService('Stats')
 for i = 1, 24 do buttons[i] = Instance.new('TextButton', gui) buttons[i].Text = 'Open menu' end
 for frame = 1, 30 do
     task.wait()
     for _, button in buttons do button.Size = UDim2.fromOffset(120 + frame, 36) end
     task.desynchronize()
     for _, button in buttons do assert(button.TextBounds.X > 0) end
+    assert(stats.DataReceiveKbps >= 0 and stats.DataSendKbps >= 0)
+    assert(stats.PhysicsReceiveKbps >= 0 and stats.PhysicsSendKbps >= 0)
     task.synchronize()
 end
 script.Parent:Destroy()]]
@@ -1824,7 +1827,7 @@ end
 local t = os.clock()
 repeat task.wait() until not gui:FindFirstChildOfClass('Actor') or os.clock() - t > 9
 local count = #gui:GetChildren() gui:Destroy() return count""")["values"]
-    check(r == [96], "four Actors can measure different buttons in the same ScreenGui in parallel", r)
+    check(r == [96], "four Actors can read network rates and measure buttons in one ScreenGui in parallel", r)
     r = h("run", on="server", timeout=30, code="""local pack = string.pack
 local function chunk(name, data) return pack('<c4I4I4I4', name, 0, #data, 0) .. data end
 local function read(class, properties)
@@ -2454,8 +2457,10 @@ LEVELS = "return settings().Rendering.EditQualityLevel.Value, settings().Renderi
 
 def cut_early(h, root):
     """Solo's server has a view of its own, which goes with the test."""
+    def choose(n):
+        return h("run", code=f"settings().Rendering.QualityLevel = Enum.QualityLevel.Level{n:02} task.wait(1.25) " + LEVELS)["values"]
     # A new level set immediately after Stop must survive the old slider's update.
-    before = h("run", code="settings().Rendering.QualityLevel = Enum.QualityLevel.Level09 task.wait(1.25) " + LEVELS)["values"]
+    before = choose(9)
     h("play", mode="solo")
     inherited = h("run", on="client", code="task.wait(.75) " + LEVELS)["values"]
     check(inherited[1:] == before[1:] == [9, 4], "Solo inherits Edit's manual graphics level and slider", before, inherited)
@@ -2468,6 +2473,9 @@ def cut_early(h, root):
     now = h("run", code=LEVELS)["values"]
     later = h("run", code="task.wait(.75) " + LEVELS)["values"]
     check(before[1] == 9 and during[1] == 21 and now == later == before, "Stop restores the manual level and slider without rounding", before, during, now, later)
+    # On Wine, writing ahead of a running renderer used to turn 9 into 8.
+    top, again = choose(21), choose(9)
+    check(top[1:] == [21, 10] and again[1:] == [9, 4], "Edit keeps the exact level selected from maximum quality", top, again)
 
 
 def automatic_again(bundle):
@@ -3297,12 +3305,14 @@ repeat task.wait(.1) until not image.IsLoaded or os.clock() >= deadline
 local cleared = not image.IsLoaded
 gui:Destroy()
 -- A second preload after Edit rests should use the renderer it still has.
-local decal = Instance.new("Decal")
+local part = Instance.new("Part")
+local decal = Instance.new("Decal", part)
 decal.Texture = "rbxasset://textures/face.png"
 cp:PreloadAsync({decal})
 deadline = os.clock() + 4
 task.delay(2.5, function()
     cp:PreloadAsync({decal})
+    part:Destroy()
     workspace:SetAttribute("Preloaded", os.clock() < deadline)
 end)
 return loaded, kept, cleared""", timeout=15)

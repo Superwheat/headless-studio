@@ -628,10 +628,12 @@ static dispatch_semaphore_t wake;
 static _Atomic uint64_t busy;
 // Deliver the work and its reply in whole steps. Several calls can queue
 // together, so only the first one has to wake Qt.
-static void needSteps(void) {
+void needSteps(unsigned ms) {
     if (!resting || !canPause) return;
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
-    if (atomic_exchange(&busy, now + 100 * NSEC_PER_MSEC) <= now) dispatch_semaphore_signal(wake);
+    uint64_t end = now + ms * NSEC_PER_MSEC, old = busy;
+    while (old < end && !atomic_compare_exchange_weak(&busy, &old, end)) {}
+    if (old <= now) dispatch_semaphore_signal(wake);
 }
 
 // A plugin can ask Studio for work on the main thread (e.g. SetDeviceAsync)
@@ -640,7 +642,7 @@ extern bool invoke(void *, void *, int, void *)
     __asm__("__ZN11QMetaObject16invokeMethodImplEP7QObjectPN9QtPrivate15QSlotObjectBaseEN2Qt14ConnectionTypeEPv");
 static bool local_invoke(void *receiver, void *slot, int type, void *arg) {
     bool ok = invoke(receiver, slot, type, arg);
-    if (ok && type == 2) needSteps(); // Qt::QueuedConnection
+    if (ok && type == 2) needSteps(100); // Qt::QueuedConnection
     return ok;
 }
 REPLACE(invoke);
@@ -833,7 +835,7 @@ static void noteWork(const struct pollfd *fds, nfds_t count) {
 // Bundled assets (e.g. CreateEditableImageAsync) never reach poll.
 static FILE *local_fopen(const char *path, const char *mode) {
     FILE *file = fopen(path, mode);
-    if (file && *mode == 'r' && !pthread_main_np() && strstr(path, "/content/")) needSteps();
+    if (file && *mode == 'r' && !pthread_main_np() && strstr(path, "/content/")) needSteps(100);
     return file;
 }
 REPLACE(fopen);
@@ -851,7 +853,7 @@ static int local_poll(struct pollfd *fds, nfds_t count, int ms) {
 #ifdef RENIUM_LAZY_VIEW
     if (ready > 0 && canPause && !pthread_main_np()) noteWork(fds, count);
 #endif
-    if (ready > 0 && !pthread_main_np()) needSteps();
+    if (ready > 0 && !pthread_main_np()) needSteps(100);
     return ready;
 }
 REPLACE(poll);
@@ -926,6 +928,9 @@ static void watchHost(void) {
         static uint8_t stops;
         if (now[1] != asked) worked();
         if (now[2] && !stops) testStops();
+        // Stop finished. The next Solo can start before idle cleanup gets
+        // a turn, leaving each old place waiting for unfinished texture packs.
+        if (!now[2] && stops) dispatch_async(space, ^{ endPacks(); });
         stops = now[2];
 #endif
         asked = now[1];

@@ -574,6 +574,9 @@ pub struct Render {
     /// Arena JSON writers' deleting destructors and the allocator's delete.
     #[serde(default)]
     pub arena_writers: [u32; 3],
+    /// LocalStorage's call to construct its JSON output and writer.
+    #[serde(default)]
+    pub storage_writer: u32,
     /// Append a DataModelTask and its prologue, or the manager's slot, vector field
     /// and argument destructor when the append is inlined.
     #[serde(default)]
@@ -6192,8 +6195,10 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         "expired_timer = ModerationService destructor and SimpleTimer cleanup -> {expired_timer:#x?}"
     ));
     let arena_writers = without("arena writer", arena_writers(image)).unwrap_or_default();
+    let storage_writer =
+        without("JSON output", storage_writer(image, arena_writers[0])).unwrap_or_default();
     rules.push(format!(
-        "arena_writers = both JSON writer vtables and delete -> {arena_writers:#x?}"
+        "arena_writers = both JSON writer vtables and delete -> {arena_writers:#x?}, LocalStorage constructor call -> {storage_writer:#x}"
     ));
     let add_task = without("grid size task", add_task(image)).unwrap_or_default();
     rules.push(format!(
@@ -6292,6 +6297,7 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         picture_retry: without("picture retries", picture_retry(image)).unwrap_or_default(),
         expired_timer,
         arena_writers,
+        storage_writer,
         add_task,
         removed,
         child_added,
@@ -9704,6 +9710,39 @@ fn arena_writers(image: &Image) -> Result<[u32; 3]> {
         "ArenaWriter already releases its buffer"
     );
     Ok([pretty, plain, delete[1].near_branch64() as u32])
+}
+
+/// After probing the stack and getting the arena, flush constructs the writer.
+/// Its first field points to the output stack (initial capacity 256). The
+/// inner writer keeps that same pointer just before its own nesting stack.
+fn storage_writer(image: &Image, pretty: u32) -> Result<u32> {
+    use Register::{RAX, RDI, RDX};
+    let flush = image.user(
+        "[FLog::LocalStorage] LocalStorage flush: {} entries, {} bytes JSON, {} bytes arena allocated",
+    )?;
+    let init = image.nth_call(flush, 2)?;
+    let code = image.pieces(init)?;
+    let field = |i: &Instruction, base, offset| {
+        i.memory_base() == base && i.memory_displacement32() == offset
+    };
+    ensure!(
+        code.iter()
+            .any(|i| i.is_ip_rel_memory_operand() && i.ip_rel_memory_address() == u64::from(pretty))
+            && code.windows(2).any(|w| w[0].code() == Code::Mov_rm64_imm32
+                && field(&w[0], RAX, 0x28)
+                && w[0].immediate32to64() == 256
+                && w[1].code() == Code::Mov_rm64_r64
+                && field(&w[1], RDI, 0)
+                && w[1].op1_register() == RAX)
+            && code.windows(3).any(|w| w[0].code() == Code::Mov_r64_rm64
+                && w[0].op0_register() == RDX
+                && field(&w[0], RDI, 0)
+                && w[2].code() == Code::Mov_rm64_r64
+                && field(&w[2], RAX, 0x10)
+                && w[2].op1_register() == RDX),
+        "unknown LocalStorage output stack"
+    );
+    image.only_call(flush, init)
 }
 
 /// The manager moves the task into a vector and destroys the argument. Its first
@@ -16558,7 +16597,7 @@ pub fn known(bytes: &[u8], older: &[&[u8]], more: &[String]) -> Result<Vec<u8>> 
         return Ok(image.compare(&all).into_bytes());
     }
     let number = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16);
-    all["fixed"] = image.reference_sites(bytes, &rules.0)?;
+    all["fixed"] = image.reference_sites(bytes, &rules)?;
     let more = more.iter().map(|m| -> Result<_> {
         let (name, at) = m.split_once('=').context("NAME=RVA:BYTES")?;
         let (at, bytes) = at.split_once(':').context("NAME=RVA:BYTES")?;
@@ -16595,7 +16634,7 @@ pub fn derive(bytes: &[u8]) -> Result<Rules> {
         let parts = PARTS.map(|part| all[part].take());
         rules = serde_json::from_value(Value::Array(parts.into()))?;
     }
-    rules.1.fixed = image.fixed(&rules.0);
+    rules.1.fixed = image.fixed(&rules);
     if let Some(text) = rules.0.place_text.take() {
         rules.0.place_text = without("text writer", text_arguments(&image, text));
     }

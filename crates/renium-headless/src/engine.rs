@@ -42,6 +42,8 @@ const LOOK: Duration = Duration::from_millis(250);
 const FULL: Duration = Duration::from_secs(60);
 /// How long a player has to close after its test.
 const LEAVE: Duration = Duration::from_secs(3);
+/// How long a dialog or a caught exception can explain a process ending.
+const RECENT: Duration = Duration::from_secs(10);
 /// How long a game may take to run a line of code. Studio ends a script that never yields after 10 s.
 const ANSWER: Duration = Duration::from_secs(12);
 const MUTE: &str = "runs no code: it still loads, its physics has too much to work out, or one of its scripts never yields";
@@ -154,6 +156,8 @@ struct Peer {
     main: HANDLE,
     opened: bool,
     replacement: bool,
+    /// Studio can catch an exception. Only report it if this process then crashes.
+    fault: Option<(Instant, String)>,
     probe: Option<Probe>,
     plugins: Plugins,
     /// Studio's id of the menu in `plugins.menu`.
@@ -220,6 +224,8 @@ pub struct Engine {
     /// A `play` is at work. Who stops its test from another connection means just that.
     begins: bool,
     start_error: Option<String>,
+    /// Players that crashed before opening and may yet be replaced by the server.
+    unreplaced: Vec<(String, String)>,
     /// When that changed.
     played: Option<Instant>,
     /// When somebody last did something in it that plugins can answer.
@@ -676,6 +682,7 @@ impl Engine {
             play: PlayState::Stopped,
             begins: false,
             start_error: None,
+            unreplaced: Vec::new(),
             played: None,
             acted: Instant::now(),
             logged: HashMap::new(),
@@ -886,6 +893,7 @@ impl Engine {
             main,
             opened: false,
             replacement: false,
+            fault: None,
             probe: None,
             plugins: Plugins::default(),
             menu: None,
@@ -1007,7 +1015,7 @@ impl Engine {
                     self.prints(&name, &frame.message);
                 } else {
                     let (peer, _) = self.leaving.remove(at);
-                    self.left(&peer);
+                    self.left(&peer, false)?;
                 }
                 continue;
             };
@@ -1024,12 +1032,9 @@ impl Engine {
                 let peer = self.peers.remove(at);
                 if !peer.opened {
                     self.opening = self.opening.saturating_sub(1);
-                    if self.begins && (peer.name == "server" || peer.replacement) {
-                        self.fail_start(format!("{} exited before opening the place", peer.name))?;
-                    }
                 }
                 self.tell();
-                self.left(&peer);
+                self.left(&peer, self.begins)?;
                 continue;
             };
             let frame = decode_body(&body).map_err(|e| format!("message: {e:?}"))?;
@@ -1066,11 +1071,27 @@ impl Engine {
     }
 
     /// A process of a test has ended.
-    fn left(&mut self, peer: &Peer) {
+    fn left(&mut self, peer: &Peer, starting: bool) -> Result<(), String> {
+        let final_attempt = peer.name == "server" || peer.replacement;
         if let Some(code) = crash(peer.process).filter(|&code| code != START) {
-            let text = format!("the process crashed ({code:#x})");
+            let mut text = format!("the process crashed ({code:#x})");
+            if let Some((at, detail)) = &peer.fault
+                && at.elapsed() < RECENT
+            {
+                text.push('\n');
+                text.push_str(detail);
+            }
+            if starting && (peer.opened || final_attempt) {
+                return self.fail_start(format!("{}: {text}", peer.name));
+            }
             self.print(json!({ "level": "error", "from": peer.name, "text": text }));
+            if starting {
+                self.unreplaced.push((peer.name.clone(), text));
+            }
+        } else if starting && !peer.opened && final_attempt {
+            self.fail_start(format!("{} exited before opening the place", peer.name))?;
         }
+        Ok(())
     }
 
     /// Pass on what the process called `name` prints.
@@ -1401,15 +1422,18 @@ impl Engine {
             {
                 self.switching = None
             }
-            // It may go on. The rest of the text is the way there, which the trace has.
             Message::BackendFault {
                 code: FAULT,
                 detail,
-            } if name == "edit" => {
+            } => {
                 let why = detail.lines().next().unwrap_or_default();
-                self.said = Some((Instant::now(), why.to_owned()));
+                let fault = if peer == 0 {
+                    &mut self.said
+                } else {
+                    &mut self.peers[peer].fault
+                };
+                *fault = Some((Instant::now(), why.to_owned()));
             }
-            Message::BackendFault { code: FAULT, .. } => {}
             Message::BackendFault { code: STUCK, .. } if peer == 0 && !self.peers[0].opened => {
                 self.stuck = true;
                 return Err("Studio stopped responding before sign-in".into());
@@ -1644,9 +1668,10 @@ impl Engine {
             } => {
                 let name = format!("client{number}");
                 // The old pipe and the server's announcement can arrive in either order.
+                self.unreplaced.retain(|(old, _)| old != &name);
                 if let Ok(at) = self.peer(&name) {
                     let old = self.peers.remove(at);
-                    self.left(&old);
+                    self.left(&old, false)?;
                 } else {
                     self.opening += 1;
                 }
@@ -2342,7 +2367,7 @@ impl Engine {
     /// windows. One from long before has nothing to do with it.
     fn why(&mut self) -> Option<String> {
         let (at, text) = self.said.take()?;
-        (at.elapsed() < Duration::from_secs(10)).then_some(text)
+        (at.elapsed() < RECENT).then_some(text)
     }
 
     // Studio can show the reason just after reporting a failed save or a stopped test.
@@ -2569,6 +2594,7 @@ impl Engine {
         self.begins = true;
         let over = self.begin(mode, timeout);
         self.begins = false;
+        self.unreplaced.clear();
         self.start_error.take().map_or(over, Err)
     }
 
@@ -2774,7 +2800,17 @@ impl Engine {
                 }
             }
         }
-        if self.play == PlayState::Stopping {
+        // A player can crash after receiving its invitation but before opening the place.
+        // In that case the server never sends a replacement.
+        if let Some((name, why)) = self.unreplaced.first()
+            && !ending(self.play)
+        {
+            self.output
+                .lines
+                .retain(|o| o["from"] != name.as_str() || o["text"] != why.as_str());
+            self.fail_start(format!("{name}: {why}"))?;
+        }
+        if self.play == PlayState::Stopping || self.start_error.is_some() {
             self.wait_stopped(deadline())?;
         }
         if let Some(starts) = &self.starts {

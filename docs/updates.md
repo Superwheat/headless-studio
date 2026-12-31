@@ -4,9 +4,9 @@ Roblox can stop accepting the previous Studio within hours of a release. On 30 D
 0.751.0.7511605 about an hour after 0.751.0.7511608 came out. So Headless Studio looks for newer copies of Studio and for newer
 releases of itself, on Windows, Linux and the Mac. It fetches them while a place is open, tries them, and takes them at the next start.
 
-- While a place is open it looks at a small signed list, `feed`, on this repository's releases page: once a day on Windows and
-  Linux, on the Mac together with the look for a newer Studio. It sends nothing about you. A newer release is loaded
-  at low priority, and a load that was cut off goes on where it stopped.
+- When you open a place and the last look is over a day old, it looks at a small signed list, `feed`, on this repository's
+  releases page. The Mac does this together with the look for a newer Studio. It sends nothing about you. A newer release is
+  loaded at low priority, and a load that was cut off goes on where it stopped.
 - The new release then runs `--try` by itself. It edits a temporary place with Luau, saves it as XML and binary, opens the binary
   in a fresh engine and checks for the edit. Only a release that passes takes over, at the next start. Otherwise the one
   that works stays, says so in the `output` of the next `open`, and tries again another day.
@@ -189,13 +189,15 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026 with two releases packed and signed as above, and a server on the test machines that answers as GitHub does,
+On 31 December 2026. The first row is the first real update, from release 1 to 2, which came from GitHub to installed copies with a
+place open. The others are from releases packed and signed as above, and a server on the test machines that answers as GitHub does,
 redirects included:
 
 | | Windows | Linux | Mac |
 |---|---|---|---|
+| Release 1 updates itself to 2 from GitHub | 23 s after the place was open | 24.5 s after the place was open | 36 s after the place was open |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
-| A newer release while a place is open | found, loaded, prepared and tried in 18 s, the load cut off once on the way. The open place answered within 90 ms all the time | found, loaded, prepared and tried in 26 and 28 s (two updates). The open place answered within 25 ms all the time | the same in 42 and 35 s on a busy Mac. The open place answered within about a second |
+| A newer release while a place is open | found, loaded, prepared and tried in 20 s, the load cut off once on the way. The open place answered within 40 ms all the time | found, loaded, prepared and tried in 28 s. The open place answered within 22 ms all the time | the same in 37 s. The open place answered within 0.43 s |
 | The next start | the new release, with what the old one had saved, after 2 s | the new release, with what the old one had saved, after 2 s | the same, after 5 s |
 | The installer when the connection is lost | loads again | goes on where it was | goes on where it was |
 | The installer when a file is missing (404) or was changed | says so, and what is installed stays as it is | the same | the same |

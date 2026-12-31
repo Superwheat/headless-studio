@@ -21,18 +21,34 @@ local function levels()
 end
 local edit, level, quality = levels()
 
--- Scripts set QualityLevel silently. Studio's window copies it to the
--- slider twice a second and Play starts from that slider. Only Wine needs
--- help here. Writing ahead of the Windows renderer can round 9 down to 8.
-local function syncSlider()
-	local n = rendering.QualityLevel.Value
-	if n > 0 and slider() ~= n then user.GraphicsQualityLevel = n end
-end
+-- Scripts set QualityLevel silently. Some Wine sessions lack Studio's
+-- half-second copy to the slider. Let Studio go first. Writing ahead of
+-- an active renderer can round a level such as 9 down to 8.
+local syncSlider
 if platform == "wine" then
+	local saved = user.SavedQualityLevel
+	local assisted = false
+	syncSlider = function()
+		if user.SavedQualityLevel ~= saved then
+			syncSlider = nil
+			return
+		end
+		local n = rendering.QualityLevel.Value
+		-- Studio puts 3 on step 2. Writing 3 directly selects step 1.
+		local target = if n == 3 then 4 else n
+		if n > 0 and slider() ~= target then
+			user.GraphicsQualityLevel = target
+			saved = user.SavedQualityLevel
+			assisted = true
+		end
+	end
 	task.defer(function()
-		while task.wait(.5) do
+		local last
+		while task.wait(.5) and syncSlider do
 			if not borrowed and test.EditModeActive then
-				syncSlider()
+				local current = rendering.QualityLevel
+				if assisted or last == current then syncSlider() end
+				last = current
 			end
 		end
 	end)
@@ -91,7 +107,7 @@ end)
 test:GetPropertyChangedSignal("EditModeActive"):Connect(function()
 	if test.EditModeActive then return end
 	if not simulated then
-		if platform == "wine" then syncSlider() end
+		if syncSlider then syncSlider() end
 		edit, level, quality = levels()
 	end
 	borrowed = true
@@ -122,6 +138,9 @@ end)
 -- A command can occupy the entire interval between the slider's change
 -- and its copy back. In that case no Heartbeat sees the command's choice.
 local function waitForSlider()
-	while returning and not borrowed and level.Value ~= 0 do task.wait() end
+	-- Wine can resume Edit commands while Studio is still restoring the old level.
+	while not borrowed and level.Value ~= 0 and (returning or platform == "wine" and not test.EditModeActive) do
+		task.wait()
+	end
 end
 return restore, waitForSlider

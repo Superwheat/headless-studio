@@ -223,7 +223,7 @@ pub fn update(version: &str) -> anyhow::Result<()> {
     fs::create_dir_all(copies::builds())?;
     let _lock = follow::lock(&copies::builds().join("trying"), false)?;
     let build = renium_fetch::update(&cache, &copies::here(), version, &|_, _, _| {})?;
-    fs::write(looked, "")?;
+    mark_checked(&looked)?;
     if let Some(build) = build {
         let dir = copies::builds().join(build.to_string());
         if !["worked", "worked-headless", "unfit"]
@@ -245,4 +245,19 @@ pub fn update(version: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn mark_checked(path: &Path) -> std::io::Result<()> {
+    // Windows can keep yesterday's timestamp when an empty file is truncated to zero.
+    fs::write(path, b"\n")
+}
+
+#[test]
+fn checking_again_refreshes_an_empty_update_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("looked");
+    let old = std::time::UNIX_EPOCH;
+    fs::File::create(&path).unwrap().set_modified(old).unwrap();
+    mark_checked(&path).unwrap();
+    assert!(fs::metadata(path).unwrap().modified().unwrap() > old);
 }

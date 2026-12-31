@@ -186,7 +186,11 @@ It starts at zero even if Studio opens the place with `unsaved` already true. Sa
 On the Mac, `play` normally waits up to 180 seconds for the whole test to start.
 On Windows and under Wine, `play` normally waits up to 180 seconds for each step of startup. It waits
 for the processes to start, then for each to open the place and answer. While a process opens its
-place it has `"loading":true` in `status`.
+place it has `"loading":true` in `status`. The server can replace a player that dies before
+receiving its invitation. If a server or player crashes during startup and there is no replacement,
+`play` stops the test and reports which process crashed, its exit code and, when available,
+the exception location. A player can still leave by calling
+`StudioTestService:LeaveTest()` while the others start.
 
 On all three systems an explicit `timeout` covers the whole start. If it runs out, the test can
 still finish starting. Use `stop` to end it.

@@ -63,6 +63,8 @@ static DESTROY: [AtomicUsize; 1] = [const { AtomicUsize::new(0) }; 1];
 static TIMER: AtomicUsize = AtomicUsize::new(0);
 static CANCEL: AtomicUsize = AtomicUsize::new(0);
 static WRITER: [AtomicUsize; 1] = [const { AtomicUsize::new(0) }; 1];
+type NewWriter = unsafe extern "C-unwind" fn(usize, usize, u32) -> *mut *mut usize;
+static NEW_WRITER: AtomicUsize = AtomicUsize::new(0);
 static DELETE: AtomicUsize = AtomicUsize::new(0);
 static ADD_TASK: AtomicUsize = AtomicUsize::new(0);
 static REGISTER_TASK: [AtomicUsize; 1] = [AtomicUsize::new(0)];
@@ -261,6 +263,13 @@ pub fn install(base: usize, rules: &frame::Rules) {
         for slot in [pretty, plain] {
             // SAFETY: both vtables have the same deleting destructor.
             unsafe { frame::replace_slots(at(slot), [writer as Pair as usize], &WRITER) };
+        }
+        if rules.storage_writer != 0 {
+            let call = at(rules.storage_writer);
+            // SAFETY: prep matched LocalStorage's constructor call and the output stack.
+            unsafe {
+                frame::redirect_call(base, call, new_writer as NewWriter as usize, &NEW_WRITER);
+            }
         }
     }
     if crate::headless::no_shell() {
@@ -992,14 +1001,35 @@ unsafe extern "C-unwind" fn destroy(service: usize, flags: usize) -> usize {
     }
 }
 
-/// RapidJSON's own stack allocator has no arena and grows the buffer with
-/// heap realloc. Only that case needs a matching free.
-unsafe extern "C-unwind" fn writer(this: usize, flags: usize) -> usize {
-    // SAFETY: the stack and its owned allocator are live until the destructor.
+/// When the JSON outgrows LocalStorage's 512 KiB arena, every further growth
+/// abandons a heap buffer. Start just the output stack with RapidJSON's own
+/// allocator so it uses realloc throughout, as the nesting stack already does.
+unsafe extern "C-unwind" fn new_writer(this: usize, arena: usize, kind: u32) -> *mut *mut usize {
+    // SAFETY: the constructor returns this with the output stack still empty.
     unsafe {
-        let [allocator, own, buffer] = *((this + 0x18) as *const [usize; 3]);
+        let init: NewWriter = std::mem::transmute(NEW_WRITER.load(Acquire));
+        let output = init(this, arena, kind);
+        **output = 0;
+        output
+    }
+}
+
+unsafe fn release_stack(stack: usize) {
+    // SAFETY: only a stack with its own arena-less allocator used heap realloc.
+    unsafe {
+        let [allocator, own, buffer] = *(stack as *const [usize; 3]);
         if own != 0 && allocator == own && *(own as *const usize) == 0 && buffer != 0 {
             std::mem::transmute::<usize, Call>(DELETE.load(Relaxed))(buffer);
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn writer(this: usize, flags: usize) -> usize {
+    // SAFETY: both stacks are live. Studio deletes their allocators after this call.
+    unsafe {
+        release_stack(this + 0x18);
+        if NEW_WRITER.load(Acquire) != 0 {
+            release_stack(*((this + 0x10) as *const usize));
         }
         pair(&WRITER[0])(this, flags)
     }
