@@ -39,7 +39,7 @@ Measured on the same Windows 11 PC with a GPU, the same Studio settings (graphic
 
 Memory is total private memory across all processes (including `RobloxCrashHandler.exe`, 24 MiB, for Roblox's). Where three values appear in brackets, the median is shown first (on the empty place, 406 MiB was right after the capture, then 153 and 151 MiB).
 
-Charts are generated from [`benchmarks/numbers.json`](benchmarks/numbers.json) with `python benchmarks/chart.py`.
+Run `python docs/benchmarks/chart.py` to regenerate the charts from the [benchmark data](docs/benchmarks/numbers.json).
 
 </details>
 

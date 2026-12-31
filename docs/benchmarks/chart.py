@@ -1,7 +1,7 @@
 """Render benchmark PNGs from numbers.json into .github/assets/benchmarks/.
 
 Usage:
-    python benchmarks/chart.py [NUMBERS_JSON] [OUT_DIR]
+    python docs/benchmarks/chart.py [NUMBERS_JSON] [OUT_DIR]
 """
 import html
 import json
@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 DATA_PATH = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "numbers.json"
-OUT_DIR = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else ROOT.parent / ".github/assets/benchmarks"
+OUT_DIR = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else ROOT.parents[1] / ".github/assets/benchmarks"
 STYLE = (ROOT / "chart.css").read_text(encoding="utf-8")
 
 

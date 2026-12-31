@@ -38,14 +38,15 @@ For a separate installation use `bash headless-studio/prepare.sh NEW_FOLDER`.
 Choose a new directory on the same APFS volume as Studio. An optional second argument
 names another installed Studio. Without arguments the script does the same as `--install`.
 
-To build the archive from a checkout on Apple silicon, run `bash mac/headless/package.sh`
+For all build and test commands, run `cd src` from the repository root first.
+To build the archive on Apple silicon, run `bash mac/headless/package.sh`
 with Rust, the Xcode command line tools and Studio installed. Pass the path to `RobloxStudio.app`
 if it is outside `/Applications`. It supplies Qt for linking. The build downloads and checks a
 pinned [standalone Python](https://github.com/astral-sh/python-build-standalone) or takes the
 same archive from `RENIUM_PYTHON_ARCHIVE`. Only the preparation tools, Renium and the runtime
 go into the archive under `target/release`. `BUILD=N` gives it the number of a release, without which it never
 looks for a newer one. To work from source directly,
-run these commands from the repository root instead.
+run these commands from [`src`](../src).
 
 ```sh
 bundle="$HOME/headless-studio-dev"
@@ -258,7 +259,7 @@ normal time for `BindToClose`. On 7511605 we stopped a test after a read on a
 looping client timed out. Shutdown took 18 and 28 seconds in two runs, down
 from 48. The server completed its one-second save exactly once in each run.
 
-On the M1 Pro we ran the [physics suite](../crates/renium-headless/tests/physics)
+On the M1 Pro we ran the [physics suite](../src/crates/renium-headless/tests/physics)
 five times in headless and five times in a full copy of Studio 0.751.0.7511598.
 Both ran offscreen with the same bridge, place and ten seconds of fixed simulation
 in Run. The full copy's executable code matched the installed Studio byte for byte.

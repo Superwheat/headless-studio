@@ -594,7 +594,7 @@ the lower one again once that is closed.
 Tried this way, each with its real work: Rojo and Argon (synced from their servers), Roblox's MCP plugin, Tag Editor,
 Building Tools by F3X, ResizeAlign, GapFill, MaterialFlip, Redupe, Brushtool, Hoarcekat, Flipbook, UI Labs,
 Model Reflect, ExtraScale, GUI Helper, Path Plugin and both Part to Terrain plugins from mkargus and Quenty.
-The repeatable tests are in `crates/renium-headless/tests/plugins.py`.
+The repeatable tests are in [`plugins.py`](../src/crates/renium-headless/tests/plugins.py).
 
 A plugin compared 73 operations in Edit and on both sides of a test with ordinary Studio 0.751.0.7511605 under Wine.
 The window's size and scale and some timings differed. The Solo server creates `PluginManagementService` at startup, so a plugin using
@@ -2030,7 +2030,7 @@ converts each frame to RGB in its original buffer. On this machine that saved a 
 
 ## Physics against normal Studio
 
-`crates/renium-headless/tests/physics` builds 142 small stages in one place: every part shape, meshes and unions,
+The [physics suite](../src/crates/renium-headless/tests/physics) builds 142 small stages in one place: every part shape, meshes and unions,
 towers and piles, materials, collision settings, all constraints and movers, old joints and body movers, terrain and
 water, explosions, a car, queries, and 26 stages with R6 and R15 characters. Every body is recorded with all its bits
 by the number of physics steps, for 20 seconds. Normal Studio (0.751.0.7511598) and headless ran the same file; in the

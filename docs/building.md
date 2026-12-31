@@ -1,5 +1,9 @@
 # Building Headless Studio
 
+From the repository root, enter the [source directory](../src) before running any build or test command.
+
+    cd src
+
 ## Windows and Linux
 
 On Windows 10 or 11, 64-bit, with [Rust](https://rustup.rs) 1.100 or newer and the C++ tools and Windows SDK of Visual Studio 2022:

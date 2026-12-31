@@ -94,7 +94,7 @@ def pack(a):
         package = re.fullmatch(rb"[0-9a-f]{16} ([0-9a-f]{16}-engine)\n", linux["package.txt"].read_bytes())
         if not package: sys.exit("invalid Linux package.txt")
         wine = package[1].decode()
-        windows = {f: a.windows / f for f in [*PROGRAMS, "libraries.txt"]} | {"LICENSE.txt": HERE.parent / "LICENSE"}
+        windows = {f: a.windows / f for f in [*PROGRAMS, "libraries.txt"]} | {"LICENSE.txt": HERE.parents[1] / "LICENSE"}
         for path in windows.values():
             if not path.is_file() or path.is_symlink() or not path.stat().st_size:
                 sys.exit(f"missing or invalid Windows file: {path}")

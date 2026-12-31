@@ -20,6 +20,8 @@ No root and nothing to install by hand. It needs `bash`, `flock` and glibc 2.31,
 
 ## How it works
 
+Source paths below are relative to [`src`](../src).
+
 | In the package | What it is |
 | --- | --- |
 | `renium-headless` | the starter, `linux/renium-headless.sh` |
@@ -168,6 +170,9 @@ One run each on the busy rented machine; memory is the proportional share (PSS).
 
 ## Building the package
 
+From the repository root, run
+
+    cd src
     # FOLDER: renium-headless.exe and renium_backend.dll, see building.md
     sudo linux/build.sh --app FOLDER --work /var/tmp/headless-linux
 

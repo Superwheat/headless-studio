@@ -39,7 +39,7 @@ cp "$p"/lib-dynload/{_blake2,_csv,_json,_posixsubprocess,_struct,fcntl,grp,math,
 cd "$here"
 cp prepare.sh studio studio.sb layout.py layout.txt studio.txt pages.py fixups.py texts.py "$release/renium-headless" "$kit/"
 chmod +x "$kit"/{prepare.sh,studio}
-cp ../../LICENSE "$kit/"
+cp ../../../LICENSE "$kit/"
 (cd ../.. && python3 release/libraries.py aarch64-apple-darwin renium-headless) > "$kit/libraries.txt"
 "$kit/python/bin/python3.13" -IBS layout.py --index "$kit/view.dat"
 bash compile.sh "$kit" "$frameworks" --package

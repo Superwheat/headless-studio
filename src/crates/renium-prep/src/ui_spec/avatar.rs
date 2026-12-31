@@ -1,4 +1,4 @@
-//! AvatarSettings.rbxm — keep the two style sheets' images and the ordered
+//! For AvatarSettings.rbxm, keep the two style sheets' images and the ordered
 //! preview outfits. These declarations are data, never loaded as plugin code.
 use super::*;
 use serde_json::{Value, json};

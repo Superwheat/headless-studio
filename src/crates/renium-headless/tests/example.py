@@ -59,6 +59,6 @@ def steps(app):
 
 
 if __name__ == "__main__":
-    doc = (Path(__file__).parents[3] / "docs/HEADLESS.md").read_text(encoding="utf8")
+    doc = (Path(__file__).parents[4] / "docs/HEADLESS.md").read_text(encoding="utf8")
     assert EMPTY in doc and all(f"    {line}\n" in doc for line in EXAMPLE.splitlines()), "the doc has another example"
     check(Path(sys.argv[1]).resolve() / "bin/renium-headless.exe")

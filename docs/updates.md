@@ -30,6 +30,8 @@ N is the internal build number in `build.txt` beside the programs. Files in the 
 a copy of Studio, `tried` when its trial began, and `worked-headless` when it passed. Whichever release is started gives way to the
 newest that passed. Of the older ones the last stays, without its copy of Studio.
 
+Source paths below are relative to [`src`](../src).
+
 | | Windows | Linux | Mac |
 |---|---|---|---|
 | Who looks and tries | `renium-headless`, `crates/renium-headless/src/installed.rs` | the starter outside of Wine, `linux/renium-headless.sh` | `renium-headless`, `crates/renium-headless/src/mac_studio.rs` |
@@ -210,6 +212,8 @@ Releases 1 through 5 keep their original names. To let those installations updat
 
 For `N` use `MAJOR * 1000000 + MINOR * 1000 + PATCH`, so 5.1.0 uses 5001000. Minor and patch each fit in
 three digits and the build must fit in an unsigned 32-bit integer.
+
+Run the following commands from [`src`](../src).
 
 1. Build the programs of all three systems: [building.md](building.md), `linux/build.sh`, and on a Mac `BUILD=N bash mac/headless/package.sh`.
 2. Pack them on Linux or a Mac, with the oldest Studio that this release works with:
