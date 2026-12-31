@@ -260,6 +260,19 @@ static int pollQuiet(struct pollfd *fds, nfds_t count, int ms) {
         if (most < 0 || most > left) most = left;
     }
     if (lost) giveUp(lost, now);
+    // After Solo, curl checks each connecting socket separately on every pass.
+    // A zero-time poll can still wake the Mac. Use select to rule out work,
+    // leaving poll to report the exact flags on readiness or error.
+    if (!most && !hellos && count == 1 && fds->events == (POLLOUT | POLLPRI) && (unsigned)fds->fd < FD_SETSIZE) {
+        fd_set read, write, except;
+        FD_ZERO(&read);
+        FD_SET(fds->fd, &read);
+        write = except = read;
+        if (select(fds->fd + 1, &read, &write, &except, &(struct timeval){0}) == 0) {
+            fds->revents = 0;
+            return 0;
+        }
+    }
     int ready = (hellos ? pollBeside : poll)(fds, count, most), error = errno;
     now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     for (struct Quiet *quiet = ready > 0 ? quiets : NULL; quiet; quiet = quiet->next) {

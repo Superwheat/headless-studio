@@ -1,6 +1,8 @@
 # Headless Studio on the Mac
 
 Tested on an M1 Pro with macOS 26.5.2 and Studio 0.751.0.7511598, 0.751.0.7511605 and 0.751.0.7511608.
+On macOS 15.8.3 it was installed on a Mac of GitHub's with 3 processors, 7 GB and no Studio, in 59 seconds, and Studio
+started there up to the request to sign in. No place was opened there. macOS 14 and older are untried.
 The Mac package includes the compiled adapters and a private Python runtime for preparation.
 You can use it without Xcode, Python or an existing copy of Studio. Preparation checks for Studio
 in `/Applications` and finds the locations the adapter uses in that build. Without Studio, or when

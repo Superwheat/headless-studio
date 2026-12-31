@@ -9,7 +9,7 @@ renium-headless.exe, renium-prep.exe, renium_backend.dll and libraries.txt (libr
 that linux/build.sh made with the same programs, KIT.tar.gz the archive of mac/headless/package.sh. Each has build.txt with that NUMBER.
 `pack` needs Linux or a Mac, for the rights of the files. `sign` needs OpenSSL 3 and runs where the key is. It makes the file `feed`,
 without which nobody's copy takes this release. Then upload everything in OUT but `list` as one release."""
-import argparse, gzip, hashlib, io, json, os, stat, subprocess, sys, tarfile, tempfile, time, zipfile
+import argparse, gzip, hashlib, io, json, os, re, stat, subprocess, sys, tarfile, tempfile, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,7 +20,8 @@ def tree(folder):
     """Every file and link of a folder. No link may lead out of it."""
     files = {p.relative_to(folder).as_posix(): p for p in sorted(folder.rglob("*")) if p.is_symlink() or p.is_file()}
     for name, p in files.items():
-        if p.is_symlink() and folder.resolve() not in p.resolve().parents: sys.exit(f"{name} leads out of its folder")
+        if p.is_symlink() and (p.readlink().is_absolute() or folder.resolve() not in p.resolve(strict=True).parents):
+            sys.exit(f"{name} must link to a relative path inside its folder")
     return files
 
 
@@ -28,7 +29,7 @@ def mode(path):
     return 0o755 if path.lstat().st_mode & 0o111 else 0o644
 
 
-def zipped(files, notes={}):
+def zipped(files, notes=None):
     """The same bytes for the same files. `notes` are files we write ourselves."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -37,60 +38,76 @@ def zipped(files, notes={}):
             link = path.is_symlink()
             info.external_attr = (stat.S_IFLNK | 0o777 if link else stat.S_IFREG | mode(path)) << 16
             z.writestr(info, os.readlink(path) if link else path.read_bytes())
-        for name, text in notes.items(): z.writestr(zipfile.ZipInfo(name), text)
+        for name, text in (notes or {}).items(): z.writestr(zipfile.ZipInfo(name), text)
     return out.getvalue()
 
 
-def tarred(files, notes={}):
-    out, now = io.BytesIO(), int(time.time())
+def tarred(files):
+    out = io.BytesIO()
     with gzip.GzipFile("", "wb", 9, out, 0) as packed, tarfile.open(fileobj=packed, mode="w") as t:
         for name, path in sorted(files.items()):
-            info = tarfile.TarInfo(f"headless-studio/{name}"); info.mtime = now
+            info = tarfile.TarInfo(f"headless-studio/{name}")
             if path.is_symlink():
                 info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777; t.addfile(info)
             else:
-                data = path.read_bytes(); info.size, info.mode = len(data), mode(path); t.addfile(info, io.BytesIO(data))
-        for name, text in notes.items():
-            info = tarfile.TarInfo(f"headless-studio/{name}"); info.size, info.mtime = len(text), now; t.addfile(info, io.BytesIO(text.encode()))
+                info.size, info.mode = path.stat().st_size, mode(path)
+                with path.open("rb") as src: t.addfile(info, src)
     return out.getvalue()
 
 
 def pack(a):
-    a.out.mkdir(parents=True)
+    if not 0 < a.number < 2**32 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", a.studio):
+        sys.exit("expected a positive build number and a dotted Studio version")
     note = {"build.txt": f"{a.number}\n"}
     listed = {"build": a.number, "studio": a.studio}
+    sums = {}
 
-    def put(name, data):
+    def put(name, data, *, update=False):
+        digest = hashlib.sha256(data).hexdigest()
+        if update:
+            file = f"{name}-{digest[:16]}.zip"
+            listed[name] = {"file": file, "size": len(data), "sha256": digest}
+            name = file
+        else:
+            sums[name] = digest
         (a.out / name).write_bytes(data); print(f"{name}: {len(data) / 1e6:.1f} MB")
-        return hashlib.sha256(data).hexdigest()
-
-    def part(name, data):
-        digest = hashlib.sha256(data).hexdigest(); file = f"{name}-{digest[:16]}.zip"; put(file, data)
-        listed[name] = {"file": file, "size": len(data), "sha256": digest}
 
     with tempfile.TemporaryDirectory() as kit:
-        with tarfile.open(a.mac) as t: t.extractall(kit, filter="tar")
+        with tarfile.open(a.mac) as t: t.extractall(kit, filter="data")
         [mac] = Path(kit).iterdir()
-        linux = tree(a.linux)
+        linux, apple = tree(a.linux), tree(mac)
         for name, folder in (("Windows", a.windows), ("Linux", a.linux / "app"), ("the Mac", mac)):
             if (folder / "build.txt").read_text() != note["build.txt"]: sys.exit(f"what is given for {name} was built for another release")
-        for f in ("renium-headless.exe", "renium_backend.dll"):
+        for f in ("renium-headless.exe", "renium_backend.dll", "libraries.txt"):
             if (a.windows / f).read_bytes() != (a.linux / "app" / f).read_bytes(): sys.exit(f"the package for Linux has another {f}")
+        for folder, commands in ((a.linux, ("renium-headless", "lib/renium-setup", "lib/renium-prep", "wine/bin/wine", "wine/bin/wineserver")),
+                                 (mac, ("renium-headless", "studio", "prepare.sh", "layout", "python/bin/python3.13", "SignIn.app/Contents/MacOS/SignIn"))):
+            for name in commands:
+                p = folder / name
+                if not p.is_file() or not p.stat().st_size or not p.stat().st_mode & 0o111:
+                    sys.exit(f"missing or not executable: {p}")
+        package = re.fullmatch(rb"[0-9a-f]{16} ([0-9a-f]{16}-engine)\n", linux["package.txt"].read_bytes())
+        if not package: sys.exit("invalid Linux package.txt")
+        wine = package[1].decode()
         windows = {f: a.windows / f for f in [*PROGRAMS, "libraries.txt"]} | {"LICENSE.txt": HERE.parent / "LICENSE"}
-        sums = {
-            "headless-studio-windows-x64.zip": zipped(windows, note),
-            "headless-studio-linux-x64.tar.gz": tarred(linux),
-            "headless-studio-macos-arm64.tar.gz": tarred(tree(mac)),
-            "install.sh": (HERE / "install.sh").read_bytes(),
-            "install.ps1": (HERE / "install.ps1").read_bytes(),
-        }
-        sums = {name: put(name, data) for name, data in sums.items()}
-        part("programs", zipped({f: a.windows / f for f in PROGRAMS}, note))
+        for path in windows.values():
+            if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+                sys.exit(f"missing or invalid Windows file: {path}")
+        a.out.mkdir(parents=True)
+        put("headless-studio-windows-x64.zip", zipped(windows, note))
+        put("headless-studio-linux-x64.tar.gz", tarred(linux))
+        put("headless-studio-macos-arm64.tar.gz", tarred(apple))
+        for name in ("install.sh", "install.ps1"): put(name, (HERE / name).read_bytes())
+        put("programs", zipped({f: a.windows / f for f in PROGRAMS}, note), update=True)
         # Linux gets its programs as that part too. The first of the two sums in package.txt is of everything, here of the rest.
         rest = {name: p for name, p in linux.items() if name != "package.txt" and not name.startswith("app/")}
-        wine = (a.linux / "package.txt").read_text().split()[1]
-        part("linux", zipped(rest, {"package.txt": f"{hashlib.sha256(zipped(rest)).hexdigest()[:16]} {wine}\n"}))
-        part("mac-arm64", zipped(tree(mac)))
+        # Append to the archive we hashed instead of compressing Wine twice.
+        archive = io.BytesIO(zipped(rest))
+        identifier = hashlib.sha256(archive.getbuffer()).hexdigest()[:16]
+        with zipfile.ZipFile(archive, "a") as z:
+            z.writestr(zipfile.ZipInfo("package.txt"), f"{identifier} {wine}\n")
+        put("linux", archive.getvalue(), update=True)
+        put("mac-arm64", zipped(apple), update=True)
     (a.out / "SHA256SUMS").write_text("".join(f"{digest}  {name}\n" for name, digest in sums.items()))
     (a.out / "list").write_text(json.dumps([listed], indent=1))
 

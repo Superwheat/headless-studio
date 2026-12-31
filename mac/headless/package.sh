@@ -2,6 +2,7 @@
 # Build on Apple silicon. The end user's Mac needs neither Xcode nor Python.
 # BUILD=N is the number of a release. Without one the package never replaces itself.
 set -eu
+unset CDPATH
 # Match Studio's arm64 deployment target, even on a newer build Mac.
 export MACOSX_DEPLOYMENT_TARGET=11.0
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -9,7 +10,9 @@ app=${1:-/Applications/RobloxStudio.app}
 frameworks=$(cd "$app/Contents/Frameworks" && pwd -P)
 cd "$here/../.."
 # No folder of this Mac gets into the program.
-export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=crates --remap-path-prefix=$PWD=."
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\037%s\037%s' "--remap-path-prefix=$HOME=home" \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=crates" "--remap-path-prefix=$PWD=."
+export CARGO_ENCODED_RUSTFLAGS
 cargo build --release --locked -p renium-headless
 release=$(cd "${CARGO_TARGET_DIR:-target}/release" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/renium-headless.XXXXXX")
@@ -56,4 +59,6 @@ clang -Os -Wall -Werror login.m -framework AppKit -framework AuthenticationServi
 codesign --force --sign - "$kit/SignIn.app"
 uuidgen > "$kit/release"
 [[ -z ${BUILD:-} ]] || echo "$BUILD" > "$kit/build.txt"
-COPYFILE_DISABLE=1 tar -czf "$release/renium-headless-mac-arm64.tar.gz" -C "$work" renium-headless-mac
+archive=renium-headless-mac-arm64.tar.gz
+COPYFILE_DISABLE=1 tar -czf "$work/$archive" -C "$work" renium-headless-mac
+mv "$work/$archive" "$release/$archive"

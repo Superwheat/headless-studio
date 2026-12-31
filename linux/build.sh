@@ -3,10 +3,14 @@
 #   sudo linux/build.sh --app DIR [--work DIR] [--jobs N] [STAGE...]
 # DIR of --app holds renium-headless.exe and renium_backend.dll, for a release also build.txt with its number and libraries.txt (release/libraries.py). Stages: fetch root tools wine dxvk driver own setup package (default: all).
 # Runs on any x86-64 Linux as root (it uses chroot, nothing else); the compilers run as an ordinary user inside. What it takes is in pins.env.
-set -eo pipefail; H=$(cd "$(dirname "$0")" && pwd); WORK=/var/tmp/headless-linux APP= JOBS=$(nproc); S=()
+set -eo pipefail; unset CDPATH
+H=$(cd "$(dirname "$0")" && pwd); WORK=/var/tmp/headless-linux APP= JOBS=$(nproc); S=()
 while [ $# -gt 0 ]; do case $1 in --app) APP=$(realpath "$2"); shift 2;; --work) WORK=$2; shift 2;; --jobs) JOBS=$2; shift 2;; -*) sed -n 2,5p "$0"; exit 2;; *) S+=("$1"); shift;; esac; done
 [ ${#S[@]} -gt 0 ] || S=(fetch root tools wine dxvk driver own setup package)
-. "$H/pins.env"; R=$WORK/root; mkdir -p $WORK/dl $WORK/log
+# Keep the paths used to unpack and remove build trees relative to this directory.
+mkdir -p -- "$WORK"; cd -P -- "$WORK"
+[[ $PWD != / ]] || { echo "Use a separate --work directory"; exit 2; }
+WORK=. R=./root; mkdir -p dl log; . "$H/pins.env"
 say() { echo "$(date +%H:%M:%S) $*"; }
 # in the build root, as an ordinary user, in /b. The library path: without /proc, which a chroot lacks, programs do not find their own folder.
 in_root() { chroot --userspec=1000:1000 $R /usr/bin/env -i HOME=/b PATH=/b/rust/bin:/usr/bin:/bin LD_LIBRARY_PATH=/b/rust/lib LC_ALL=C.UTF-8 JOBS=$JOBS nice -n 10 bash -eo pipefail -c "cd /b; $1"; }
@@ -26,7 +30,7 @@ mkroot() { local R=$1; cmp -s "$4" $R/ready && return; export DEBIAN_FRONTEND=no
 root() { mkroot $R ubuntu-base.tar.gz noble "$H/packages.txt"; }
 
 tools() { [ -d $R/b/rust ] || {
-  for t in rust rust-musl; do mkdir -p $WORK/$t; tar xf $WORK/dl/$t.tar.xz -C $WORK/$t --strip-components=1; $WORK/$t/install.sh --prefix=$R/b/rust.new --components=$([ $t = rust ] && echo rustc,cargo,rust-std-x86_64-unknown-linux-gnu || echo rust-std-x86_64-unknown-linux-musl) --disable-ldconfig; rm -rf $WORK/$t; done; mv $R/b/rust.new $R/b/rust; }; }
+  for t in rust rust-musl; do mkdir -p $WORK/$t; tar xf $WORK/dl/$t.tar.xz -C $WORK/$t --strip-components=1; $WORK/$t/install.sh --prefix="$PWD/$R/b/rust.new" --components=$([ $t = rust ] && echo rustc,cargo,rust-std-x86_64-unknown-linux-gnu || echo rust-std-x86_64-unknown-linux-musl) --disable-ldconfig; rm -rf $WORK/$t; done; mv $R/b/rust.new $R/b/rust; }; }
 
 # Our own Wine: only the parts the engine and Renium's window use, on an older system, so that it runs from glibc 2.31 on
 wine() { local R=$WORK/wine-root; mkroot $R wine-base.tar.gz focal "$H/wine/packages.txt"; cp $WORK/dl/ntsync.h $R/usr/include/linux/
@@ -90,12 +94,12 @@ setup() { rm -rf $R/b/src; into src "$H"/../{Cargo.toml,Cargo.lock,studio.txt,cr
     build() { local dest=$1 program=$2; shift 2; cargo build -q -j$JOBS --release --locked --target x86_64-unknown-linux-musl -p "$program" "$@"; cp $CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/$program ~/out/$dest; }
     build renium-setup renium-setup
     CARGO_PROFILE_RELEASE_STRIP=true CARGO_PROFILE_RELEASE_PANIC=abort build renium-prep renium-prep --manifest-path ../../Cargo.toml --no-default-features
-    { python3 ../../release/libraries.py x86_64-unknown-linux-musl renium-setup; python3 ../../release/libraries.py x86_64-unknown-linux-musl --manifest-path ../../Cargo.toml renium-prep; } > ~/out/rust-libraries.txt'; }
+    { python3 ../../release/libraries.py x86_64-unknown-linux-musl renium-setup; python3 ../../release/libraries.py x86_64-unknown-linux-musl --manifest-path ../../Cargo.toml --no-default-features renium-prep; } > ~/out/rust-libraries.txt'; }
 
 package() { E=$R/b/renium-engine; rm -rf $E; mkdir -p $E/{app,lib,windows,licenses/wine}
   cp -r $WORK/wine-root/b/out/wine $E/wine; chown -R 0:0 $E/wine
   tar xzf $WORK/dl/dxvk.tar.gz -C $E/windows --strip-components=2 --wildcards '*/x64/*.dll'; cp $R/b/out/{d3d11,dxgi,dcomp,icuuc,encoders}.dll $E/windows/; cp "$H/windows.reg" $E/windows/renium.reg; cp -r $R/b/out/fonts $E/fonts
-  cp $APP/{renium-headless.exe,renium_backend.dll} $E/app/; for f in build.txt libraries.txt; do [ ! -e $APP/$f ] || cp $APP/$f $E/app/; done; cp "$H/../crates/renium-headless/src/help.txt" $E/lib/; cp "$H/../LICENSE" $E/; install -m 755 "$H/renium-headless.sh" $E/renium-headless
+  cp "$APP"/{renium-headless.exe,renium_backend.dll} $E/app/; for f in build.txt libraries.txt; do [ ! -e "$APP/$f" ] || cp "$APP/$f" $E/app/; done; cp "$H/../crates/renium-headless/src/help.txt" $E/lib/; cp "$H/../LICENSE" $E/; install -m 755 "$H/renium-headless.sh" $E/renium-headless
   cp $R/b/out/{renium-setup,renium-prep} $E/lib/; cp $R/b/out/lavapipe-headless.so $E/lib/lavapipe.so; echo '{"file_format_version": "1.0.0", "ICD": {"library_path": "./lavapipe.so", "api_version": "1.4.0"}}' > $E/lib/lavapipe.json
   cp "$H"/licenses/* $R/usr/share/common-licenses/Apache-2.0 $R/b/out/{rust,driver}-libraries.txt $E/licenses/; cp $R/b/mesa/docs/license.rst $E/licenses/Mesa.txt; cp "$H"/patches/wine/*.patch "$H"/wine/{parts.txt,maths.{sh,c,py},host.c,engine.sh} $WORK/wine-root/b/out/FTL.TXT $E/licenses/wine/; chmod -R a+rX $E
   into parts "$H/wine/parts.py"
@@ -112,7 +116,14 @@ package() { E=$R/b/renium-engine; rm -rf $E; mkdir -p $E/{app,lib,windows,licens
   cp $WORK/wine-root/b/out/{shell32,evr}.dll $pe/
   chown 1000 $E/wine/share/wine/wine.inf; chmod -R a+rX $E
   in_root 'python3 parts/parts.py inf renium-engine/wine; python3 parts/parts.py check renium-engine/{wine,windows,app}'
-  (cd $E; echo "$(sum .) $W-engine" > package.txt)
-  O=$WORK/renium-engine-linux-x86_64.tar.gz; tar c -C $R/b --owner=0 --group=0 --sort=name renium-engine | gzip -9 > $O; du -sh $E; ls -la $O; sha256sum $O; }
+  (cd $E; P=$(sum .); echo "$P $W-engine" > package.txt)
+  O=$WORK/renium-engine-linux-x86_64.tar.gz; tar c -C $R/b --owner=0 --group=0 --sort=name renium-engine | gzip -9 > $O.new; mv $O.new $O; du -sh $E; ls -la $O; sha256sum $O; }
 
-for s in "${S[@]}"; do t=$(date +%s); say "== $s"; set +e; ( set -e; $s ) > $WORK/log/$s.txt 2>&1; e=$?; set -e; [ $e = 0 ] || { tail -30 $WORK/log/$s.txt; say "$s failed, see $WORK/log/$s.txt"; exit 1; }; say "== $s done in $(( $(date +%s) - t )) s"; done
+for s in "${S[@]}"; do
+  case $s in
+    package) [[ -d $APP ]] || { echo "package needs --app DIR"; exit 2; };;
+    fetch|root|tools|wine|wine_make|dxvk|driver|own|setup) ;;
+    *) echo "Unknown stage: $s"; exit 2;;
+  esac
+done
+for s in "${S[@]}"; do t=$(date +%s); say "== $s"; set +e; ( set -e; "$s" ) > log/$s.txt 2>&1; e=$?; set -e; [ $e = 0 ] || { tail -30 log/$s.txt; say "$s failed, see $PWD/log/$s.txt"; exit 1; }; say "== $s done in $(( $(date +%s) - t )) s"; done

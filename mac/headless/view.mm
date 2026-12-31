@@ -6058,8 +6058,10 @@ static void stepTexts(char *model, const std::vector<Held> &boards) {
     static std::atomic<size_t> next;
     const size_t looks = 32; // how many a frame looks through, in turn
     auto from = next.fetch_add(looks);
+    const auto label = base + 0x7a7678, button = base + 0x795178, box = base + 0x780b3c;
+    std::vector<char *> inside;
     for (size_t i = 0; i < std::min(boards.size(), looks); i++) {
-        std::vector<char *> inside{boards[(from + i) % boards.size()].get()};
+        inside.push_back(boards[(from + i) % boards.size()].get());
         while (!inside.empty()) {
             auto held = childrenOf(inside.back());
             inside.pop_back();
@@ -6067,9 +6069,9 @@ static void stepTexts(char *model, const std::vector<Held> &boards) {
                 auto object = child.get();
                 char *layout = nullptr;
                 if (!object) continue;
-                if (isA(object, base + 0x7a7678)) layout = object + at(0x63b8300, 0x6d0);
-                else if (isA(object, base + 0x795178)) layout = object + at(0x63bc404, 0x958);
-                else if (isA(object, base + 0x780b3c)) layout = object + at(0x63bff40, 0x6d0);
+                if (isA(object, label)) layout = object + at(0x63b8300, 0x6d0);
+                else if (isA(object, button)) layout = object + at(0x63bc404, 0x958);
+                else if (isA(object, box)) layout = object + at(0x63bff40, 0x6d0);
                 if (layout && layout[at(0x5758f88, 0x30e)] && !layout[at(0x5758f94, 0x30f)]) texts.emplace_back(child, layout);
                 inside.push_back(object);
             }
@@ -6104,15 +6106,17 @@ static void stepInterfaces(char *model) {
     Interfaces all;
     if (!interfacesOf(model, all)) return;
     std::vector<Held> boards, surfaces;
+    const auto offset = at(0x63876d0, 0xb8), draw = at(0x62d9f60, 0x38) / 8;
+    const auto billboard = base + 0x62ea5b4, surface = base + 0x63f15f0;
     auto list = [&](char *holder, int field) {
         auto items = holder ? *(char **)(holder + field) : nullptr;
         if (!items) return;
         for (auto part : *(std::vector<char *> *)(items + at(0x62d9f40, 0x20))) {
-            auto gui = part - at(0x63876d0, 0xb8);
-            auto method = (*(uintptr_t **)part)[at(0x62d9f60, 0x38) / 8];
-            bool board = method == base + 0x62ea5b4;
+            auto gui = part - offset;
+            auto method = (*(uintptr_t **)part)[draw];
+            bool board = method == billboard;
             // An AdGui is drawn by the same function as a SurfaceGui and needs a real canvas.
-            if (!board && (method != base + 0x63f15f0 || classOf(gui) != ((char *(*)())(base + 0x7756cc))())) continue;
+            if (!board && (method != surface || classOf(gui) != ((char *(*)())(base + 0x7756cc))())) continue;
             if (auto one = heldOf(gui)) (board ? boards : surfaces).push_back(std::move(one));
         }
     };

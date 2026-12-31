@@ -11,18 +11,21 @@
 
     $file = 'headless-studio-windows-x64.zip'
     $to = Join-Path $env:LOCALAPPDATA 'Programs\Headless Studio'
-    $new = "$to.new-$PID"
-    New-Item -ItemType Directory -Force $new | Out-Null
+    $id = [guid]::NewGuid().ToString('N')
+    $new = "$to.new-$id"
+    [void][IO.Directory]::CreateDirectory($new)
+    # Windows PowerShell interprets brackets in -OutFile as wildcards.
+    Push-Location -LiteralPath $new
     try {
         Write-Host "Downloading $file"
         # Again after a lost connection, which Windows PowerShell may only show by a file that is too short, but not when the server says no.
         foreach ($left in 4..0) {
             try {
-                Invoke-WebRequest -UseBasicParsing "$from/$file" -OutFile "$new\$file"
-                Invoke-WebRequest -UseBasicParsing "$from/SHA256SUMS" -OutFile "$new\SHA256SUMS"
-                $want = Get-Content "$new\SHA256SUMS" | Where-Object { $_ -match "^([0-9a-f]{64}) [ *]$([regex]::Escape($file))$" } | ForEach-Object { $Matches[1] }
-                $have = (Get-FileHash -Algorithm SHA256 "$new\$file").Hash
-                if ($want -and $have -eq $want) { break }
+                Invoke-WebRequest -UseBasicParsing "$from/$file" -OutFile $file
+                Invoke-WebRequest -UseBasicParsing "$from/SHA256SUMS" -OutFile SHA256SUMS
+                $want = @(Get-Content SHA256SUMS | Where-Object { $_ -match "^([0-9a-f]{64}) [ *]$([regex]::Escape($file))$" } | ForEach-Object { $Matches[1] })
+                $have = (Get-FileHash -Algorithm SHA256 $file).Hash
+                if ($want.Count -eq 1 -and $have -eq $want[0]) { break }
                 $why = "$file arrived damaged. Please run this again."
             } catch {
                 if ([int]$_.Exception.Response.StatusCode -ge 400) { throw }
@@ -31,31 +34,58 @@
             if (-not $left) { throw $why }
             Start-Sleep 2
         }
-        Expand-Archive "$new\$file" "$new\files"
-
-        # A program at work can be moved away, but not replaced.
-        New-Item -ItemType Directory -Force $to | Out-Null
-        Get-ChildItem $to -Filter '*.old-*' | Remove-Item -Force -ErrorAction SilentlyContinue
-        foreach ($one in Get-ChildItem "$new\files") {
-            $there = Join-Path $to $one.Name
-            if (Test-Path $there) { Move-Item -Force $there "$there.old-$PID" }
-            Move-Item $one.FullName $there
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory("$new\$file", "$new\files")
+        $names = 'LICENSE.txt', 'libraries.txt', 'renium_backend.dll', 'renium-prep.exe', 'renium-headless.exe', 'build.txt'
+        foreach ($name in $names) {
+            $part = [IO.FileInfo]::new("$new\files\$name")
+            if (-not $part.Exists -or -not $part.Length) { throw "$file is missing $name." }
         }
-        Get-ChildItem $to -Filter '*.old-*' | Remove-Item -Force -ErrorAction SilentlyContinue
+
+        # A running program can be renamed. Keep each previous file until the
+        # whole set is in place, with the build number last.
+        [void][IO.Directory]::CreateDirectory($to)
+        $lock = [IO.FileStream]::new("$to\.install.lock", 'OpenOrCreate', 'Write', 'None', 4096, 'DeleteOnClose')
+        $saved = @()
+        $placed = @()
+        try {
+            foreach ($name in $names) {
+                $there = "$to\$name"
+                if ([IO.File]::Exists($there)) {
+                    [IO.File]::Move($there, "$there.old-$id")
+                    $saved += $there
+                }
+                [IO.File]::Move("$new\files\$name", $there)
+                $placed += $name
+            }
+            Get-ChildItem -LiteralPath $to -Filter '*.old-*' -File -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -match '^(.+)\.old-(\d+|[0-9a-f]{32})$' -and $names -contains $Matches[1]
+            } | Remove-Item -Force -ErrorAction SilentlyContinue
+        } catch {
+            foreach ($name in $placed) { [IO.File]::Move("$to\$name", "$new\files\$name") }
+            foreach ($there in $saved) { [IO.File]::Move("$there.old-$id", $there) }
+            throw
+        } finally {
+            $lock.Dispose()
+        }
     } finally {
-        Remove-Item -Recurse -Force $new -ErrorAction SilentlyContinue
+        Pop-Location
+        Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Host "Installed Headless Studio in $to"
 
     # Read and written as it is, so that entries such as %USERPROFILE%\bin stay what they are.
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-    $path = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-    if (($path -split ';') -notcontains $to) {
-        $key.SetValue('Path', (($path.TrimEnd(';'), $to | Where-Object { $_ }) -join ';'), 'ExpandString')
-        # Tells programs that are open, such as Explorer, that the environment changed.
-        [Environment]::SetEnvironmentVariable('HEADLESS_STUDIO_PATH', $null, 'User')
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $path = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        if (($path -split ';') -notcontains $to) {
+            $key.SetValue('Path', (($path.TrimEnd(';'), $to | Where-Object { $_ }) -join ';'), 'ExpandString')
+            # Notify Explorer without removing an existing user variable.
+            [Environment]::SetEnvironmentVariable("HEADLESS_STUDIO_PATH_$id", $null, 'User')
+        }
+    } finally {
+        $key.Close()
     }
-    $key.Close()
     if (($env:Path -split ';') -notcontains $to) { $env:Path = "$env:Path;$to" }
 
     Write-Host ''

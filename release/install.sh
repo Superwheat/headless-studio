@@ -6,18 +6,39 @@ set -eu
 from=${HEADLESS_STUDIO_FROM:-https://github.com/Superwheat/headless-studio/releases/latest/download}
 stop() { printf '%s\n' "$@" >&2; exit 1; }
 
-# Goes on where a lost connection ended the load. 22 is the server's own no.
+# Resume a cut-off download. If the server ignores ranges, start over.
 get() {
   tries=5
-  until curl -fL --retry 5 --connect-timeout 15 -C - "$@"; do
-    e=$? tries=$((tries - 1)); [ $e != 22 ] && [ $tries -gt 0 ] || exit $e; sleep 2
+  until curl -fL --retry 5 --connect-timeout 15 -C - "$1" -o "$2" "$from/$3"; do
+    e=$? tries=$((tries - 1))
+    [ "$e" != 22 ] && [ "$tries" -gt 0 ] || exit "$e"
+    [ "$e" != 33 ] || rm -f "$2"
+    sleep 2
   done
 }
 
-# Its Wine needs some seconds to end after the last place was closed.
-rest() {
-  lock=${XDG_DATA_HOME:-$HOME/.local/share}/renium-studio/run.lock
-  [ ! -e "$to" ] || [ ! -e "$lock" ] || flock -w 20 "$lock" true || stop "Headless Studio is at work. Close its places, then run this again."
+cleanup() {
+  # A failed or interrupted second rename must leave the previous copy usable.
+  if { [ -e "$new/previous" ] || [ -L "$new/previous" ]; } && [ ! -e "$to" ]; then
+    mv "$new/previous" "$to" || stop "The previous installation is in $new/previous."
+  fi
+  rm -rf "$new"
+}
+
+# Take the launcher's locks in its order, only for the switch. Wine can take
+# a few seconds to finish after the last place closes.
+replace() {
+  state=${XDG_DATA_HOME:-$HOME/.local/share}/renium-studio
+  mkdir -p -m 700 "$state"
+  exec 6>"$state/update.lock" 9>"$state/setup.lock" 8>"$state/run.lock"
+  flock -w 20 6 && flock -w 20 9 && flock -w 20 8 ||
+    stop "Headless Studio is at work. Close its places, then run this again."
+  if [ -e "$to" ]; then
+    [ -f "$to/renium-headless" ] || stop "Move $to aside before installing."
+    mv "$to" "$new/previous"
+  fi
+  mv -T "$kit" "$to"
+  exec 6>&- 9>&- 8>&-
 }
 
 main() {
@@ -28,28 +49,35 @@ main() {
     *) stop "Headless Studio runs on x86-64 Linux, on Macs with Apple silicon and on 64-bit Windows, not on $(uname -s) $(uname -m).";;
   esac
   command -v curl > /dev/null || stop "This needs curl, which is not installed here."
-  [ "$(uname -s)" = Darwin ] || rest
-  mkdir -p "$(dirname "$to")"
-  new=$(mktemp -d "$to.XXXXXX"); trap 'rm -rf "$new"' EXIT; trap 'exit 1' HUP INT TERM
+  [ "$(uname -s)" = Darwin ] || command -v flock > /dev/null || stop "Headless Studio needs flock (util-linux)."
+  bin=$HOME/.local/bin
+  [ ! -e "$bin/renium-headless" ] || [ -L "$bin/renium-headless" ] || stop "Move $bin/renium-headless aside before installing."
+  mkdir -p "$bin" "$(dirname "$to")"
+  new=$(mktemp -d "$to.XXXXXX"); trap cleanup EXIT; trap 'exit 1' HUP INT TERM
 
   echo "Downloading $file"
   if [ -t 2 ]; then bar=--progress-bar; else bar=-sS; fi
-  get $bar -o "$new/$file" "$from/$file"
-  get -sS -o "$new/SHA256SUMS" "$from/SHA256SUMS"
-  want=$(sed -n "s/^\([0-9a-f]\{64\}\) [ *]$file\$/\1/p" "$new/SHA256SUMS")
+  get "$bar" "$new/$file" "$file"
+  get -sS "$new/SHA256SUMS" SHA256SUMS
+  want=$(awk -v file="$file" 'NF == 2 && ($2 == file || $2 == "*" file) {print $1}' "$new/SHA256SUMS")
   if command -v sha256sum > /dev/null; then have=$(sha256sum "$new/$file"); else have=$(shasum -a 256 "$new/$file"); fi
   [ -n "$want" ] && [ "${have%% *}" = "$want" ] || stop "$file arrived damaged. Please run this again."
-  tar -xzf "$new/$file" -C "$new"
+  mkdir "$new/files"
+  tar -xzf "$new/$file" -C "$new/files"
+  kit=$new/files/headless-studio
+  launcher=$kit/renium-headless
+  [ -f "$launcher" ] && [ -s "$launcher" ] && [ -x "$launcher" ] || stop "$file has no executable launcher."
 
   if [ "$(uname -s)" = Darwin ]; then
-    "$new/headless-studio/renium-headless" --install
+    "$launcher" --install
   else
-    rest
-    rm -rf "$to.old"; [ ! -e "$to" ] || mv "$to" "$to.old"
-    mv "$new/headless-studio" "$to"; rm -rf "$to.old"
+    for part in app/build.txt app/renium-headless.exe app/renium_backend.dll lib/renium-prep lib/renium-setup package.txt; do
+      [ -f "$kit/$part" ] && [ -s "$kit/$part" ] || stop "$file is missing $part."
+    done
+    replace
   fi
 
-  bin=$HOME/.local/bin; mkdir -p "$bin"; rm -f "$bin/renium-headless"; ln -s "$to/renium-headless" "$bin/renium-headless"
+  ln -sfn "$to/renium-headless" "$bin/renium-headless"
   echo "Installed Headless Studio in $to"
   case :$PATH: in *:"$bin":*) ;; *)
     case ${SHELL:-} in */zsh) rc=${ZDOTDIR:-$HOME}/.zshrc;; */bash) rc=$HOME/.bashrc;; *) rc=$HOME/.profile;; esac

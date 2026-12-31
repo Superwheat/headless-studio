@@ -141,6 +141,27 @@ When support is partial, `open` includes a warning in `output`. On Windows and L
 also lists the `missing` rules. If preparation rejected a newer Studio in the background,
 the next `open` explains why it kept the old copy.
 
+**Checking Studio on GitHub**
+
+[Check Roblox Studio](../.github/workflows/studio.yml) asks Roblox for the public Windows and Mac versions once an hour.
+Windows and Linux take the same offer. Each system gets a check when its Studio offer or its package in the latest
+Headless Studio release changes. If one Roblox channel is unavailable, the run fails but checks on the other continue.
+**Run workflow** in Actions tries all three again, even if the versions have stayed the same.
+
+Each runner checks the download's SHA-256, prepares that Studio with the published tools and runs `--try` in a fresh
+profile. A missing rule, a switch to another Studio or a failure to reach the signed-out message fails the job.
+There is no account on the runner. Opening a place, saving and Play still need the signed-in release checks.
+Only the versions and public download details go into the small Actions artifacts that record the results.
+The next hourly run retries a failed check. After two failures, that combination waits until the first failure
+record expires after a day.
+
+[GitHub sends the alert](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)
+to whoever last changed the schedule or re-enabled the workflow. That person should enable
+[notifications for failed workflows](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications).
+The failed job names the system and both versions. Its log shows what preparation or startup reported.
+[GitHub can delay scheduled runs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+and turns the schedule off after 60 days without repository activity. Enable it again in Actions.
+
 **Investigating a Studio that did not pass**, for example 0.751.0.7511608:
 
 1. Fetch it: `renium-prep fetch DIR --only version-0f7d2691d8c34f57 0.751.0.7511608`.
@@ -189,18 +210,22 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026. The first row is the first real update, from release 1 to 2, which came from GitHub to installed copies with a
-place open. The others are from releases packed and signed as above, and a server on the test machines that answers as GitHub does,
-redirects included:
+On 31 December 2026. The first three rows are real updates, which came from GitHub to installed copies with a place open, the third to a
+copy that had missed a release. The others are from releases packed and signed as above, and a server on the test machines that answers
+as GitHub does, redirects included:
 
 | | Windows | Linux | Mac |
 |---|---|---|---|
 | Release 1 updates itself to 2 from GitHub | 23 s after the place was open | 24.5 s after the place was open | 36 s after the place was open |
+| Release 2 updates itself to 3 | 17 s | 26 s | 35 s |
+| Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
 | A newer release while a place is open | found, loaded, prepared and tried in 20 s, the load cut off once on the way. The open place answered within 40 ms all the time | found, loaded, prepared and tried in 28 s. The open place answered within 22 ms all the time | the same in 37 s. The open place answered within 0.43 s |
 | The next start | the new release, with what the old one had saved, after 2 s | the new release, with what the old one had saved, after 2 s | the same, after 5 s |
 | The installer when the connection is lost | loads again | goes on where it was | goes on where it was |
 | The installer when a file is missing (404) or was changed | says so, and what is installed stays as it is | the same | the same |
+| The installer killed during the download | what is installed stays as it is | the same | the same, also when killed while it prepares Studio |
+| The installer killed while it changes the files | the command can be missing until you install again. Studio's files and your settings stay | the same | |
 
 The installer ran on a new Windows 11, the updates with a signed-in account on Windows Server 2025, which is built on the same
 Windows. A new release that was damaged on the disk after it had been loaded failed its trial there: the place opened with the old
