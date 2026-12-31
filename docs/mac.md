@@ -212,7 +212,7 @@ the next heartbeat. If Edit changes again before Studio takes the copy,
 Studio writes it again. Team Create keeps its own path.
 
 On the M1 Pro with 7511605, ten starts with two players in the city test place took
-2.45–2.64 seconds from `play` to its reply with the place already open. In Game A,
+2.45 to 2.64 seconds from `play` to its reply with the place already open. In Game A,
 the median of ten starts was 3.63 seconds in Solo, 4.42 with two players and 5.08
 with four. The tenth took 3.66, 4.40 and 5.25 seconds respectively. With the
 processors busy, one four-player start took 10.20 seconds.
@@ -222,7 +222,7 @@ from Edit to the driver, leaving room for replies in Studio's HTTP pool.
 Each player takes another command only after answering the previous one.
 Before parallel startup, on the M1 Pro with 7511605 and a small place, eight players joined in 7.2
 and 10.5 seconds in two runs. All eight returned distinct IDs in each run,
-in 61–77 ms per command. With a separate request per player, asking the
+in 61 to 77 ms per command. With a separate request per player, asking the
 second player for its ID timed out after five seconds in both trials.
 
 The host enters `run` in Studio's command bar. It uses the same permissions as a command
@@ -254,7 +254,7 @@ On the M1 Pro we ran the [physics suite](../crates/renium-headless/tests/physics
 five times in headless and five times in a full copy of Studio 0.751.0.7511598.
 Both ran offscreen with the same bridge, place and ten seconds of fixed simulation
 in Run. The full copy's executable code matched the installed Studio byte for byte.
-Across the 25 pairings, 139 of 142 stages always matched at all 597–601 common
+Across the 25 pairings, 139 of 142 stages always matched at all 597 to 601 common
 frames, comparing the recorded hashes of 530 bodies and 35 probes. At least one
 pair matched all 142. The same three stages varied between repeats of each build
 (`hills`, `water`, `far 1000000`). At the five steps with full samples, the largest
@@ -262,7 +262,7 @@ position difference was 0.00049 studs, also seen between runs of the full copy.
 
 On 7511605, five complete runs per copy again matched on 139 stages across all
 25 pairings and on all 142 in at least one pair. Each recorded the same 417
-events by kind and arguments, ignoring order and timing. Across 473–601 common
+events by kind and arguments, ignoring order and timing. Across 473 to 601 common
 frames, the same three stages varied. Only `water` and `far 1000000` varied
 within this set of full Studio runs. The largest
 sampled position difference was again 0.00049 studs. An additional headless
@@ -290,7 +290,7 @@ the old parent in the original file.
 `capture` reads PNGs from Studio's offscreen Metal viewport or the named `panel`.
 A panel needs a unique title for capture. On the matched build a picture waits
 for the view to load, [as on Windows](HEADLESS.md#methods). A renderer that has just
-started took 1.2–1.7 s for its first complete picture of the Baseplate template.
+started took 1.2 to 1.7 s for its first complete picture of the Baseplate template.
 Later ones took about 50 ms. A change of size resizes the
 camera and renderer. After the picture the view has the size from `--size` again.
 In Solo, `on` picks the player's or the server's camera. The server's view draws on the
@@ -299,7 +299,7 @@ A picture beside a recording gets the size of the recording. Beside a `draw` it 
 `sound: true` requests a WAV alongside the frames. It records only Studio's stereo
 output. Without a compatible output unit the pictures still arrive and the response
 omits `sound`. `draw` runs the viewport for a given duration without producing files.
-At 60 `fps` with sound the M1 Pro recorded 59–60 PNGs per second, at 1280 × 720 as at 1920 × 1080,
+At 60 `fps` with sound the M1 Pro recorded 59 to 60 PNGs per second, at 1280 × 720 as at 1920 × 1080,
 in an empty place and in a game. For that the graphics card copies each frame into ordinary memory (reading
 one from its texture took the processor 29 ms at 1920 × 1080) and `png.h` packs it in 10 ms, where ImageIO
 took 45. Encoding is limited to two frames at a time.

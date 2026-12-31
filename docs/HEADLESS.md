@@ -1444,9 +1444,9 @@ a renderer.
   If Solo's server is still finishing its scripts when that pass starts, the editor makes
   another pass after Studio destroys the server. With a five-second `BindToClose` in Game A
   on Linux, the tests overlapped four times before this change and four times after. Eleven
-  seconds into multiplayer the editor used 554–566 MiB before and 505–509 MiB after.
+  seconds into multiplayer the editor used 554 to 566 MiB before and 505 to 509 MiB after.
   On Windows we saw one overlap before the change at 622 MiB and two after it at 567 and
-  566 MiB. The extra background pass took 89–102 ms on Linux and 127–139 ms on Windows.
+  566 MiB. The extra background pass took 89 to 102 ms on Linux and 127 to 139 ms on Windows.
 - A separate thread checks every 30 seconds during Play and runs another pass if private memory
   has grown by 8 MiB since the last one. As after Stop, each pass can reclaim about 6 MiB from the
   stacks of unused fibers. A server used to reserve 9 KB each for 1,023 players. It now reserves space for 64

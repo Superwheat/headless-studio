@@ -2,7 +2,7 @@
 
 # Headless Studio
 
-**Roblox Studio's own engine without a window — JSON lines and MCP on Windows, Linux, and Apple silicon.**
+**Roblox Studio's own engine without a window. JSON lines and MCP on Windows, Linux, and Apple silicon.**
 
 Real Edit and Play, multiplayer servers, plugins, and on-demand captures. **Up to 4.7× less memory**, **up to 16× less idle CPU**, and **1.8× faster Play** than Roblox's Headless Studio on the same PC.
 
@@ -23,15 +23,15 @@ Measured on the same Windows 11 PC with a GPU, the same Studio settings (graphic
 
 <br/>
 
-| | Empty place — Ours | Empty place — Roblox | 62k-instance game — Ours | 62k-instance game — Roblox |
+| | Empty place, ours | Empty place, Roblox | 62k-instance game, ours | 62k-instance game, Roblox |
 | --- | ---: | ---: | ---: | ---: |
 | Open until it answers | **2.51 s** | 3.97 s | **2.79 s** | 5.84 s |
 | Memory in Edit | **129 MiB** | 565 MiB | **281 MiB** | 701 MiB |
 | Start Play until character spawns | **1.64 s** *(2.60, 1.64, 1.34)* | 3.02 s *(3.02, 3.02, 3.07)* | **2.50 s** | 4.39 s |
 | Memory in Play (14 s in) | **365 MiB** *(352, 366, 365)* | 1,074 MiB *(1,069, 1,074, 1,090)* | **768 MiB** | 1,611 MiB |
-| First capture | 1.50 s | — | **2.33 s** | 3.18 s |
-| Second capture | 0.04 s | — | **0.06 s** | 0.15 s |
-| Memory in Play after capture | 889 MiB | — | **1,500 MiB** | 2,360 MiB |
+| First capture | 1.50 s | not measured | **2.33 s** | 3.18 s |
+| Second capture | 0.04 s | not measured | **0.06 s** | 0.15 s |
+| Memory in Play after capture | 889 MiB | not measured | **1,500 MiB** | 2,360 MiB |
 | Stop | **0.02 s** | 1.53 s *(1.52, 1.53, 1.55)* | **0.02 s** | 2.25 s |
 | Memory in Edit 12 s after Stop | **153 MiB** *(406, 153, 151)* | 688 MiB *(652, 688, 691)* | **559 MiB** | 956 MiB |
 | Memory in Edit at the end | **147 MiB** | 688 MiB | **301 MiB** | 946 MiB |
