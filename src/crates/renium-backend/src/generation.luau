@@ -96,7 +96,7 @@ do
 		local started = if mime then H:JSONDecode(request(url, body, mime)) else post(url, body)
 		body = nil -- Release the multipart image before polling.
 		local id = assert(started.jobId or started.primitiveGenerationId, "No generation jobId")
-		for _ = 1, 180 do
+		for _ = 1, if path == "generate-scene" then 360 else 180 do
 			task.wait(2)
 			local data = H:JSONDecode(request(url .. "/" .. H:UrlEncode(id)))
 			local state = string.lower(data.status or "")
@@ -167,15 +167,47 @@ do
 		return model, asset, id
 	end
 
+	local function dimensions(v, name)
+		if v then
+			for _, key in {"x", "y", "z"} do
+				assert(type(v) == "table" and type(v[key]) == "number" and (name == "boundingBoxPosition" or v[key] > 0),
+					"Invalid " .. name .. "." .. key)
+			end
+		end
+		return v
+	end
+
+	generation("generate_scene", function(a)
+		local size = dimensions(a.boundingBoxSize, "boundingBoxSize")
+		local origin = dimensions(a.boundingBoxPosition, "boundingBoxPosition")
+		local prompts = if a.textPrompt and a.textPrompt:find("%S") then {a.textPrompt} else nil
+		local images = a.images or {}
+		assert(prompts or #images > 0, "Supply textPrompt or images")
+		for i, image in images do images[i] = imageAsset(image) end
+		local result, id = cube("generate-scene", {
+			textPrompts = prompts, imageAssetIds = if #images > 0 then images else nil,
+			sceneSize = size, originWorldCoordinate = origin, useMeshGen = a.useMeshGen ~= false,
+		})
+		local url = result and result.scriptUrl
+		assert(url and url:match("^https://"), "No generated scene script returned")
+		local source = request(url)
+		local layout = Instance.new("Script")
+		layout.Name, layout.Disabled = unique(workspace, "GeneratedLayout"), true
+		tag(layout, id, "Scene")
+		layout.Parent = workspace
+		-- A generated layout often exceeds the Source property assignment limit.
+		game:GetService("ScriptEditorService"):UpdateSourceAsync(layout, function() return source end)
+		-- Use Studio's external MCP execution context for the generated code.
+		local bridge = plugin:GetPluginComponent("AssistantBridge")
+		local token = bridge:BindCodeAsync(source, true)
+		bridge:RunCodeAsync(token, nil)
+		return { instance_path = layout:GetFullName(), generationId = id }
+	end)
+
 	generation("generate_mesh", function(a)
 		local prompt = if a.hintImage then nil else text(a.textPrompt, "textPrompt")
 		assert(not (a.hintImage and a.textPrompt and a.textPrompt:find("%S")), "Supply either textPrompt or hintImage")
-		local size = a.size
-		if size then
-			for _, key in {"x", "y", "z"} do
-				assert(type(size) == "table" and type(size[key]) == "number" and size[key] > 0, "Invalid size." .. key)
-			end
-		end
+		local size = dimensions(a.size, "size")
 		local parts = schema(a, prompt)
 		local model, asset, id = generatedModel({
 			textPrompt = prompt, imageAssetId = imageAsset(a.hintImage), suggestedSize = size,
@@ -385,6 +417,38 @@ do
 		return clip
 	end
 
+	local function publishAnimation(clip, result)
+		local options = { Name = clip.Name }
+		if game.CreatorType == Enum.CreatorType.Group then
+			options.CreatorId, options.CreatorType = game.CreatorId, Enum.AssetCreatorType.Group
+		end
+		local assets = game:GetService("AssetService")
+		local ok, status, value = pcall(assets.CreateAssetAsync, assets, clip, Enum.AssetType.Animation, options)
+		if ok and status == Enum.CreateAssetResult.Success then
+			result.publishedAssetId = value
+		else
+			result.publishError = tostring(if ok then value else status)
+		end
+		return result
+	end
+
+	generation("generate_animation_from_video", function(a)
+		local path = a.video_path
+		local service = game:GetService("AnimationFromVideoCreatorService")
+		local fbx = service:FullProcess(path, function() return true end)
+		local clip = importAnimation(if type(fbx) == "string" and fbx ~= "" then fbx else path .. ".fbx")
+		local storage = game:GetService("ServerStorage")
+		local folder = storage:FindFirstChild("AnimationSaves") or Instance.new("Folder", storage)
+		folder.Name = "AnimationSaves"
+		local stem = path:match("([^/\\]+)%.[^%.]+$") or "Video"
+		clip.Name = unique(folder, "VideoAnimation_" .. stem:gsub("%.", "_"))
+		clip.Parent = folder
+		local result = publishAnimation(clip, { status = "Animation generated from video successfully",
+			clipPath = clip:GetFullName(), duration = clip.Length })
+		if result.publishedAssetId then result.publishedAssetId = string.format("rbxassetid://%.0f", result.publishedAssetId) end
+		return result
+	end)
+
 	generation("generate_animation", function(a)
 		local rig = a.instance_path and resolve(a.instance_path)
 		if rig then
@@ -428,18 +492,7 @@ do
 			clip:Clone().Parent = saved
 			result.rigPath = rig:GetFullName()
 		end
-		local options = { Name = clip.Name }
-		if game.CreatorType == Enum.CreatorType.Group then
-			options.CreatorId, options.CreatorType = game.CreatorId, Enum.AssetCreatorType.Group
-		end
-		local assets = game:GetService("AssetService")
-		local ok, status, value = pcall(assets.CreateAssetAsync, assets, clip, Enum.AssetType.Animation, options)
-		if ok and status == Enum.CreateAssetResult.Success then
-			result.publishedAssetId = value
-		else
-			result.publishError = tostring(if ok then value else status)
-		end
-		return result
+		return publishAnimation(clip, result)
 	end)
 
 	local function textureState(part)
@@ -451,9 +504,26 @@ do
 		return {part.MeshContent, part.TextureContent}
 	end
 
+	local function modelCreator()
+		if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+			return game.CreatorId, Enum.AssetCreatorType.Group
+		end
+		return game:GetService("StudioService"):GetUserId(), Enum.AssetCreatorType.User
+	end
+
+	local function uploadModel(data, name)
+		local id, creator = modelCreator()
+		local asset = game:GetService("PublishService"):CreateAssetOrAssetVersionAndPollAssetWithTelemetryAsyncWithAddParam(data, {
+			AssetType = "Model", AssetName = name, Description = name, AssetId = 0,
+			CreatorId = id, CreatorType = creator,
+			ContentType = "model/x-rbxm", Token = "", AdditionalParameters = { PublishAsPackage = false },
+		})
+		return assert(asset.AssetId, "Unable to upload the source model")
+	end
+
 	-- Upload only mesh geometry. Scripts, attachments and gameplay data stay in
 	-- the place. Number the parts since names need not be unique in a model.
-	local function textureSource(target, parts)
+	local function meshSource(target, parts)
 		local model = Instance.new("Model")
 		local frame = if target:IsA("MeshPart") then target.CFrame else target:GetPivot()
 		local originals = table.create(#parts)
@@ -471,14 +541,7 @@ do
 		checkMeshExport(model:GetChildren())
 		local data = game:GetService("StudioAssetService"):SerializeInstances({model})
 		model:Destroy()
-		local group = game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0
-		local asset = game:GetService("PublishService"):CreateAssetOrAssetVersionAndPollAssetWithTelemetryAsyncWithAddParam(data, {
-			AssetType = "Model", AssetName = "Texture source", Description = "Texture source", AssetId = 0,
-			CreatorId = if group then game.CreatorId else game:GetService("StudioService"):GetUserId(),
-			CreatorType = if group then Enum.AssetCreatorType.Group else Enum.AssetCreatorType.User,
-			ContentType = "model/x-rbxm", Token = "", AdditionalParameters = { PublishAsPackage = false },
-		})
-		return assert(asset.AssetId, "Unable to upload the texture source"), originals
+		return uploadModel(data, "Source mesh"), originals
 	end
 
 	local function texturedModel(source, prompt, a)
@@ -502,15 +565,14 @@ do
 		return result, asset, id
 	end
 
-	generation("generate_texture", function(a)
-		local target
-		if a.instance_path then
-			target = resolve(a.instance_path)
-		else
-			local selection = game:GetService("Selection"):Get()
-			assert(#selection == 1, "Select a MeshPart or Model or provide instance_path")
-			target = selection[1]
-		end
+	local function selected(path)
+		if path then return resolve(path) end
+		local selection = game:GetService("Selection"):Get()
+		assert(#selection == 1, "Select one object or provide instance_path")
+		return selection[1]
+	end
+
+	local function meshParts(target)
 		local parts = {}
 		if target:IsA("MeshPart") then
 			parts[1] = target
@@ -519,9 +581,35 @@ do
 				if p:IsA("MeshPart") then table.insert(parts, p) end
 			end
 		end
-		assert(#parts > 0, "A texture needs a MeshPart or a Model containing MeshParts")
+		assert(#parts > 0, "A MeshPart or a Model containing MeshParts is required")
+		return parts
+	end
+
+	generation("segment_mesh", function(a)
+		local names = a.parts
+		assert(names and #names >= 2 and #names <= 5, "Supply two to five part names")
+		for _, name in names do text(name, "A part name") end
+		local target = selected(a.instance_path)
+		local parts = meshParts(target)
+		assert(#parts == 1, "Segmentation needs exactly one MeshPart")
+		local mesh = parts[1]
+		local source = meshSource(mesh, parts)
+		local _, id = cube("segment-mesh", {assetId = source, parts = names, rotateMesh = true})
+		local model, asset = loadAsset(id)
+		assert(target:IsDescendantOf(game) and (target == mesh or mesh:IsDescendantOf(target)), "Source mesh removed")
+		local size = model:GetExtentsSize()
+		model:PivotTo(mesh.CFrame * CFrame.new((mesh.Size.X + size.X) / 2 + 2, 0, 0))
+		model.Name = unique(target.Parent, target.Name .. " (Segmented)")
+		tag(model, id, "SegmentMesh")
+		model.Parent = target.Parent
+		return {instance_path = model:GetFullName(), assetId = asset, generationId = id}
+	end)
+
+	generation("generate_texture", function(a)
+		local target = selected(a.instance_path)
+		local parts = meshParts(target)
 		local prompt = if a.hintImage then a.textPrompt or "" else text(a.textPrompt, "textPrompt")
-		local source, originals = textureSource(target, parts)
+		local source, originals = meshSource(target, parts)
 		local result, asset, id = texturedModel(source, prompt, a)
 		local byIndex = {}
 		for _, part in result:GetDescendants() do
@@ -542,6 +630,157 @@ do
 		result:Destroy()
 		tag(target, id, "TextureGen")
 		return { instance_path = target:GetFullName(), assetId = asset, generationId = id }
+	end)
+
+	local prefixes = {Body = "RBX_BODY_", Layered = "RBX_LC_", EyeLayered = "RBX_EYE_LC_", Rigid = "RBX_RIGID_"}
+	local function unlabel(name)
+		for _, prefix in prefixes do
+			if name:sub(1, #prefix) == prefix then return name:sub(#prefix + 1) end
+		end
+		return name
+	end
+
+	local function classify(source, model, labels)
+		local names = {}
+		-- UniqueIds belong to the originals. Match each archivable child with
+		-- its clone before moving labeled groups to the top level.
+		local function index(parent, copy, path)
+			local children, i = copy:GetChildren(), 0
+			for _, child in parent:GetChildren() do
+				if not child.Archivable then continue end
+				i += 1
+				local target = children[i]
+				local name = path .. child.Name
+				if child:IsA("BasePart") or (child:IsA("Model") and child:FindFirstChildWhichIsA("BasePart", true)) then
+					names[name] = names[name] or {}
+					names[name][child] = target
+				end
+				index(child, target, name .. ".")
+			end
+		end
+		index(source, model, "")
+		local chosen = {}
+		local root = source:GetFullName() .. "."
+		for _, row in labels do
+			local path = text(row.path, "classification path")
+			if path:sub(1, #root) == root then path = path:sub(#root + 1) end
+			local found
+			for original, copy in names[path] or {} do
+				if not row.uniqueId or row.uniqueId == tostring(original.UniqueId) then
+					assert(not found, "Ambiguous path, supply uniqueId from inspect_instance: " .. path)
+					found = copy
+				end
+			end
+			assert(found, "No matching Model or BasePart under the input at " .. path)
+			for other in chosen do
+				assert(other ~= found and not other:IsDescendantOf(found) and not found:IsDescendantOf(other),
+					"Overlapping classifications at " .. path)
+			end
+			chosen[found] = assert(prefixes[row.classification], "Unknown avatar classification")
+		end
+		for item in chosen do item.Parent = model end
+		for _, item in model:GetChildren() do
+			if item:IsA("Model") and item:FindFirstChildOfClass("Humanoid") then continue end
+			local prefix = chosen[item] or prefixes.Body
+			if item:IsA("BasePart") or item:IsA("Model") then item.Name = prefix .. unlabel(item.Name) end
+			for _, part in item:GetDescendants() do
+				if part:IsA("BasePart") then part.Name = prefix .. unlabel(part.Name) end
+			end
+		end
+	end
+
+	local function setupProgress(running)
+		return function(p)
+			if running and p.completionEnd then
+				local fraction = p.completionStart + (p.completionEnd - p.completionStart) * p.progressPercentage
+				running.progress = math.max(running.progress or 0, fraction)
+			end
+		end
+	end
+
+	local function setupModel(source, a, running)
+		local model = assert(source:Clone(), "The source Model is not Archivable")
+		if a.classifications then classify(source, model, a.classifications) end
+		for _, item in model:GetDescendants() do
+			if item:IsA("LuaSourceContainer") then item:Destroy() end
+		end
+		assert(model:FindFirstChildWhichIsA("BasePart", true), "The source Model contains no parts")
+		model:PivotTo(model:GetPivot() - model:GetBoundingBox().Position)
+		checkMeshExport(model:GetDescendants())
+		local service = game:GetService("StudioAssetService")
+		local data = service:SerializeInstances({model})
+		model:Destroy()
+		local options = {
+			SetupType = a.setup_type or "Platform", AlignFrontAngle = a.align_front_angle == true,
+			R15Plus = a.r15_plus == true and not a.non_humanoid_rigging,
+			NonHumanoidRigging = a.non_humanoid_rigging == true,
+			DecalToDynamicHead = a.decal_to_dynamic_head == true,
+			EnableAdditionalHeadProcessing = a.enable_additional_head_processing ~= false,
+		}
+		if options.SetupType == "Development" then
+			options.DecimationOptions = if a.reduce_triangles then "EverythingEnabled" else "Unspecified"
+		end
+		local ok, limit = pcall(game.GetFastInt, game, "AssistantAvatarAutoSetupMaxSerializedModelToSendBytes")
+		if math.ceil(#data / 3) * 4 <= (if ok then limit else 25000000) then
+			local id, creator = modelCreator()
+			local encoded = game:GetService("EncodingService"):Base64Encode(buffer.fromstring(data))
+			return service:AutoSetupSerializedAvatarAsync(buffer.tostring(encoded), {CreatorId=id, CreatorType=creator},
+				{AssetDataHash=""}, setupProgress(running), function() end, options)
+		end
+		local asset = uploadModel(data, "Auto-setup character model")
+		return service:AutoSetupAvatarAsync(string.format("rbxassetid://%.0f", asset), setupProgress(running), function() end, options)
+	end
+
+	local function describeRig(avatar)
+		if avatar:FindFirstChildOfClass("HumanoidRigDescription") then return end
+		-- Studio drops an empty description when the rig enters Workspace.
+		local desc = Instance.new("HumanoidRigDescription")
+		for _, joint in avatar:GetDescendants() do
+			if joint:IsA("AnimationConstraint") or joint:IsA("Motor6D") then
+				local label = Enum.RigLabel:FromName(joint.Name)
+				if label then desc:SetJoint(label, joint) end
+			end
+		end
+		desc.Parent = avatar
+	end
+
+	local function animateRig(avatar)
+		local rig = game:GetService("Players"):CreateHumanoidModelFromDescriptionAsync(
+			Instance.new("HumanoidDescription"), Enum.HumanoidRigType.R15, Enum.AssetTypeVerification.ClientOnly)
+		local animate = rig:FindFirstChild("Animate")
+		if animate then
+			animate.Name, animate.Parent = "AnimateScript", avatar
+		end
+		rig:Destroy()
+	end
+
+	generation("auto_setup_avatar", function(a, running)
+		local source = selected(a.instance_path)
+		assert(source:IsA("Model") and source:IsDescendantOf(workspace), "Select a Model under Workspace")
+		local avatar = setupModel(source, a, running)
+		if not a.non_humanoid_rigging and avatar:FindFirstChildOfClass("Humanoid") then
+			if a.r15_plus then describeRig(avatar) end
+			animateRig(avatar)
+		end
+		assert(source:IsDescendantOf(workspace), "Avatar source removed")
+		for _, item in avatar:GetDescendants() do
+			local name = unlabel(item.Name)
+			if name ~= item.Name then item.Name = name end
+		end
+		avatar.Name = unique(workspace, source.Name .. "_autosetup")
+		local at, original = source:GetBoundingBox()
+		local center, size = avatar:GetBoundingBox()
+		local foot = center * CFrame.new(0, -size.Y / 2, 0)
+		if avatar.PrimaryPart then
+			avatar.PrimaryPart.PivotOffset = avatar.PrimaryPart.CFrame:ToObjectSpace(foot)
+		else
+			avatar.WorldPivot = foot
+		end
+		local beside = at * CFrame.new((original.X + size.X) / 2 + 2, -original.Y / 2, 0)
+		avatar:PivotTo(CFrame.new(beside.Position))
+		avatar.Parent = workspace
+		if running then running.progress = 1 end
+		return {instance_path = avatar:GetFullName(), avatarName = avatar.Name}
 	end)
 
 	-- With Prompt-to-Avatar off, the preview method only supports the three
@@ -575,12 +814,7 @@ do
 		})
 		local mesh = assert(source:FindFirstChildWhichIsA("MeshPart", true), "No body mesh returned")
 		local uri = string.format("rbxassetid://%.0f", asset)
-		local avatar = game:GetService("StudioAssetService"):AutoSetupAvatarAsync(uri, function(p)
-			if running and p.completionEnd then
-				local fraction = p.completionStart + (p.completionEnd - p.completionStart) * p.progressPercentage
-				running.progress = math.max(running.progress or 0, fraction)
-			end
-		end, function() end, {
+		local avatar = game:GetService("StudioAssetService"):AutoSetupAvatarAsync(uri, setupProgress(running), function() end, {
 			SetupType = if a.pipelineName == "platform" then "Platform" else "Development",
 			AlignFrontAngle = true, R15Plus = a.r15Plus == true, EnableAdditionalHeadProcessing = a.dynamicHead ~= false,
 		})
@@ -637,17 +871,7 @@ do
 		local avatar, id, autoSetup = makeAvatar(a, running)
 		avatar.PrimaryPart = avatar.PrimaryPart or assert(avatar:FindFirstChild("HumanoidRootPart"), "Missing HumanoidRootPart")
 		avatar.Name = unique(workspace, if a.avatarName and a.avatarName:find("%S") then a.avatarName else "GeneratedAvatar")
-		if a.r15Plus and not avatar:FindFirstChildOfClass("HumanoidRigDescription") then
-			-- Studio drops an empty description when the rig enters Workspace.
-			local desc = Instance.new("HumanoidRigDescription")
-			for _, joint in avatar:GetDescendants() do
-				if joint:IsA("AnimationConstraint") or joint:IsA("Motor6D") then
-					local label = Enum.RigLabel:FromName(joint.Name)
-					if label then desc:SetJoint(label, joint) end
-				end
-			end
-			desc.Parent = avatar
-		end
+		if a.r15Plus then describeRig(avatar) end
 		tag(avatar, id, "GenerateAvatar")
 		local pivot, size = avatar:GetBoundingBox()
 		avatar:PivotTo(CFrame.new(0, size.Y / 2, 0) * pivot:ToObjectSpace(avatar:GetPivot()))
@@ -677,7 +901,7 @@ do
 		mesh:Destroy()
 		assert(status == Enum.CreateAssetResult.Success, tostring(id))
 		local part = assets:CreateMeshPartAsync(Content.fromUri(string.format("rbxassetid://%.0f", id)))
-		tileSource = textureSource(part, {part})
+		tileSource = meshSource(part, {part})
 		part:Destroy()
 		return tileSource
 	end

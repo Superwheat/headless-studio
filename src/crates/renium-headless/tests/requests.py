@@ -345,7 +345,17 @@ def no_server_place(h, file):
         folder = h.port.resolve().parent / f"trial {n}"; folder.mkdir()
         ready = h("prepare", testCopy=str(folder), **options)
         check(ready.get("testCopy") and (options.get("mode") != "solo" or ready.get("soloTestCopy")), "the editor agreed to wait for the test copy")
-        if n == 2: h("play", mode="run"); h("stop")  # The copy is for the next test with a server.
+        if n == 2:  # The copy is for the next test with a server.
+            if sys.platform == "darwin":
+                h("run", code="""local t = game:GetService('StudioTestService')
+t:GetPropertyChangedSignal('EditModeActive'):Once(function()
+    local _, why = pcall(t.ExecuteMultiplayerTestAsync, t, 0, 0)
+    workspace:SetAttribute('BesideRun', tostring(why))
+end)""")
+            h("play", mode="run"); h("stop")
+            if sys.platform == "darwin":
+                why = h("run", code="return workspace:GetAttribute('BesideRun')")["values"]
+                check("in progress" in str(why), "a script cannot start a server as Run leaves Edit", why)
         start = start()
         place = folder / "place.rbxl"; end = time.monotonic() + 30
         while not place.exists() and time.monotonic() < end: time.sleep(.01)
@@ -356,7 +366,10 @@ def no_server_place(h, file):
     start, _ = take(3); own, h.link = h.link, h.connect(); at = time.monotonic(); h("stop", timeout=30); took = time.monotonic() - at; h.link.close(); h.link = own
     check("stopped the test" in str(h.answer(start).get("error")) and took < 10 and h("status")["play"] == "Stopped", "stop does not wait for whoever changes the test copy", took)
     take(4, lambda: h("run", code="task.spawn(function() pcall(function() game:GetService('StudioTestService'):ExecuteMultiplayerTestAsync(1, {}) end) end)"), mode="server", clients=1)
-    at = time.monotonic(); h.answer(h.ask("stop", timeout=30)); took = time.monotonic() - at; check(took < 10, "nor for the copy of a test that a script started", took)
+    if sys.platform == "darwin":
+        for mode in ("run", "solo"):
+            check("already running" in h.refused("play", mode=mode, timeout=5), f"{mode} cannot start while a script's server waits for its copy")
+    at = time.monotonic(); h.answer(h.ask("stop", timeout=30)); took = time.monotonic() - at; check(took < 10, "stop does not wait for a scripted test's copy", took)
     start, second = take(2); first.rename(second.parent / "ready.rbxl")
     check("result" in h.answer(start), "a server test starts again afterwards")
     code = "return workspace:GetAttribute('Trial')"
@@ -449,22 +462,29 @@ local i = Instance.new('ImageLabel', g) i.Size, i.Image = UDim2.fromScale(1, 1),
     check(told, "a lost line and its return are told once each", said)
 
 
-def sharers():
-    """Three users with one and the same headshot. Roblox gives many the same who have none of their own. The fewer share it, the less likely Studio has it from an earlier run."""
+def sharers(retry):
+    """Three different Studio requests for one download."""
     first, by = 1_000_000 + time.time_ns() % 90_000_000, {}; ids = ",".join(str(first + i) for i in range(100))
     try:
         with urllib.request.urlopen(f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={ids}&size=150x150&format=Png", timeout=10) as r:
             for one in json.load(r)["data"]:
                 if one["state"] == "Completed": by.setdefault(one["imageUrl"], []).append(one["targetId"])
     except OSError as e: print("Roblox didn't say which users share a headshot, so there is only one:", e)
-    groups = [[first], *sorted(by.values(), key=len)]; return next((g for g in groups if len(g) > 2), groups[-1])[:3]
+    groups = sorted(by.values(), key=len)
+    if not retry:
+        for group in groups:
+            if len(group) >= 3: return group[:3]
+    # Studio can have every common headshot on disk. A rare one with leading
+    # zeros has three different content IDs but the same image on the CDN.
+    user = groups[0][0] if groups else first
+    return [user, f"0{user}", f"00{user}"]
 
 
 def one_server_away(h, root, way, more=4):
     """A picture doesn't wait for the files of a server that alone can't be reached. They come once it can be."""
-    way.shut, way.turned = "tr.rbxcdn.com", 0; way.down.clear(); way.cut(); way.gone = False; users = sharers()  # several of Studio's files, but one download
+    way.shut, way.turned = "tr.rbxcdn.com", 0; way.down.clear(); way.cut(); way.gone = False; users = sharers(more < 4)
     h("run", code="""local g = Instance.new('ScreenGui', game:GetService('CoreGui')) g.Name = 'Far'
-for _, id in {%s} do local i = Instance.new('ImageLabel', g) i.Size, i.Image = UDim2.fromScale(1, 1), `rbxthumb://type=AvatarHeadShot&id={id}&w=150&h=150` end""" % ", ".join(map(str, users)))
+for _, id in {%s} do local i = Instance.new('ImageLabel', g) i.Size, i.Image = UDim2.fromScale(1, 1), `rbxthumb://type=AvatarHeadShot&id={id}&w=150&h=150` end""" % ", ".join(map(json.dumps, users)))
     def shot(name, other=False):
         began = time.monotonic(); picture = h.ask("capture", path=str(root / f"{name}.png"), width=160, height=160, on="edit", timeout=60)
         # Only the answer of another server shows that it isn't the line, and Studio itself may ask none for long.
@@ -473,12 +493,12 @@ for _, id in {%s} do local i = Instance.new('ImageLabel', g) i.Size, i.Image = U
         return h.answer(picture)["result"]["loaded"], round(time.monotonic() - began, 1)
     def seen(): return h("run", code="local seen = {} for _, i in game:GetService('CoreGui').Far:GetChildren() do table.insert(seen, i.IsLoaded) end return unpack(seen)")["values"]
     def gone(): h("run", code="game:GetService('CoreGui').Far:Destroy()")
-    without = shot("without", other=True), shot("without again"); had = all(seen()); way.shut = ""
+    without = shot("without", other=True), shot("without again"); had = seen(); way.shut = ""
     # Studio still has some from earlier runs, and many users share one. It shows that at once, also where it asks the server for something else.
-    if had or more and not way.turned:
+    if all(had) or not way.turned:
         gone()
         if more: return one_server_away(h, root, way, more - 1)
-        return print("NOT CHECKED how one server that is away holds up pictures: Studio had the headshots from earlier runs", without, "\n", end="")
+        return print("NOT CHECKED how one server that is away holds up pictures: requests blocked", way.turned, "images loaded", had, without, "\n", end="")
     back = time.monotonic(); then = shot("with")
     # Studio asks for them again within two seconds. A picture until then goes without them.
     while not then[0] and time.monotonic() - back < 10: time.sleep(.2); then = shot("with")
@@ -869,16 +889,30 @@ def generation(h, studio, image):
     mesh = dict(studio_id=studio, textPrompt="Chair", maxTriangles=100, size=dict(x=1, y=0, z=2), partNames="back,seat", segmentation="explicit")
     check("size" in h.refused("generate_mesh", **mesh), "a mesh needs positive dimensions")
     check("image URI" in h.refused("generate_mesh", hintImage="unknown", **{"async": True}), "a missing image is refused before generation")
+    scene = dict(studio_id=studio, textPrompt="Cabin", images=[image], useMeshGen=False, **{"async": False})
+    why = h.refused("generate_scene", boundingBoxSize=dict(x=1, y=2, z=3), boundingBoxPosition=dict(x=0, z=0), **scene)
+    check("boundingBoxPosition.y" in why, "invalid scene bounds stop the reference upload", why)
     why = h.refused("generate_procedural_model", studio_id=studio, prompt="Chair", attachedImageUri=image, segmentation="explicit", partNames="seat,,back", **{"async": False})
     check("partNames" in why, "a stored image reaches the procedural generator and an empty part name fails", why)
     why = h.refused("generate_texture", studio_id=studio, instance_path="Workspace", textPrompt="Metal", hintImage=image, keepExistingUv=True, model="Fast", **{"async": False})
     check("MeshPart" in why, "a texture cannot upload the whole workspace", why)
+    why = h.refused("segment_mesh", studio_id=studio, instance_path="Workspace", parts=["door"])
+    check("two to five" in why, "segmentation needs at least two part names", why)
+    h("run", code='local m=Instance.new("Model",workspace) m.Name="ToRig" for i=1,2 do Instance.new("Part",m) end')
+    why = h.refused("auto_setup_avatar", studio_id=studio, instance_path="Workspace.ToRig", setup_type="Development",
+                    align_front_angle=True, r15_plus=True, reduce_triangles=False, enable_additional_head_processing=True,
+                    non_humanoid_rigging=False, decal_to_dynamic_head=False, **{"async": False},
+                    classifications=[dict(path="Part", classification="Body")])
+    check("uniqueId" in why, "ambiguous avatar classifications require an exact part before upload", why)
+    h("run", code="workspace.ToRig:Destroy()")
     avatar = dict(studio_id=studio, avatarName="Pilot", pipelineName="npc", r15Plus=False, dynamicHead=True, **{"async": False})
     check("textPrompt" in h.refused("generate_avatar", textPrompt="", **avatar), "an avatar needs text or an image")
     check("image URI" in h.refused("generate_avatar", attachedImageUri="absent", **avatar), "the avatar reference must be stored")
     why = h.refused("generate_animation", studio_id=studio, generationMode="new", textPrompt="Walk", duration=3, instance_path="Workspace", **{"async": False})
     check("rig Model" in why, "an animation target must be a rig", why)
     check("inputAssetId" in h.refused("generate_animation", inputAssetId="one"), "an R6 animation needs a numeric asset id")
+    why = h.refused("generate_animation_from_video", studio_id=studio, datamodel_type="Edit", video_path="relative.mp4", instance_path="Workspace")
+    check("absolute" in why, "a video needs an absolute path approved for upload", why)
     job = h("generate_material", studio_id=studio, materialDescription="", materialId="Blue", baseMaterial="Slate", materialPattern="Organic", **{"async": True})
     result = h("wait_job_finished", studio_id=studio, jobId=job["jobId"], timeout=5)
     check(result["status"] == "Failed" and "materialDescription" in result["jobResult"]["error"], "generation reports the reason a job failed", result)
@@ -890,6 +924,11 @@ def before_open(h, place):
     denied = h("tools/call", name="get_permissions", arguments=dict(studio_id=studio, grant=True))
     check(denied["isError"] and "takes no argument" in denied["content"][0]["text"], "MCP cannot grant itself access")
     check("experience_id" in h.refused("get_permissions", studio_id=studio, experience_id=0), "permission targets must be real ids")
+    change = dict(studio_id=studio, experience_id=1, reason="Read the experience.",
+                  permission="universe:read", allowed=True, changes=[dict(permission="other", allowed="false")], http_domains=[])
+    check("boolean" in h.refused("request_permission_change", **change), "a batch needs real booleans")
+    denied = h("tools/call", name="request_permission_change", arguments=dict(change, approved=True))
+    check(denied["isError"] and "takes no argument" in denied["content"][0]["text"], "approval cannot be a tool argument")
     cloud = dict(studio_id=studio, method="POST", endpoint="//example.com", scopes=["universe:read"], body="{}", bodyEncoding="multipart", files=[])
     check("endpoint" in h.refused("open_cloud_invoke", **cloud), "Open Cloud stays on Roblox")
     cloud.update(method="GET", endpoint="/cloud/v2/universes/1", files=[dict(name="file", path=str(place))])
@@ -1163,7 +1202,19 @@ return result""")["values"][0]
 
 def panel_input(h, panel):
     r = h("look", panel=panel, on="edit", timeout=20)["shows"]; check([(v["class"], v.get("placeholder") or v["text"], v["at"], v["size"]) for v in r] == [("TextBox", "a word", [50, 50], [80, 20]), ("TextButton", "Take", [150, 50], [80, 8]), ("TextButton", "Load", [150, 90], [80, 20])], "look tells what the panel shows and where, excluding scrollbars", r)
-    target = dict(plugin_gui_id=panel, datamodel_type="Edit", studio_id=h("list_roblox_studios")["studios"][0]["id"])
+    sid = h("list_roblox_studios")["studios"][0]["id"]
+    guis = h("list_plugin_guis", studio_id=sid)["guis"]
+    pid, = [g["plugin_gui_id"] for g in guis if g["title"] == panel]
+    png = Path(h("capture_plugin_gui", studio_id=sid, plugin_gui_id=pid)["path"])
+    check(picture(png).getcolors(1) is None, "the plugin id captures a nonblank panel")
+    png.unlink()
+    actions = h("list_plugin_actions", studio_id=sid)["actions"]
+    if actions:
+        row = actions[0]
+        result = h("open_plugin", studio_id=sid, data_model=row["dataModel"], plugin_type=row["pluginType"],
+                   plugin_id=row["pluginId"], item_id=row["itemId"], open=row["open"])
+        check(result["action"]["open"] == row["open"], "repeating a toggle state keeps it")
+    target = dict(plugin_gui_id=pid, datamodel_type="Edit", studio_id=sid)
     h("user_mouse_input", **target, actions=[dict(action="mouseButtonClick", mouse_button="left", x=50, y=50)])
     h("user_keyboard_input", **target, actions=[dict(action="textInput", text_inputs="typed")])
     h("input", panel=panel, events=[{"mouse": "left", "at": "Take"}])
@@ -2543,7 +2594,10 @@ def cut_early(h, root):
     check(top[1:] == [21, 10] and again[1:] == [9, 4], "Edit keeps the exact level selected from maximum quality", top, again)
     h("run", code="""settings().Rendering.QualityLevel = Enum.QualityLevel.Level05
 task.spawn(function() game:GetService("StudioTestService"):ExecutePlayModeAsync(0) end)""")
-    inherited = h("run", on="client", code="task.wait(.75) " + LEVELS, timeout=30)["values"]
+    # The slider can round 5 to 4 for just one frame while the client starts.
+    inherited = h("run", on="client", code="""local finish = os.clock() + .75
+repeat task.wait() until settings().Rendering.QualityLevel.Value ~= 5 or os.clock() >= finish
+""" + LEVELS, timeout=30)["values"]
     h("stop")
     after = h("run", code=LEVELS)["values"]
     check(inherited[1:] == after[1:] == [5, 2], "a script starts Solo immediately at its chosen graphics level and keeps it after Stop", inherited, after)
@@ -2561,6 +2615,27 @@ end)
         h("stop")
         after = h("run", code=LEVELS)["values"]
         check(before[1:] == [8, 7] and server[1:] == client[1:] == after[1:] == [8, 4], "a late copy of Edit's old slider cannot choose Solo's level", before, server, client, after)
+
+        # A plugin can return a level borrowed for a picture via another slider step.
+        h("run", code="""local r, u = settings().Rendering, UserSettings().GameSettings
+local test = game:GetService("StudioTestService")
+repeat task.wait() until test.EditModeActive
+local watch
+watch = test:GetPropertyChangedSignal("EditModeActive"):Connect(function()
+    if not test.EditModeActive then return end
+    watch:Disconnect()
+    repeat r.QualityLevel = Enum.QualityLevel.Level15 task.wait() until u.SavedQualityLevel.Value == 7
+    r.QualityLevel = Enum.QualityLevel.Level08
+    local untilTime = os.clock() + 1
+    repeat task.wait() until r.QualityLevel.Value ~= 8 or os.clock() >= untilTime
+    workspace:SetAttribute("ReturnedLevel", r.QualityLevel.Value)
+end)""")
+        h("play", mode="solo")
+        h("run", on="client", code="settings().Rendering.QualityLevel = Enum.QualityLevel.Level21 task.wait(.75)")
+        h("stop")
+        h("wait", until="workspace:GetAttribute('ReturnedLevel') ~= nil", timeout=8)
+        after = h("run", code="return workspace:GetAttribute('ReturnedLevel'), UserSettings().GameSettings.SavedQualityLevel.Value")["values"]
+        check(after == [8, 4], "Studio keeps the level a plugin returns while Stop restores the slider", after)
 
 
 def automatic_again(bundle):
@@ -3709,6 +3784,8 @@ devices:StopSimulationAsync()""")
     shown = h("look", panel="Probe panel", on="edit")["shows"]
     check(any(w.get("text") == "Take" for w in shown), "the Edit panel stays available beside the players", shown)
     replace_player(h)
+    last = h("run", on="client3", code="task.defer(function() game:GetService('StudioTestService'):LeaveTest() end) return true")["values"]
+    check(last == [True], "a player that leaves just after its command returns still answers", last)
     cut(h, root, "client2")
     s = h("status")
     check(s["play"] == "Stopped" and [p["name"] for p in s["processes"]] == ["edit"], "the server and clients have left", s)
@@ -3841,7 +3918,9 @@ def ended_studio(exe, bundle, root):
         h = Program(exe, bundle, root, "--no-plugins")
         try: h("open", path=str(place), changes=told["copy"], timeout=90); there = h("run", code="return game.ServerStorage:FindFirstChild('LastEdit') ~= nil")["values"]
         finally: h("close"); h.p.wait(30)
-    check(took < 20 and "Studio exited" in str(said) and there == [True], "a Studio that somebody ends leaves the changes in a copy", took, said, told, there)
+    # An earlier recovery copy can survive even if Studio crashes during the last save.
+    check(took < 20 and f"Studio exited (exit status: {128 + signal.SIGTERM})" in str(said) and there == [True],
+          "a Studio that somebody ends leaves the changes in a copy", took, said, told, there)
 
 
 def supplied(root):
@@ -3994,13 +4073,25 @@ def main(exe, bundle, root):
             check("timed out" in h.refused("adapter", timeout=0), "an expired adapter query leaves a retry")
             sid = h("list_roblox_studios")["studios"][0]["id"]
             for listing, lookup in (("list_skills","skill"), ("list_roblox_skills","get_roblox_skill")):
-                check("rbx-docs-search" in h(listing, studio_id=sid)["text"] and "http_get" in
+                index = h(listing, studio_id=sid)["text"]
+                check("<name>rbx-docs-search</name>\n    <source>Roblox</source>" in index and "<description>" in index and "http_get" in
                       h(lookup, studio_id=sid, skill_name="rbx-docs-search")["text"], "read a listed skill before opening a place")
+            unit = h("tools/call", name="get_roblox_skill", arguments=dict(studio_id=sid, skill_name="rbx-unit-test"))
+            body = unit["content"][0]["text"]
+            check(unit["structuredContent"]["skillName"] == "rbx-unit-test" and "```lua" in body and "script_read" in body and "{ToolNames." not in body,
+                  "the installed Studio guide includes its Luau examples and expanded tool names")
+            check("rbx-" in h.refused("create_skill", studio_id=sid, skill_name="rbx-new", skill_description="Tests a skill.", skill_body="Test"),
+                  "personal skills cannot use the Roblox prefix")
+            check("read-only" in h.refused("edit_skill", studio_id=sid, skill_name="rbx-docs-search", new_name="docs", new_description="Tests a skill.", new_skill_body="Test"),
+                  "renaming cannot edit a built-in skill")
+            check("query" in h.refused("get_best_practices", studio_id=sid, query=["Part"], area="physics"),
+                  "validate a best practices query before contacting Roblox")
             check(h.refused("http_get", studio_id=sid, url="https://create.roblox.com/docs/../other.md", query="Part",
                             context_lines=2, return_full=True), "a documentation request stays within the docs tree")
             check(h.refused("submit_feedback", studio_id=sid, feedback=" "), "empty feedback stays local")
-            check("task is missing" in h.refused("subagent", studio_id=sid, subagent_type="playtest", task=" ",
-                  description="Testing a menu", context="Menu"), "an empty subagent task cannot start a test or contact a model")
+            for kind in ("explore", "playtest", "screen_capture", "unit_test"):
+                check("task is missing" in h.refused("subagent", studio_id=sid, subagent_type=kind, task=" ",
+                      description="Testing a menu", context="Menu"), f"an empty {kind} task cannot start work or contact a model")
             a = h("adapter"); check(a["name"] and a["graphics_card"] in (True, False), "adapter names what draws, before a place is open", a)
             for part in parts: part(h, root); told(part)
             for path in neighbors: check(path.exists() and path.read_bytes() == b"unrelated", f"kept {path.name}")

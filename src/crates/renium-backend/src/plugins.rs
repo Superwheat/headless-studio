@@ -2073,6 +2073,7 @@ mod park {
     /// How long the engine stays awake for an autosave it may start. That takes a lock first (see
     /// `lock_try` in qt.rs), which keeps it awake for longer.
     const AUTOSAVE_MS: u64 = 500;
+    const EARLY_COPY_MS: u64 = 5000;
     const MAX_PARKED_ADDRS: usize = 64;
     const QS_TIMER: u32 = 0x0010;
 
@@ -2119,6 +2120,25 @@ mod park {
     }
     static TIMERS: Mutex<Vec<Timer>> = Mutex::new(Vec::new());
 
+    // Studio can mark the place before it starts the recovery timer. Under
+    // the same lock as set_timer, remember the edit even if the timer is missing.
+    fn request_copy(now: u64, timer: Option<&mut Timer>) {
+        let _ = UNCOPIED.compare_exchange(0, now.max(1), Relaxed, Relaxed);
+        if let Some(t) = timer {
+            t.due = t.due.min(now + EARLY_COPY_MS);
+        }
+    }
+
+    fn first_due(now: u64, elapse: u32, own: bool) -> u64 {
+        if own
+            && elapse == super::RECOVERY_MS
+            && let since @ 1.. = UNCOPIED.load(Relaxed)
+        {
+            return since + EARLY_COPY_MS;
+        }
+        now + u64::from(elapse.max(USER_TIMER_MINIMUM))
+    }
+
     /// Give a quick Save a chance to finish before making a recovery copy.
     /// Studio suspends recovery during Play, so request it now if a test is starting.
     pub(crate) fn early_recovery(before_play: bool) {
@@ -2126,17 +2146,16 @@ mod park {
             return;
         }
         let mut timers = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(t) = timers
+        let timer = timers
             .iter_mut()
-            .find(|t| t.own && t.elapse == super::RECOVERY_MS)
-        else {
-            return;
-        };
+            .find(|t| t.own && t.elapse == super::RECOVERY_MS);
         let now = clock_ms();
         if !before_play {
-            let _ = UNCOPIED.compare_exchange(0, now, Relaxed, Relaxed);
-            t.due = t.due.min(now + 5000);
-        } else if t.tid == current_tid() && crate::luau::NEEDS_COPY.swap(false, Relaxed) {
+            request_copy(now, timer);
+        } else if let Some(t) = timer
+            && t.tid == current_tid()
+            && crate::luau::NEEDS_COPY.swap(false, Relaxed)
+        {
             t.due = now + u64::from(t.elapse);
             UNCOPIED.store(0, Relaxed);
             COPY_BEGAN.store(0, Relaxed);
@@ -2198,7 +2217,9 @@ mod park {
         let took = |ms| crate::worker::COPY_MS.store(ms, Relaxed);
         let now = clock_ms() + 1_000_000;
         LAST_WORK_MS.store(now - 10, Relaxed);
-        UNCOPIED.store(now - 5000, Relaxed);
+        request_copy(now - 5000, None);
+        // The timer starts four seconds after the edit, with one second left.
+        assert_eq!(first_due(now - 1000, super::RECOVERY_MS, true), now);
         took(LONG_COPY_MS - 1);
         assert!(!copy_waits(now), "nobody notices a short one");
         took(2000);
@@ -2214,6 +2235,7 @@ mod park {
         assert!(copy_waits(now + 294_999));
         assert!(!copy_waits(now + 295_000), "never more than 5 minutes");
         took(0);
+        saved();
     }
 
     /// The copy gave way, so its edits are in none.
@@ -3067,7 +3089,7 @@ mod park {
                 paused,
                 own,
                 started: now,
-                due: now + u64::from(elapse.max(USER_TIMER_MINIMUM)),
+                due: first_due(now, elapse, own),
             };
             if let Some(t) = list
                 .iter_mut()

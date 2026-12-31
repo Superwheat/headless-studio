@@ -32,6 +32,7 @@ const PATCH_TREE: &str = "patch-tree.pack";
 const PLUGIN_TEXT: &str = "plugin-text.pack";
 const STUDIO_TEXT: &str = "studio-text.pack";
 const PLUGIN_FLAGS: &str = "plugin-flags.json";
+const SKILLS: &str = "studio-skills.json";
 /// The engine's name in a bundle (why: renium-shell's launch.rs), and the one older bundles have.
 const HOST_ALIAS: &str = "renium-engine.exe";
 const OLD_ALIAS: &str = "renium-shell.exe";
@@ -961,11 +962,14 @@ fn plan(
                     eprintln!("renium-prep: not all settings of Studio's plugins: {e:#}");
                 }
                 ensure!(
-                    entries.iter().all(|e| e.path != PLUGIN_FLAGS),
-                    "reserved {PLUGIN_FLAGS}"
+                    entries
+                        .iter()
+                        .all(|e| e.path != PLUGIN_FLAGS && e.path != SKILLS),
+                    "reserved {PLUGIN_FLAGS} or {SKILLS}"
                 );
                 let file = generated(out, PLUGIN_FLAGS.into(), &serde_json::to_vec(&flags)?)?;
-                Ok((vec![file], lacks.map(|_| "settings of plugins")))
+                let skills = generated(out, SKILLS.into(), &serde_json::to_vec(&flags.skills)?)?;
+                Ok((vec![file, skills], lacks.map(|_| "settings of plugins")))
             },
             #[cfg(feature = "desktop")]
             || -> Result<(Vec<BundleFile>, Option<&str>)> {
@@ -1643,16 +1647,14 @@ fn link_or_copy(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn prepare_from_base(
-    root: &Path,
-    staging: &Path,
+fn reusable_base(
     base: &Path,
     backend: Option<&[u8]>,
-    host: memmap2::Mmap,
+    host: &[u8],
     version: &str,
     trace: &Trace,
-) -> Result<(usize, u64, usize, usize)> {
-    let mut manifest: ManifestView<serde_json::Value> = read_manifest(base)?;
+) -> Result<Option<ManifestView<serde_json::Value>>> {
+    let manifest: ManifestView<serde_json::Value> = read_manifest(base)?;
     ensure!(
         manifest.version == version,
         "base bundle version {} does not match host {version}",
@@ -1675,15 +1677,27 @@ fn prepare_from_base(
         "base bundle predates {}",
         ui_spec::FILE
     );
-    let (hash, rules) = rayon::join(|| sha256(&host), || verify_rules(&host, &manifest));
+    let (hash, rules) = rayon::join(|| sha256(host), || verify_rules(host, &manifest));
     ensure!(
         hash == manifest.exe_sha256,
         "base bundle was prepared from a different host executable"
     );
     rules?;
-    drop(host);
     trace.mark("verify base host");
+    // A 5.1.0 base lacks the Assistant guides and has older generated settings.
+    // Prepare from the original Studio, leaving the old copy intact.
+    let current = manifest.bundle.iter().any(|f| f.path == SKILLS);
+    Ok(current.then_some(manifest))
+}
 
+fn prepare_from_base(
+    root: &Path,
+    staging: &Path,
+    base: &Path,
+    backend: Option<&[u8]>,
+    mut manifest: ManifestView<serde_json::Value>,
+    trace: &Trace,
+) -> Result<(usize, u64, usize, usize)> {
     // Written anew: the base may be older than these switches.
     manifest.bundle.retain(|f| f.path != FLAGS);
     let stub_path = manifest.stub.as_ref().map(|s| s.path.as_str());
@@ -1866,18 +1880,13 @@ fn prepare(
     );
     fs::create_dir(&staging)?;
     let result = (|| -> Result<(usize, u64, usize, usize)> {
-        if let Some(base) = &base {
-            return prepare_from_base(
-                &root,
-                &staging,
-                base,
-                backend.as_deref(),
-                host,
-                &version,
-                trace,
-            );
-        }
         let b = backend.as_deref();
+        if let Some(base) = &base
+            && let Some(manifest) = reusable_base(base, b, &host, &version, trace)?
+        {
+            drop(host);
+            return prepare_from_base(&root, &staging, base, b, manifest, trace);
+        }
         let manifest = plan(
             &root,
             Some(&staging),

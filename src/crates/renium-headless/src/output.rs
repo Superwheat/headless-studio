@@ -25,13 +25,37 @@ pub struct Output {
     pub missed: usize,
     /// Studio's get_console_output can read a message again after a command returned it.
     history: VecDeque<u8>,
+    /// Keep a bounded record of game errors across requests in the same test.
+    pub play_errors: String,
+    play_stack: bool,
 }
 
 impl Output {
+    pub fn begin_play(&mut self) {
+        self.play_errors.clear();
+        self.play_stack = false;
+    }
+
     /// Somebody reads all of it, and a script can print without end: the first lines stay, the last
     /// and the errors.
     pub fn print(&mut self, line: Value) {
         if let Some(text) = line["text"].as_str() {
+            // Studio sends a failing script's path and line as a separate stack frame.
+            const ERRORS: usize = 4096;
+            let from = line["from"].as_str().unwrap_or_default();
+            let error =
+                line["level"] == "error" && (from == "server" || from.starts_with("client"));
+            let stack = self.play_stack && line["level"] == "info";
+            let frame = stack && text.starts_with("Script '");
+            self.play_stack = error || frame || (stack && text == "Stack Begin");
+            if self.play_errors.len() < ERRORS && (error || frame) {
+                let end = text.floor_char_boundary(ERRORS - self.play_errors.len());
+                if error {
+                    self.play_errors.push_str(&format!("[{from}] "));
+                }
+                self.play_errors.push_str(&text[..end]);
+                self.play_errors.push('\n');
+            }
             const LIMIT: usize = 20_000;
             let bytes = text.as_bytes();
             let tail = &bytes[bytes.len().saturating_sub(LIMIT - 1)..];
@@ -73,4 +97,25 @@ impl Output {
             .extract_if(.., |o| o["level"] == "error")
             .collect()
     }
+}
+
+#[test]
+fn runtime_errors_keep_their_source_across_requests_but_not_across_tests() {
+    let mut out = Output::default();
+    out.print(json!({"level":"error","from":"server","text":"missing child"}));
+    out.take();
+    for text in [
+        "Stack Begin",
+        "Script 'ServerScriptService.Main', Line 9",
+        "Stack End",
+    ] {
+        out.print(json!({"level":"info","from":"studio","text":text}));
+    }
+    assert_eq!(
+        out.play_errors,
+        "[server] missing child\nScript 'ServerScriptService.Main', Line 9\n"
+    );
+    out.begin_play();
+    out.print(json!({"level":"print","from":"client","text":"error"}));
+    assert!(out.play_errors.is_empty());
 }

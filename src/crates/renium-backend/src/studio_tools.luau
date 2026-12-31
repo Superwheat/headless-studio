@@ -1,5 +1,86 @@
 -- Studio's start page and the MCP place tools share these lists.
 local studioTools = {}
+local function sameDomains(left, right)
+	if #left ~= #right then return false end
+	for _, host in left do
+		if not table.find(right, host) then return false end
+	end
+	return true
+end
+
+local function changePermissions(b, target, info, a, readBack)
+	local offered, wanted, changes, lines = {}, {}, {}, {}
+	for _, row in info.permissions do offered[row.key] = row end
+	local requests = table.clone(a.changes or {})
+	if a.permission then table.insert(requests, 1, a) end
+	for _, item in requests do
+		local row = offered[item.permission] or offered["open-cloud:" .. item.permission]
+		if not row then
+			return {error = "UNSUPPORTED_PERMISSION", message = "Unknown permission: " .. item.permission}
+		elseif wanted[row.key] ~= nil then
+			return {error = "INVALID_ARGUMENT", message = "Duplicate permission: " .. row.key}
+		elseif row.always_allowed and not item.allowed then
+			return {error = "FORCED_PERMISSION", message = row.key .. " is always allowed."}
+		end
+		wanted[row.key] = item.allowed
+		if row.allowed ~= item.allowed then
+			table.insert(lines, (if item.allowed then "Allow " else "Deny ") .. row.name .. " (" .. row.key .. ")")
+			row.allowed = item.allowed
+		end
+		table.insert(changes, row)
+	end
+	local domains = info.http_domains
+	if a.http_domains then
+		local hosts, added = {}, false
+		for _, name in a.http_domains do
+			local host = string.match(name, "^ *(.-) *$")
+			if not table.find(hosts, host) then table.insert(hosts, host) end
+			if not table.find(domains, host) then added = true end
+			if added and #hosts > 50 then
+				return {error = "INVALID_ARGUMENT", message = "http_domains can have at most 50 domains"}
+			end
+		end
+		if not sameDomains(hosts, domains) then
+			table.insert(lines, "Replace HTTP domains " .. H:JSONEncode(domains) .. " with " .. H:JSONEncode(hosts))
+			domains = hosts
+		end
+	end
+	local id = info.experience_id
+	if #lines > 0 then
+		local where = if id then "experience " .. id else "your defaults for all experiences that inherit them"
+		local prompt = "Change Studio permissions for " .. where .. "?\n" .. table.concat(lines, "\n")
+			.. "\nReason from the agent: " .. H:JSONEncode(a.reason)
+		if not a.approved then return {prompt = prompt} end
+		if a.approved ~= prompt then
+			return {error = "PERMISSIONS_CHANGED", message = "The permissions changed during approval. Check get_permissions again."}
+		end
+		local keys = {}
+		for _, row in info.permissions do
+			if row.allowed or row.always_allowed then table.insert(keys, row.key) end
+		end
+		local ok, saved = pcall(function()
+			if target == "place" then return b:SavePermissionsAsync(keys, domains) end
+			if id then return b:SavePermissionsForUniverseAsync(id, keys, domains) end
+			return b:SavePermissionsForDefaultAsync(keys, domains)
+		end)
+		if not ok or saved ~= true then
+			return {error = "SAVE_FAILED", message = if ok then "Studio rejected the change." else tostring(saved)}
+		end
+		local read, after = pcall(readBack)
+		if not read then return {error = "SAVE_CONFIRMATION_FAILED", message = tostring(after)} end
+		for _, row in after.permissions do
+			if wanted[row.key] == row.allowed then wanted[row.key] = nil end
+		end
+		if next(wanted) or not sameDomains(domains, after.http_domains) then
+			return {error = "SAVE_FAILED", message = "The change did not take effect. Check Studio's Permissions page."}
+		end
+		info = after
+	end
+	return {status = "applied", changed = #lines > 0, target = target, experience_id = id,
+		permissions = changes, permission = if #changes == 1 then changes[1] else nil,
+		http_domains = info.http_domains, preset = info.preset}
+end
+
 local function studioTool(name, a, event)
 	if studioTools[name] then return studioTools[name](a) end
 	local function get(url)
@@ -94,8 +175,14 @@ local function studioTool(name, a, event)
 		end
 		return {grants = grants}
 	end
-	if name == "get_permissions" then
+	if name == "get_permissions" or name == "request_permission_change" then
 		local b = plugin:GetPluginComponent("AssistantPermissionsBridge")
+		local _, enabled = pcall(function()
+			return game:GetEngineFeature("StudioAssistantPermissionsDefaultGrant") and b:GetAllowPermissionRequestsAsync()
+		end)
+		if name == "request_permission_change" and enabled ~= true then
+			return {error = "PERMISSION_REQUESTS_DISABLED", message = "Ask the user to enable 'Allow agents to request permissions?' in Studio under Start Page > Background agents > Permissions, or change the permission there."}
+		end
 		local id = a and (a.experience_id or a.open)
 		local target = if not id then "default" elseif id == a.open then "place" else "universe"
 		local info, rows, accepted = {permissions = {}}, nil, {}
@@ -126,16 +213,30 @@ local function studioTool(name, a, event)
 			if not accepted[kind] then accepted[kind] = b:GetAcceptedPermissionsForDefaultAsync(kind) end
 			return table.find(accepted[kind], key) ~= nil
 		end
+		local categories = {}
+		local ok, names = pcall(function() return b:GetPermissionCategoriesAsync() end)
+		if ok then
+			for _, entry in names do categories[entry.key] = entry.name end
+		end
+		pcall(game.DefineFastFlag, game, "StudioAssistantPermissionsHideNetwork", false)
+		local _, hideNetwork = pcall(game.GetFastFlag, game, "StudioAssistantPermissionsHideNetwork")
 		for _, row in rows do
 			local scope = string.match(row.key, "^open%-cloud:(.+)$")
 			local kind = if scope then "open_cloud" elseif string.match(row.key, "^script%-capability:") then "script_capability" else "other"
-			local enabled = allowed(row.key)
-			if row.key == "script-capability:Network" then info.network = enabled end
+			local grant = allowed(row.key)
+			local network = row.key == "script-capability:Network"
+			if network then info.network = grant end
 			table.insert(info.permissions, {key = row.key, name = row.name or row.key, description = row.description,
-				category = row.category, kind = kind, scope = scope, allowed = enabled})
+				category = row.category, category_name = categories[row.category], kind = kind, scope = scope,
+				allowed = grant, always_allowed = if network and hideNetwork == true then true else nil})
 		end
-		local result = {target = target, upload_directories = {}, requests_enabled = false, elicitation_supported = false}
-		result[if id then "experience" else "default"] = info
+		local field = if id then "experience" else "default"
+		if name == "request_permission_change" then
+			return changePermissions(b, target, info, a, function() return studioTool("get_permissions", a)[field] end)
+		end
+		local result = {target = target, upload_directories = {}, requests_enabled = enabled == true,
+			elicitation_supported = a.elicitation_supported == true}
+		result[field] = info
 		local ok, grants = pcall(uploadAccess)
 		if ok then
 			for _, grant in grants do

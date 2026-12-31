@@ -300,7 +300,7 @@ if [[ -x "$here/renium-headless" ]]; then
 else
     reader=(cargo run --quiet --release --manifest-path "$here/../../crates/renium-headless/Cargo.toml" --)
 fi
-"${reader[@]}" --plugin-flags "$src/$builtin"/*.rbxm "$src/$standalone"/*.rbxm > "$out/Resources/ReniumPluginFlags.json"
+"${reader[@]}" --plugin-flags "--skills=$dst/studio-skills.json" "$src/$builtin"/*.rbxm "$src/$standalone"/*.rbxm > "$out/Resources/ReniumPluginFlags.json"
 if [[ $lacks != 20 ]]; then
     patch_text() {
         "${reader[@]}" --patch-text "$out/Resources/ExtraContent/models/DataModelPatch/DataModelPatch.rbxm" \

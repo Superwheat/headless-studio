@@ -27,8 +27,8 @@ use tempfile::TempDir;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE,
+    DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -281,6 +281,7 @@ pub struct Engine {
     /// What nobody may clear away during the session: its launch rules, read-only for the editor and
     /// all its children, and the plugins it was given, which every test reads again.
     kept: Vec<File>,
+    assistant_lock: Option<tempfile::TempPath>,
     keep_scripts: bool,
     stops: bool,
     /// The test DataModel the commands go to.
@@ -711,6 +712,7 @@ impl Engine {
             own: Some(scratch.keep()),
             leaves: false,
             kept,
+            assistant_lock: None,
             keep_scripts: false,
             stops: false,
             test_copy: None,
@@ -2083,6 +2085,32 @@ impl Engine {
     }
 
     pub fn studio_tool(&mut self, work: Value, timeout: Duration) -> Result<Value, String> {
+        // Even a read of Assistant settings leaves an empty lock in %TMP%.
+        // Let Studio share it normally. Only clean up a file we created, and
+        // keep its name from being reused until the editor exits.
+        if self.assistant_lock.is_none()
+            && matches!(
+                work["name"].as_str(),
+                Some(
+                    "list_skills"
+                        | "get_permissions"
+                        | "request_permission_change"
+                        | "upload_access"
+                )
+            )
+        {
+            let path = std::env::temp_dir().join("AssistantSettings.lock");
+            if let Ok(file) = File::options()
+                .write(true)
+                .create_new(true)
+                .attributes(FILE_ATTRIBUTE_HIDDEN)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&path)
+            {
+                self.kept.push(file);
+                self.assistant_lock = tempfile::TempPath::try_from_path(path).ok();
+            }
+        }
         // A reference image can be larger than one IPC frame.
         let json = work.to_string();
         drop(work);
@@ -2689,6 +2717,9 @@ impl Engine {
         }
         self.clients = 0;
         self.said = None;
+        if self.play == PlayState::Stopped {
+            self.output.begin_play();
+        }
         self.call(0, Message::StartPlay(mode), left)?;
         // A test in one process says last which side has the focus. A player can have
         // left again before the last one comes.

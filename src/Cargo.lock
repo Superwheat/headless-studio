@@ -785,6 +785,7 @@ dependencies = [
  "mach2",
  "objc2-metal",
  "percent-encoding",
+ "png",
  "renium-fetch",
  "renium-ipc",
  "ruzstd",

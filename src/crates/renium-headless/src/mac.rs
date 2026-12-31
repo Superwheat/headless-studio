@@ -91,6 +91,8 @@ pub fn patch_text(
 }
 
 pub fn plugin_flags(files: impl Iterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut files = files.peekable();
+    let skills = files.next_if(|s| s.starts_with("--skills="));
     let mut flags = rbx::PluginFlags::default();
     let mut lacks = None;
     for path in files {
@@ -102,6 +104,12 @@ pub fn plugin_flags(files: impl Iterator<Item = String>) -> Result<(), Box<dyn s
     }
     if let Some(e) = lacks {
         eprintln!("Not all settings of Studio's plugins could be read: {e:#}");
+    }
+    if let Some(path) = skills {
+        serde_json::to_writer(
+            fs::File::create_new(&path["--skills=".len()..])?,
+            &flags.skills,
+        )?;
     }
     serde_json::to_writer(std::io::stdout(), &flags)?;
     Ok(())
@@ -894,7 +902,7 @@ fn user_lock(name: &str) -> std::io::Result<UserLock> {
 }
 
 pub struct Engine {
-    home: PathBuf,
+    pub(super) home: PathBuf,
     test_copy: Option<tempfile::TempDir>,
     prepared_server: Option<renium_ipc::PreparedServer>,
     selection: Option<tempfile::TempDir>,
@@ -2585,6 +2593,7 @@ reply:Fire(told, out)"#
         if self.edit_runs && matches!(mode, PlayMode::Solo | PlayMode::Run) {
             return Err(EDIT_RUNS.into());
         }
+        self.output.begin_play();
         self.copy_plugins();
         self.prepared_server = None;
         self.arrived = self.programs().collect();

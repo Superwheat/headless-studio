@@ -7,12 +7,17 @@ use std::path::Path;
 
 mod agent;
 mod docs;
+pub(super) mod permissions;
 mod play;
+mod practices;
+mod skills;
 mod video;
 
 pub struct Studio {
     pub(super) id: String,
     images: Option<tempfile::TempDir>,
+    practices: Option<practices::Guide>,
+    skills: Option<Value>,
     video: Option<video::Video>,
 }
 
@@ -21,6 +26,8 @@ impl Studio {
         Ok(Self {
             id: listen::token()?,
             images: None,
+            practices: None,
+            skills: None,
             video: None,
         })
     }
@@ -145,9 +152,15 @@ pub(super) fn extend(list: &mut Vec<Value>, tool: Tool) {
         tool("start_stop_play", "Start a solo playtest or stop testing and return to Edit.",
             json!({"is_start":{"type":"boolean"}}), &["is_start"]),
         tool("get_console_output", "Read the most recent Studio output, including previous commands.", json!({}), &[]),
-        tool("subagent", "Use Roblox TextGenerator to explore scripts and instances or drive a playtest. Sends the task and selected Studio results to Roblox. A test started by this tool stops when it finishes.",
-            json!({"subagent_type":{"type":"string","enum":["explore","playtest"]},"description":string,"task":string,"context":string}),
+        tool("subagent", "Use Roblox TextGenerator to explore Studio, drive a playtest, describe a screenshot or write and run unit tests. Sends tasks and selected observations to Roblox. unit_test adds a ModuleScript to ServerStorage in Edit and executes project code. playtest stops a test it starts.",
+            json!({"subagent_type":{"type":"string","enum":["explore","playtest","screen_capture","unit_test"]},"description":string,"task":string,"context":string}),
             &["subagent_type","description","task"]),
+        tool("list_plugin_guis", "List visible plugin windows in Edit. Use plugin_gui_id to capture a window or send it input.", json!({}), &[]),
+        tool("capture_plugin_gui", "Capture a plugin window from list_plugin_guis as a PNG.",
+            json!({"plugin_gui_id":string}), &["plugin_gui_id"]),
+        tool("list_plugin_actions", "List Studio toggles with labels, four identifiers and current state.", json!({}), &[]),
+        tool("open_plugin", "Set a Studio toggle from list_plugin_actions. Pass its four identifiers and open (default true).",
+            json!({"data_model":string,"plugin_type":string,"plugin_id":string,"item_id":string,"open":{"type":"boolean"}}), &["plugin_id","item_id"]),
         tool("store_image", "Keep a local PNG or JPEG up to 5 MiB for generation. Returns an IMAGEID_ URI.",
             json!({"filePath":string}), &["filePath"]),
         tool("upload_image", "Upload images from HTTP or HTTPS URLs to the signed-in user's Roblox inventory. Returns each URL's rbxassetid.",
@@ -183,6 +196,7 @@ pub(super) fn extend(list: &mut Vec<Value>, tool: Tool) {
         json!({"assetId":string,"assetName":string,"assetType":{"type":"string","enum":types},"parentPath":string}), &["assetId"]));
     play::extend(list, tool);
     docs::extend(list, tool);
+    permissions::extend(list, tool);
     video::extend(list, tool);
     for item in list {
         let name = item["name"].as_str().unwrap();
@@ -266,30 +280,27 @@ impl Session {
             }
             "store_image" => json!({"text":self.studio.store(text("filePath")?)?}),
             "http_get" => json!({"text":docs::get(text("url")?,a)?}),
-            "skill" | "get_roblox_skill" => {
-                if let Some(guide) = docs::guide(text("skill_name")?) {
-                    json!({"text":guide})
-                } else {
-                    return self.tool("skill", a, asked);
-                }
-            }
-            "list_skills" | "list_roblox_skills" => {
-                let mut skills = docs::names().join("\n");
-                if self.engine.is_some() {
-                    let custom = self.tool("list_skills", a, asked)?;
-                    if let Some(names) = custom.about["text"].as_str().filter(|s| !s.is_empty()) {
-                        skills.push('\n');
-                        skills.push_str(names);
-                    }
-                }
-                json!({"text":skills})
-            }
+            "get_best_practices" => self.studio.practices(a)?,
+            "skill" | "get_roblox_skill" => self.skills(Some(text("skill_name")?), asked)?,
+            "list_skills" | "list_roblox_skills" => self.skills(None, asked)?,
+            "create_skill" | "edit_skill" => self.write_skill(name, a, asked)?,
             "submit_feedback" => {
                 let feedback = text("feedback")?.trim();
                 if feedback.is_empty() || feedback.len() > 4000 {
                     return Err("Supply a non-empty feedback message of at most 4000 bytes".into());
                 }
                 return self.tool(name, &json!({"feedback":feedback}), asked);
+            }
+            "list_plugin_guis" => {
+                let mut plugins = self.tool("plugins", &json!({"on":"edit"}), asked)?.about;
+                return self.tool(name, &json!({"panels":plugins["panels"].take()}), asked);
+            }
+            "capture_plugin_gui" => {
+                let id = text("plugin_gui_id")?;
+                if id.is_empty() {
+                    return Err("plugin_gui_id is missing".into());
+                }
+                return self.tool("capture", &json!({"panel":id,"on":"edit"}), asked);
             }
             "screen_capture" => return self.screen_capture(a, asked),
             "video_capture" => return self.video_capture(a, asked),

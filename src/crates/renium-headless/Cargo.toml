@@ -8,6 +8,7 @@ description = "Opens a place in the Studio engine without drawing it; JSON lines
 anyhow = "1"
 base64 = "0.23"
 percent-encoding = "2"
+png = "0.18"
 renium-fetch = { path = "../renium-fetch" }
 renium-ipc = { path = "../renium-ipc" }
 serde.workspace = true

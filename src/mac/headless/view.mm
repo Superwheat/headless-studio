@@ -363,7 +363,7 @@ extern "C" void writePlace(char *save) {
 }
 // Studio's object that has the tests which are asked for. Without a place there is no server, and
 // Studio left it at a dialog: the call for the test went on waiting, and with it every later one.
-static struct { std::atomic<void *> service; std::atomic<bool> begins, failed; } testCall;
+static struct { std::atomic<void *> service; std::atomic<bool> begins, failed, pressed; } testCall;
 // The servers which this Studio started, and for which test each of them.
 struct Child { uint64_t start; unsigned test; };
 static std::mutex childrenGuard;
@@ -375,27 +375,32 @@ static void testFailed() {
 }
 // Studio has the test here from the moment that it takes the request until the test is over.
 static bool hasTest(void *service) { return *(void **)((char *)service + at(0x23713e0, 0x318)); }
-bool editRuns();
-extern "C" void askTest(void *service, void *request) {
-    // Studio would take a Play or Run test then and drop it without a word. Its own refusal beside another
-    // test looks at nothing else in the service. See edit_runs on Windows.
-    if (*(unsigned *)((char *)request + at(0x2371450, 0x90)) < 2 && editRuns()) {
-        static uintptr_t taken[256];
-        taken[at(0x23713e0, 0x318) / 8] = 1;
-        return ((decltype(&askTest))(base + 0x2371370))(taken, request);
-    }
-    // Studio replaces the caller's callbacks before it marks the test busy.
-    // Let it finish that step so it refuses a simultaneous start itself.
-    static uintptr_t guard = 1;
-    StudioLock hold(guard);
+static bool takeTest(void *service) {
+    std::lock_guard<std::mutex> hold(childrenGuard);
+    if (testCall.pressed) return false;
     if (!hasTest(service)) {
-        std::lock_guard<std::mutex> hold(childrenGuard);
         ++askedTest;
         testServer = 0;
     }
     testCall.service = service;
     testCall.failed = false;
     testCall.begins = true;
+    return true;
+}
+bool editRuns();
+extern "C" void askTest(void *service, void *request) {
+    // Studio replaces the caller's callbacks before it marks the test busy.
+    // Let it finish that step so it refuses a simultaneous start itself.
+    static uintptr_t guard = 1;
+    StudioLock hold(guard);
+    // If Edit itself runs, Studio silently drops Play and Run. If the driver pressed first,
+    // Studio can start both tests. Give the script Studio's own refusal in either case.
+    bool local = *(unsigned *)((char *)request + at(0x2371450, 0x90)) < 2;
+    if ((local && editRuns()) || !takeTest(service)) {
+        static uintptr_t taken[256];
+        taken[at(0x23713e0, 0x318) / 8] = 1;
+        return ((decltype(&askTest))(base + 0x2371370))(taken, request);
+    }
     ((decltype(&askTest))(base + 0x2371370))(service, request);
     testCall.begins = false;
     if (testCall.failed.exchange(false)) testFailed();
@@ -2671,6 +2676,7 @@ void bindModel(View *v, Object dm) {
         steps.model = nullptr;
         if (v->model && v->model == editModel) borrowQuality(v, Slider::Borrow);
         if (dm && dm.get() == editModel) {
+            testCall.pressed = false;
             if (!v->device) borrowQuality(v, Slider::Restore);
             if (unsigned turn = preparedCode) releaseCode(turn);
             endTestRendering();
@@ -3657,7 +3663,14 @@ bool enableRenderer(bool server) {
     return true;
 }
 
-bool testTaken() { return testCall.service && hasTest(testCall.service); }
+// A script can ask on a worker between the driver's click and the first step of Run or Solo.
+// Take the turn under the same lock as askTest, and leave it when Studio returns to Edit.
+bool testTaken(bool press) {
+    std::lock_guard<std::mutex> hold(childrenGuard);
+    if (testCall.begins || (testCall.service && hasTest(testCall.service))) return true;
+    if (press) testCall.pressed = true;
+    return false;
+}
 
 // Studio is about to end. A renderer that is still there would go when Studio's
 // scheduler is gone already, which crashed once in a hundred times.
@@ -5245,9 +5258,11 @@ static std::atomic<bool> cameraFirst;
 bool watchEdit(bool save, bool publish, bool joined) {
     auto view = currentView();
     if (!editModel && view && !view->device) borrowQuality(view.get(), Slider::Update);
-    auto shown = view ? view->model.load() : nullptr;
-    // During Solo and Run the view shows a model of the test.
-    if (!editModel || lacks("watchEdit") || !((int (*)(void *))(base + 0x497e820))(shown)) editModel = shown;
+    // Keep Edit for a recovery save while the view shows Solo or Run,
+    // including the gap with no model as the test stops.
+    auto shown = binding(view.get());
+    if (shown && (!editModel || lacks("watchEdit") || !((int (*)(void *))(base + 0x497e820))(shown.get())))
+        editModel = shown.get();
     watched = nullptr;
     recoverAt = firstEdit = copiedEdit = 0;
     if (joined) cameraBy = clockNow() + 10 * NSEC_PER_SEC;

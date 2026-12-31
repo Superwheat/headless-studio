@@ -116,6 +116,14 @@ fn room_for_a_server_depends_on_the_place_and_the_whole_group() {
 }
 
 impl Engine {
+    fn upload_grants(&mut self, timeout: Duration) -> Result<Vec<Value>, String> {
+        let mut access = self.studio_tool(json!({"name":"upload_access","args":{}}), timeout)?;
+        match access["grants"].take() {
+            Value::Array(grants) => Ok(grants),
+            _ => Err("upload permissions unavailable".into()),
+        }
+    }
+
     /// Studio starts the first group with the server. Ask that server for the rest
     /// once, outside the readiness probes which can be retried.
     fn add_players(&mut self, clients: u8, end: Instant) -> Result<(), String> {
@@ -268,12 +276,6 @@ fn tools() -> Value {
     let side = json!({ "type": "integer", "minimum": 1, "maximum": 16384 });
     let linger = json!({ "type": "number", "minimum": 0, "maximum": u32::MAX as f64 / 1000.0, "description": "Seconds the renderer stays afterwards, default 10." });
     let mut list = json!([
-        tool(
-            "get_permissions",
-            "Read Studio's MCP permissions for the open experience, another experience_id, or the user's defaults when no place is open. Only the user can change these in Studio.",
-            json!({ "experience_id": { "type": "integer", "minimum": 1 } }),
-            &[]
-        ),
         tool(
             "open_cloud_invoke",
             "Call Open Cloud under the open experience's MCP permissions. Pass a path under https://apis.roblox.com with its query string, the required scopes and an optional JSON body. Never supply credentials. Writes affect live data.",
@@ -531,6 +533,9 @@ impl Session {
                 | "close_place"
                 | "save_place"
                 | "get_permissions"
+                | "request_permission_change"
+                | "create_skill"
+                | "edit_skill"
                 | "open_cloud_invoke"
         );
         if strict {
@@ -636,12 +641,14 @@ impl Session {
             // Preparing a bundle is separate. The queue, launch and any retry
             // with this bundle all count against the same open timeout.
             let until = retry_until.unwrap_or_else(|| Instant::now() + timeout);
+            // A start-page query opens a temporary editor. User plugins must
+            // first run when the user actually opens a place.
             let mut engine = Engine::start(
                 &copy,
                 self.size,
                 self.trace.as_deref(),
-                &self.plugins,
-                self.own_plugins,
+                if place.is_null() { &[] } else { &self.plugins },
+                self.own_plugins && !place.is_null(),
                 self.sign_in,
                 self.left.clone(),
                 place,
@@ -762,8 +769,17 @@ impl Session {
         };
         // On a busy or slow computer the programs of a place or a test take minutes to start.
         let usual = match name {
-            "open" | "play" | "list_place" | "open_place" | "get_permissions"
-            | "open_cloud_invoke" => 180.0,
+            "open"
+            | "play"
+            | "list_place"
+            | "open_place"
+            | "get_permissions"
+            | "request_permission_change"
+            | "open_cloud_invoke"
+            | "list_skills"
+            | "skill"
+            | "create_skill"
+            | "edit_skill" => 180.0,
             // A big place takes minutes on a slow line, and Studio itself says when nothing moves.
             "publish" | "save_place" => 600.0,
             _ => 60.0,
@@ -808,7 +824,13 @@ impl Session {
             engine.leave_menu()?;
         }
         let about = match name {
-            "list_place" | "get_permissions" => {
+            "list_place"
+            | "get_permissions"
+            | "request_permission_change"
+            | "list_skills"
+            | "skill"
+            | "create_skill"
+            | "edit_skill" => {
                 if name == "list_place" {
                     match text("source")? {
                         "group" if a["group_id"].is_null() => {
@@ -821,18 +843,34 @@ impl Session {
                     }
                 }
                 let mut work = json!({"name":name, "args":a});
-                if let Some(engine) = &mut self.engine {
-                    if name == "get_permissions" {
+                if matches!(name, "get_permissions" | "request_permission_change") {
+                    if name == "request_permission_change" {
+                        studio::permissions::validate(a)?;
+                    }
+                    work["args"]["elicitation_supported"] = asked.form.is_some().into();
+                    if let Some(engine) = &self.engine {
                         if a["experience_id"].is_null() && !engine.place["universeId"].is_u64() {
-                            return Err("open a Roblox place or pass experience_id".into());
+                            return Err(studio::permissions::error(
+                                "PLACE_NOT_PUBLISHED",
+                                "Open a Roblox place or pass experience_id.",
+                            ));
                         }
                         work["args"]["open"] = engine.place["universeId"].clone();
                     }
-                    engine.studio_tool(work, timeout)?
+                }
+                let call = |engine: &mut Engine| {
+                    if name == "request_permission_change" {
+                        studio::permissions::change(engine, work, asked, timeout)
+                    } else {
+                        engine.studio_tool(work, timeout)
+                    }
+                };
+                if let Some(engine) = &mut self.engine {
+                    call(engine)?
                 } else {
                     self.changes = None;
                     let mut start = self.start(&Value::Null, timeout, asked.from)?;
-                    let result = start.studio_tool(work, timeout);
+                    let result = call(&mut start);
                     start.shutdown()?;
                     result?
                 }
@@ -873,14 +911,10 @@ impl Session {
                 }
                 let mut args = a.clone();
                 if count > 0 {
-                    let grants =
-                        engine.studio_tool(json!({"name":"upload_access","args":{}}), timeout)?;
-                    let grants = grants["grants"]
-                        .as_array()
-                        .ok_or("upload permissions unavailable")?;
+                    let grants = engine.upload_grants(timeout)?;
                     for file in args["files"].as_array_mut().unwrap() {
                         let path = file["path"].as_str().ok_or("file path is missing")?;
-                        file["path"] = upload_path(path, grants)?.into();
+                        file["path"] = upload_path(path, &grants)?.into();
                     }
                 }
                 args["open"] = engine.place["universeId"].clone();
@@ -985,8 +1019,13 @@ impl Session {
                 }
                 about
             }
-            "search_asset" | "insert_asset" | "upload_image" | "skill" | "list_skills"
-            | "submit_feedback" => self
+            "search_asset"
+            | "insert_asset"
+            | "upload_image"
+            | "submit_feedback"
+            | "list_plugin_actions"
+            | "open_plugin"
+            | "list_plugin_guis" => self
                 .engine()?
                 .studio_tool(json!({"name":name, "args":a}), timeout)?,
             "wait_job_finished" => {
@@ -996,7 +1035,11 @@ impl Session {
                     timeout + Duration::from_secs(10),
                 )?
             }
+            "generate_animation_from_video" => self.animation_from_video(a)?,
             "generate_procedural_model"
+            | "generate_scene"
+            | "segment_mesh"
+            | "auto_setup_avatar"
             | "generate_animation"
             | "generate_texture"
             | "generate_avatar"
@@ -1259,8 +1302,13 @@ impl Session {
         let restore = asked.camera.get().map(|on| self.restore_camera(on));
         let result = result.and_then(|mut out| {
             restore.transpose()?;
-            if let ("screen_capture", args) = listen::tool(&asked.request) {
-                out.about["capture_id"] = args["capture_id"].clone();
+            match listen::tool(&asked.request) {
+                ("screen_capture", args) => out.about["capture_id"] = args["capture_id"].clone(),
+                ("subagent", args) if args["subagent_type"] == "screen_capture" => {
+                    let path = out.about["path"].as_str().ok_or("Missing screenshot")?;
+                    return self.describe_view(path, args, asked).map(Into::into);
+                }
+                _ => {}
             }
             Ok(out)
         });
@@ -1304,7 +1352,13 @@ impl Session {
             let data = base64::engine::general_purpose::STANDARD.encode(png);
             content.push(json!({ "type": "image", "mimeType": "image/png", "data": data }));
         }
-        Ok(json!({ "content": content, "isError": result.is_err() }).into())
+        let mut reply = json!({ "content": content, "isError": result.is_err() });
+        if let Ok(mut told) = result
+            && let Some(data) = told.about.get_mut("structuredContent")
+        {
+            reply["structuredContent"] = data.take();
+        }
+        Ok(reply.into())
     }
 
     /// Do the request; none while its capture runs.
@@ -1372,6 +1426,7 @@ struct Asked {
     mcp: bool,
     from: u64,
     answer: listen::Answer,
+    form: Option<listen::Form>,
 }
 
 impl Asked {
@@ -2074,8 +2129,12 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
     } else {
         let answer = listen::in_order(to_stdout, Arc::default());
         std::thread::spawn(move || {
+            let mut forms = listen::Forms::default();
             for line in std::io::stdin().lock().split(b'\n').map_while(Result::ok) {
-                let _ = sender.send(listen::Request::new(&line, 0, Box::new(answer.clone())));
+                let mut request = listen::Request::new(&line, 0, Box::new(answer.clone()));
+                if forms.receive(&mut request, answer.clone()) {
+                    let _ = sender.send(request);
+                }
             }
         });
     }
@@ -2229,6 +2288,7 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
             value,
             from,
             answer,
+            form,
         } = request;
         let asked = Asked {
             camera: Default::default(),
@@ -2237,6 +2297,7 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
             at: Instant::now(),
             from,
             answer,
+            form,
         };
         session.agent |= asked.mcp;
         let result = match (asked.request.get("error"), asked.request.get("id")) {

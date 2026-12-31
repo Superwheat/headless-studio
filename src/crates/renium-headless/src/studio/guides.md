@@ -90,7 +90,9 @@ Confirm the selected `studio_id`, open place and universe. Compare the required 
 method in the Cloud reference with `get_permissions`. Distinguish a missing Studio grant
 from a creator or group permission. For uploads, check the approved folder. For in-game
 HTTP requests, check the experience's HTTP setting and any domain restriction.
-Return the specific missing permission to the caller. Keep authentication in Studio.
+When requests and forms are available, use `request_permission_change` with a reason for
+the smallest necessary change. Never repeat a declined request. Otherwise report the
+missing permission to the caller. Keep authentication in Studio.
 
 ## rbx-import-asset
 
@@ -105,8 +107,30 @@ then inspect bounds, collision, appearance and any imported scripts before testi
 Choose a short unique lowercase name without the reserved `rbx-` prefix. Write a
 description that distinguishes when to use the skill. In the body, give concrete inputs,
 steps, expected results and a way to check failure. Avoid project secrets and personal
-data. Use the Assistant skills editor to save it to the intended account. Check
+data. Use `create_skill` with `skill_name`, `skill_description` and `skill_body`. For an
+existing skill use `edit_skill` with only the fields to change. Check
 `list_roblox_skills` and retrieve it by name with `get_roblox_skill`.
+
+## rbx-plugins
+
+Build and test Studio plugins in a separate place. Read the Plugin and PluginToolbar
+API references with `http_get`. Test opening and closing each widget and reloading the
+plugin. Disconnect events on unload and wrap edits in ChangeHistoryService recordings.
+Verify that undo restores the selection and edited instances before publishing.
+
+## rbx-server-authority
+
+Use the Server Authority guide to check prerequisites for the current engine.
+Audit code that writes simulation state and move gameplay decisions to the server.
+Keep predicted simulation deterministic and avoid repeating effects on resimulation.
+Test a server and multiple clients with latency, looking for corrections and desync.
+
+## rbx-ugc-validation
+
+Validate avatar items against the current Creator Hub specifications before upload.
+Inspect the selected model, attachment names, mesh sizes, textures, rig and cages.
+Run Studio's validation for the intended asset type and fix each reported instance
+before repeating the check. Upload validation and moderation are separate steps.
 
 ## rbx-generate-animation
 

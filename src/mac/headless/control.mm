@@ -508,13 +508,13 @@ static const struct { decltype(&showMenu) use, orig; } openMenus = { noteMenu, s
 extern void recoverBeforePlay(int clients = 0);
 #ifdef RENIUM_LAZY_VIEW
 // StudioTestService starts a plugin's test through the same actions as the driver.
+extern bool testTaken(bool press = false);
+static bool startsTest(NSString *name) {
+    return [name isEqualToString:@"simulationPlayAction"] || [name isEqualToString:@"simulationRunAction"];
+}
 extern void activate(QAction *, QAction::ActionEvent) __asm__("__ZN7QAction8activateENS_11ActionEventE");
 static void activateWithRecovery(QAction *a, QAction::ActionEvent event) {
-    if (event == QAction::Trigger) {
-        auto name = string(a->objectName());
-        if ([name isEqualToString:@"simulationPlayAction"] || [name isEqualToString:@"simulationRunAction"])
-            recoverBeforePlay();
-    }
+    if (event == QAction::Trigger && startsTest(string(a->objectName()))) recoverBeforePlay();
     activate(a, event);
 }
 __attribute__((used, section("__DATA,__interpose")))
@@ -535,6 +535,11 @@ static NSDictionary *press(NSDictionary *request) {
         leaveMenus();
         if (NSString *name = request[@"button"]) {
             auto a = enabledAction(name.UTF8String);
+#ifdef RENIUM_LAZY_VIEW
+            // Studio can leave these enabled while writing a script's server copy.
+            // Only reserve a start when we can actually press the button.
+            if (startsTest(name) && testTaken(a != nullptr)) return @{@"error": @"a test session is already running"};
+#endif
             if (!a && !strcmp(name.UTF8String, soloSwitch)) return @{@"waiting": @YES};
             if (!a) return @{@"error": @"the plugin button is unavailable"};
 #ifdef RENIUM_LAZY_VIEW
@@ -916,7 +921,7 @@ static NSDictionary *execute(NSDictionary *request) {
     if (request[@"team"]) return teamCreate([request[@"team"] boolValue]);
     if (request[@"capture"] || request[@"finish"] || request[@"closed"] || request[@"resize"]) return screen(request);
 #ifdef RENIUM_LAZY_VIEW
-    extern bool renderersGone(), testTaken();
+    extern bool renderersGone();
     if (request[@"testing"]) return @{@"testing": @(testTaken())};
     if (request[@"endTest"]) {
         bool waiting = testRemains();

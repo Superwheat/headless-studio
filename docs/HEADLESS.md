@@ -24,12 +24,8 @@ Point an MCP client at `renium-headless`. Roblox's separate `StudioMCP.exe` is o
 With Studio 0.751.0.7511605 on Windows, that program answered `initialize` but listed no tools while a
 headless place was open in a fresh profile.
 
-The same server accepts most of the tool names of Studio's own server alongside the original
-requests. Not there yet are `generate_scene`, `segment_mesh`, `auto_setup_avatar`,
-`generate_animation_from_video`, `create_skill`, `edit_skill`, `get_best_practices`,
-`request_permission_change` and the names for plugin windows, which have
-requests of their own here. Call
-`list_roblox_studios` and use the returned `studios[0].id` as `studio_id` on this connection.
+The same server accepts the tool names of Studio's own server alongside the original
+requests. Call `list_roblox_studios` and use the returned `studios[0].id` as `studio_id` on this connection.
 Each driver has its own ID and can open one place. `get_studio_state` reports the available
 data models. For example, with a place open, call `execute_luau` with `datamodel_type` set
 to `Edit` and `code` set to `return game.PlaceId`. `start_stop_play` with `is_start` true
@@ -59,10 +55,21 @@ Use the returned `BaseMaterial` and `Name` as a part's Material and MaterialVari
 `instance_path` of a MeshPart or a Model, or select one in Studio. The tool uploads
 the meshes to Roblox and applies the result in place. `model` defaults to `Quality`
 for PBR textures. Choose `Fast` for a color map only.
+`segment_mesh` splits a MeshPart or a Model containing exactly one MeshPart.
+Pass its `instance_path` or select it and supply two to five names in `parts`,
+such as `["frame","door"]`. The tool uploads a copy of the mesh to Roblox,
+inserts a segmented Model beside the original and returns the new `instance_path`.
+
 `generate_procedural_model` takes a `prompt` and an optional `attachedImageUri` from
 `store_image`. For specific parts, set `segmentation` to `explicit` and give `partNames`
 such as `"seat,legs,back"`. Edit the resulting ProceduralModel's Size or attributes to
 regenerate the parts locally. Its generator runs in Studio's script sandbox.
+
+`generate_scene` runs Roblox's generated layout in Edit and keeps a disabled
+`GeneratedLayout` script in Workspace. Give it a `textPrompt`, up to four `images`
+(stored image references or base64 image content objects), or both. Optional
+`boundingBoxSize` and `boundingBoxPosition` take `x`, `y`, `z` in studs. Set
+`useMeshGen` to false for a scene without mesh generation.
 
 `generate_animation` takes a `textPrompt` or the `inputAssetId` of an R6 animation
 to convert. An optional `duration` is in seconds, up to 10. The R15 clip goes in
@@ -70,6 +77,12 @@ to convert. An optional `duration` is in seconds, up to 10. The R15 clip goes in
 that rig's animation saves. The result includes `clipPath`, Studio's generated
 `fbxFilePath` and either `publishedAssetId` or the reason the upload failed in
 `publishError`. Studio can leave the FBX in the working directory.
+
+`generate_animation_from_video` takes `"datamodel_type":"Edit"` and an absolute
+`video_path` to an MP4, MOV or AVI file up to 100 MiB. Put the recording in a
+folder approved for uploads in Studio's MCP Permissions. The clip goes in
+`ServerStorage.AnimationSaves`. The result includes `clipPath`, `duration` and
+either the `publishedAssetId` URI or `publishError`. External clients ignore `instance_path`.
 
 `generate_avatar` inserts an R15 rig in Workspace from a `textPrompt` or a stored
 `attachedImageUri`. Set `avatarName` to name the rig. The default `npc` pipeline
@@ -88,6 +101,17 @@ the arms away from the torso. If you also supply text or choose `modesty`, this
 route asks Roblox for an image preview to apply the changes before making the
 mesh. The preview can change facial features, and any clothing it keeps becomes
 part of the generated texture.
+
+`auto_setup_avatar` rigs an existing static Model in Workspace and puts the
+result beside it. Pass `instance_path` or select one Model. Roblox processes
+the model online. `setup_type` defaults to `Platform`. Choose `Development` for
+an experience-only character. Use `r15_plus` for advanced R15 or
+`non_humanoid_rigging` for other shapes. Omit `classifications` to let Studio
+decide. Otherwise give a list of Models or parts, for example
+`[{"path":"Accessories.Hat","classification":"Rigid"}]`. Use `Body` for the
+body (also the default for unlisted parts), `Layered` for clothing and shoes,
+and `EyeLayered` for lashes or brows. For duplicate names, include the
+`uniqueId` from `inspect_instance`.
 
 Save advanced R15 rigs (`r15Plus`) as `.rbxl`. Studio can drop the
 `HumanoidRigDescription` when it reopens an XML place.
@@ -111,6 +135,12 @@ A keyboard action with an `instance_path` clicks the target first. For a plugin 
 `plugin_gui_id` and the coordinates from `look`. `character_navigation` walks the client
 to a part, a model or coordinates along a path computed by Studio.
 
+`list_plugin_guis` gives the `plugin_gui_id` for each open Edit panel. Use that
+id with `capture_plugin_gui` to get its PNG, or with the input tools above.
+For built-in Studio toggles, find the label in `list_plugin_actions` and pass
+the row's four ids to `open_plugin` as `data_model`, `plugin_type`, `plugin_id`
+and `item_id`. Set `open` to false to close it. Repeating a state is harmless.
+
 `screen_capture` returns the PNG and echoes `capture_id`. To take a temporary view,
 pass both `camera_position` and `look_at_position` as arrays of three coordinates.
 In a playtest, call `video_capture` with `datamodel_type` set to `Client` and `is_start`
@@ -120,20 +150,42 @@ returned files as you would with `capture`.
 
 `http_get` reads Roblox Creator docs and LibMP Markdown or `llms.txt`. A `query`
 returns matching lines with `context_lines` on each side, three by default. Set
-`return_full` for the whole matching page. `list_skills` and `skill` (also
-`list_roblox_skills` and `get_roblox_skill`) provide Headless Studio's own guides
-under the familiar names. With a place open they can also read enabled Assistant
-skills from the account. `submit_feedback` sends the supplied text to Roblox
+`return_full` for the whole matching page. `get_best_practices` loads Roblox's
+current recommendations once per session, including replacement APIs and guides.
+Use `area` for an exact area or `query` to rank by matching words.
+`list_roblox_skills` and `get_roblox_skill` (also `list_skills` and `skill`)
+list and read the full guides from Studio's Assistant package and enabled personal
+skills, even before a place opens. Updating from 5.1.0 prepares the full guides
+automatically. If Studio's package has no guides, Headless Studio supplies
+shorter ones. `create_skill` publishes a personal Assistant
+skill with `skill_name`, `skill_description` and a Markdown `skill_body`. To edit
+one, pass its current `skill_name` and any of `new_name`, `new_description` and
+`new_skill_body` to `edit_skill`. Roblox's own guides are read-only.
+`submit_feedback` sends the supplied text to Roblox
 through Studio. Keep personal data, credentials and project code out of it.
 
 `subagent` takes `subagent_type`, `description`, `task` and optional `context`.
-`explore` searches the tree and scripts. `playtest` can walk, click, type and
-inspect the running client. It leaves an existing test running and stops a
-test it starts itself. This tool sends the task and selected results, including
-source when read, to Roblox TextGenerator. Each task has up to twelve steps.
-The model can select only these operations. It cannot run arbitrary Luau,
-edit scripts, publish or call other agents. Verify the generated report.
-It often gives no answer yet: most of our tries ended without one.
+It sends the task and selected observations, including relevant script excerpts,
+to Roblox TextGenerator. Roblox's quotas apply. Check the generated answers
+and test cases. The model can choose from these operations for up to twelve
+steps and cannot publish or call another agent.
+
+* `explore` searches instances, properties, attributes and source in the open place.
+* `playtest` can walk, click, type, hold a key for up to ten seconds and
+  inspect the running client. It can read the character's position, health and
+  movement state and check which game buttons are visible. It stops only a
+  test it started itself.
+  During a test, both `explore` and `playtest` can report the first server and
+  client errors and their stack frames directly from Studio. The record is
+  limited to about 4 KiB and resets when the next test starts.
+* `screen_capture` describes the viewport using colors and positions from a
+  fresh PNG, camera rays and GUI text. The model receives descriptions of
+  regions. It may miss small details or misidentify an occluded object.
+* `unit_test` in Edit writes a new test ModuleScript to ServerStorage and runs
+  it against a project module. The model supplies JSON arguments and expected
+  return values for a function. Studio runs the module's own code, which
+  can have side effects. The report includes the results and how to rerun them.
+  Only use this in places whose code you trust.
 
 **Where it is.** After the [installation](../README.md#install) the command `renium-headless` works in every new terminal.
 
@@ -930,8 +982,17 @@ next answer's output as a warning; if the engine ends with it, it is the error.
 ### Open Cloud through Studio
 
 Open a published place, then use `get_permissions` to check the experience's MCP permissions.
-Only the user can change these in Studio's MCP Permissions tab. An optional `experience_id`
-reads another experience's settings. With no place open or id specified you get the user's defaults.
+An optional `experience_id` selects another experience by universe id. With no place open
+or id specified, both reading and requesting changes apply to the user's defaults.
+
+When `requests_enabled` and `elicitation_supported` are true, an MCP client can ask the
+user to approve a change with `request_permission_change`. Pass a `reason` and a permission
+key or Open Cloud scope in `permission` with `allowed` set to true or false. To ask for
+several changes together, send these pairs in `changes`. An optional `http_domains` array
+replaces the full list of HTTP domains. An empty array clears it. Studio keeps the other
+permissions and saves a change only after the user accepts the client's approval form.
+If requests are disabled, the user can enable them on Studio's Start Page under
+Background agents > Permissions. Never repeat a request the user declined.
 
 For example, replace 123 with the open experience's universe id and pass the required scopes.
 

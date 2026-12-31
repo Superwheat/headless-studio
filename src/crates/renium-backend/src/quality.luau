@@ -29,17 +29,17 @@ end
 -- Scripts set QualityLevel silently. Assist only until Studio moves the
 -- slider itself. Even after two ticks, writing ahead of a busy renderer
 -- can make it copy the rounded slider over the next choice.
-local saved, assisted
+local returning
+local saved, assisted, pending
 if not native then
 	saved = user.SavedQualityLevel
 	task.defer(function()
-		local pending
 		while task.wait(.5) do
 			if saved ~= user.SavedQualityLevel then saved = nil end
 			local n = if not borrowed and test.EditModeActive then rendering.QualityLevel.Value else 0
 			if n == 0 or user.SavedQualityLevel.Value == math.max(1, target(n) // 2) then
 				pending = nil
-			elseif saved and (assisted or pending == n) then
+			elseif saved and not returning and (assisted or pending == n) then
 				user.GraphicsQualityLevel = target(n)
 				saved, assisted = user.SavedQualityLevel, true
 			elseif pending ~= n then
@@ -51,7 +51,6 @@ if not native then
 	end)
 end
 
-local returning
 -- Studio can already have copied its rounded slider when Heartbeat runs,
 -- with the notification still waiting. Keep the last distinct value too.
 local function remember()
@@ -65,7 +64,9 @@ local function restore()
 	borrowed = false
 	-- The next Edit request can read or save the slider before Studio syncs it.
 	returning = nil
-	if changed or slider() ~= quality then
+	-- A test can borrow a different level on the same slider step.
+	local borrowedLevel = not native and level.Value ~= 0 and rendering.QualityLevel ~= level
+	if changed or slider() ~= quality or borrowedLevel then
 		changed = false
 		-- A script can choose another level before Studio copies the slider
 		-- back. Only the copy fires the signal, so remember silent edits
@@ -97,6 +98,9 @@ end
 -- When Studio copies that slider back, the ten positions can round a manual
 -- level (for example 5 to 4). Keep the exact level for this one change.
 rendering:GetPropertyChangedSignal("QualityLevel"):Connect(function()
+	-- Studio spent this tick reading the slider. Give it another
+	-- to save any level a script chose in the meantime.
+	pending = nil
 	if returning and not borrowed and slider() == quality then
 		local exact = returning.level
 		if exact == rendering.QualityLevel and returning.previous then exact = returning.previous end

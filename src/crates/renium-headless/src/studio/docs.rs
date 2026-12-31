@@ -3,19 +3,19 @@ use serde_json::{Value, json};
 
 pub(super) fn extend(list: &mut Vec<Value>, tool: Tool) {
     let string = json!({"type":"string"});
-    let guides = names().join(", ");
-    for name in ["skill", "get_roblox_skill"] {
-        list.push(tool(name,&format!("Read a Headless Studio guide or one of your Assistant skills. Guides include {guides}."),
-            json!({"skill_name":string}),&["skill_name"]));
-    }
-    for name in ["list_skills", "list_roblox_skills"] {
-        list.push(tool(
-            name,
-            "List the built-in guides and your enabled Assistant skills.",
-            json!({}),
-            &[],
-        ));
-    }
+    let mut practices = tool(
+        "get_best_practices",
+        "Check Roblox's current APIs, replacements and guidance before planning systems or editing Luau. Never use deprecated features. Without filters, returns all features or an index. Then load relevant skills with get_roblox_skill or read the guide with http_get.",
+        json!({"query":{"type":"string","description":"Match any word in feature names, ids, areas, APIs, replacements, summaries or guidance. More matching words rank first."},
+               "area":{"type":"string","description":"Exact feature area, for example input or networking."}}),
+        &[],
+    );
+    practices["title"] = "Best Practices".into();
+    practices["annotations"] = json!({"title":"Best Practices","readOnlyHint":true,
+        "destructiveHint":false,"idempotentHint":true,"openWorldHint":true});
+    practices["_meta"] = json!({"anthropic/alwaysLoad":true});
+    list.push(practices);
+    super::skills::extend(list, tool);
     list.push(tool("submit_feedback","Send an explicit Studio or MCP issue to Roblox. Leave out personal data, code and credentials. At most 4,000 bytes.",
         json!({"feedback":string}),&["feedback"]));
     list.push(tool("http_get","Read a .md file or llms.txt under https://create.roblox.com/docs/ or https://github.com/Roblox/libmp/. A query returns matching lines with context.",
@@ -78,20 +78,4 @@ pub(super) fn get(url: &str, a: &Value) -> Result<String, String> {
         }
     }
     Ok(format!("No matches for {query}"))
-}
-
-fn guides() -> impl Iterator<Item = (&'static str, &'static str)> {
-    include_str!("guides.md")
-        .split("## ")
-        .skip(1)
-        .filter_map(|s| s.split_once('\n'))
-        .map(|(name, body)| (name.trim(), body.trim()))
-}
-
-pub(super) fn names() -> Vec<&'static str> {
-    guides().map(|(name, _)| name).collect()
-}
-
-pub(super) fn guide(name: &str) -> Option<&'static str> {
-    guides().find_map(|(n, body)| (n == name).then_some(body))
 }

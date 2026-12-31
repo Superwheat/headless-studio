@@ -57,11 +57,11 @@ Run `python docs/benchmarks/chart.py` to regenerate the charts from the [benchma
 | Recordings | Edit & Play, PNG + WAV, over 30 s | Play only, up to 30 s |
 | `StudioTestService`, purchase prompts, attribute-only saves | Yes | No |
 | Built-in Open Cloud & `list_place` without an API key | Yes (file uploads tried on Linux only so far) | Yes |
-| Built-in AI generation (meshes, textures, materials, animations, characters, procedural models) | Yes | Yes |
-| Generating scenes, splitting meshes, rigging your own avatar, animation from video | Not yet | Yes |
+| Built-in AI generation (scenes, meshes, textures, materials, animations, characters, procedural models) | Yes | Yes |
+| Splitting meshes, rigging your own avatar, animation from video | Yes | Yes |
 | Open published place by `placeId` alone / version save notes | Yes | Yes |
 
-Our MCP server also takes most of Roblox's tool names, among them those for sessions, places, scripts, tests, input and output (`list_roblox_studios`, `open_place`, `execute_luau`, `multi_edit`, `start_stop_play`, …) beside its own (`run`, `play`, `capture`, …).
+Our MCP server also takes Roblox's tool names, among them those for sessions, places, scripts, tests, input and output (`list_roblox_studios`, `open_place`, `execute_luau`, `multi_edit`, `start_stop_play`, …) beside its own (`run`, `play`, `capture`, …).
 
 ---
 

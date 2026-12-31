@@ -13,12 +13,106 @@ use std::time::{Duration, Instant};
 
 /// Sends the line of an answer.
 pub type Answer = Box<dyn Fn(&str) -> Result<()> + Send>;
+pub type Form = Box<dyn Fn(&str) -> Result<mpsc::Receiver<bool>> + Send>;
 
 pub struct Request {
     pub value: Value,
     /// Which connection it came by.
     pub from: u64,
     pub answer: Answer,
+    pub form: Option<Form>,
+}
+
+struct Pending {
+    call: Value,
+    id: String,
+    answer: mpsc::Sender<bool>,
+}
+
+/// One reader per connection. Only this reader can answer its outstanding
+/// elicitation, even when other clients send requests with the same IDs.
+#[derive(Default)]
+pub struct Forms(Option<Arc<Mutex<Option<Pending>>>>);
+
+impl Forms {
+    pub fn receive(
+        &mut self,
+        request: &mut Request,
+        send: impl Fn(&str) -> Result<()> + Send + 'static,
+    ) -> bool {
+        let value = &request.value;
+        if value["method"] == "initialize" {
+            let capability = &value["params"]["capabilities"]["elicitation"];
+            self.0 = capability
+                .as_object()
+                .filter(|o| o.is_empty() || capability["form"].is_object())
+                .map(|_| Arc::default());
+        }
+        let Some(forms) = &self.0 else { return true };
+        if value.get("method").is_none() && value["id"].is_string() {
+            let mut active = forms.lock().unwrap();
+            if let Some(p) = active.take_if(|p| value["id"] == p.id) {
+                let accepted =
+                    value.get("error").is_none() && value["result"]["action"] == "accept";
+                let _ = p.answer.send(accepted);
+            }
+            return false;
+        }
+        if value["method"] == "notifications/cancelled" {
+            forms
+                .lock()
+                .unwrap()
+                .take_if(|p| p.call == value["params"]["requestId"]);
+        }
+        if request.is("get_permissions") || request.is("request_permission_change") {
+            let slot = Arc::downgrade(forms);
+            let call = value["id"].clone();
+            request.form = Some(Box::new(move |message| {
+                let id = token()?;
+                let (answer, replies) = mpsc::channel();
+                let form = json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create",
+                    "params":{"mode":"form","message":message,"requestedSchema":{"type":"object","properties":{}}}});
+                let state = slot.upgrade().ok_or(std::io::ErrorKind::BrokenPipe)?;
+                *state.lock().unwrap() = Some(Pending {
+                    id,
+                    call: call.clone(),
+                    answer,
+                });
+                send(&format!("{form}\n"))?;
+                Ok(replies)
+            }));
+        }
+        true
+    }
+}
+
+#[test]
+fn only_the_client_shown_the_form_can_approve() {
+    let request = |line: &[u8]| Request::new(line, 0, Box::new(|_| Ok(())));
+    let client = || {
+        let mut forms = Forms::default();
+        let mut init =
+            request(br#"{"method":"initialize","params":{"capabilities":{"elicitation":{}}}}"#);
+        forms.receive(&mut init, |_| Ok(()));
+        forms
+    };
+    let (mut owner, mut other) = (client(), client());
+    let mut call =
+        request(br#"{"id":1,"method":"tools/call","params":{"name":"request_permission_change"}}"#);
+    let (tx, rx) = mpsc::channel::<Value>();
+    owner.receive(&mut call, move |line| {
+        tx.send(serde_json::from_str(line)?).unwrap();
+        Ok(())
+    });
+    let answer = call.form.unwrap()("Allow?").unwrap();
+    let prompt = rx.recv().unwrap();
+    assert_eq!(prompt["params"]["mode"], "form");
+    let reply = json!({"id":prompt["id"],"result":{"action":"accept"}});
+    let mut accept = request(reply.to_string().as_bytes());
+    assert!(!other.receive(&mut accept, |_| Ok(())));
+    assert!(matches!(answer.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(!owner.receive(&mut accept, |_| Ok(())));
+    assert!(answer.recv().unwrap());
 }
 
 /// The code of a failure and what to say.
@@ -118,6 +212,7 @@ impl Request {
             value,
             from,
             answer,
+            form: None,
         }
     }
 
@@ -473,7 +568,9 @@ pub fn start_in(
                 streams.retain(|s| s.strong_count() > 0);
                 streams.push(Arc::downgrade(&stream));
                 drop(streams);
+                let mut forms = Forms::default();
                 for line in lines {
+                    let prompt = answer.clone();
                     let (answer, still) = (answer.clone(), owed.clone());
                     let answer = move |line: &str| {
                         if line != " " {
@@ -481,12 +578,16 @@ pub fn start_in(
                         }
                         answer(line)
                     };
-                    let request = Request::new(&line, from, Box::new(answer));
+                    let mut request = Request::new(&line, from, Box::new(answer));
+                    if !forms.receive(&mut request, prompt) {
+                        continue;
+                    }
                     if request.value.get("id").is_some() {
                         owed.fetch_add(1, Relaxed);
                     }
                     take(request);
                 }
+                drop(forms);
                 let mut connections = CONNECTIONS.lock().unwrap();
                 connections.0.retain(|s| !Arc::ptr_eq(s, &stream));
                 connections.1 = awake();

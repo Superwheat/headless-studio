@@ -418,7 +418,7 @@ local function prepare(runOnly)
 	end
 end
 
-local waitForSlider
+local waitForSlider, lastReply
 local function command(c)
 	if c.bar then
 		if waitForSlider then waitForSlider() end
@@ -435,6 +435,12 @@ local function command(c)
 		local result, asleep
 		reply.Event:Once(function(...)
 			result = table.pack(...)
+			-- LeaveTest can unload a player while we still wait for the
+			-- command bar's acknowledgement or for prints. Keep its answer.
+			if side == "client" and process ~= 0 then
+				lastReply = if result[1] then { id = c.id, values = result[2] }
+					else { id = c.id, error = plain(result[2], {}) }
+			end
 			if asleep then task.spawn(asleep) end
 		end)
 		local switch = c.solo and not hasCommandBar()
@@ -586,6 +592,7 @@ local function respond(c)
 			-- With a line of this script it is a fault here. The rest is meant for the caller.
 			return if string.find(message, "ReniumHeadless", 1, true) then debug.traceback(message, 2) else message
 		end, c)
+		lastReply = nil
 		answer.id = c.id
 		if success then answer.values = value else answer.error = plain(value, {}) end
 	end
@@ -665,17 +672,17 @@ local function relayClients()
 end
 -- A side can spend the entire wait listening for a command. Send news
 -- that didn't leave with a reply without disturbing its pending request.
-flush = function()
-	if #news == 0 and not test:GetAttribute("ReniumStray") then return end
+flush = function(answer)
+	if not answer and #news == 0 and not test:GetAttribute("ReniumStray") then return end
 	-- What a client says before it is connected goes along with its first request.
 	if side == "client" and not (client and client.Connected) then return end
-	local body = encode({ flush = true })
+	local body = encode(answer or { flush = true })
 	if side == "client" then client:SendMessage(body) else post(body) end
 end
 if not edit then
 	plugin.Unloading:Connect(function()
 		-- The test ends, or its player goes to another place, whose server and client come next.
-		if side == "server" and process == 0 then post(encode({ flush = true, leaves = true })) else flush() end
+		flush(if side == "server" and process == 0 then { flush = true, leaves = true } else lastReply)
 	end)
 	test:GetAttributeChangedSignal("ReniumStray"):Connect(flush)
 end

@@ -180,6 +180,9 @@ pub struct PluginFlags {
     #[serde(flatten)]
     edit: FlagSet,
     test: FlagSet,
+    // Kept separately so starting Studio never loads the Assistant manuals.
+    #[serde(skip)]
+    pub skills: BTreeMap<String, String>,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -238,6 +241,16 @@ pub fn plugin_flags(
         _ => None,
     };
     for (name, source) in scripts {
+        if plugin == "Assistant.rbxm"
+            && let Some((folder, file)) = name
+                .rsplit_once("/AssistantSkills/")
+                .and_then(|(_, path)| path.split_once('/'))
+            && matches!(file, "SKILL" | "SKILL-combined")
+            && let Ok(text) = std::str::from_utf8(source)
+        {
+            // Sorted paths put the combined document after its short form.
+            flags.skills.insert(folder.into(), text.into());
+        }
         let declarations = matches!(
             name.rsplit('/').next().unwrap(),
             "defineLuaFlags" | "DefineLuaFlags" | "defineFlags"
@@ -279,7 +292,7 @@ pub fn plugin_flags(
     Ok(())
 }
 
-/// Optionally retain one StringValue alongside the scripts and localization tables.
+/// Retain Assistant manuals and an optional StringValue alongside the scripts.
 pub fn strings_with_value(
     data: &[u8],
     extra: Option<&str>,
@@ -341,10 +354,13 @@ pub fn strings_with_value(
                     .context("property of unknown class")?;
                 let name = c.blob()?;
                 // Strings, protected strings and bytecode share one encoding.
-                if extra.is_some() && name == b"Value" {
+                if name == b"Value" {
                     if c.u8()? == 1 {
                         for &id in ids {
-                            strings.push((id, c.blob()?.to_vec()));
+                            let text = c.blob()?;
+                            if extra.is_some() || text.starts_with(b"---\n") {
+                                strings.push((id, text.to_vec()));
+                            }
                         }
                     }
                 } else if matches!(name, b"Name" | b"Source" | b"Contents")
@@ -378,10 +394,15 @@ pub fn strings_with_value(
         parts.reverse();
         parts.join("/")
     };
-    if let Some(key) = extra
-        && let Some((id, value)) = strings.into_iter().find(|(id, _)| path(*id) == key)
-    {
-        values.insert(id, value);
+    for (id, value) in strings {
+        if extra.is_some_and(|key| path(id) == key)
+            || matches!(
+                names.get(&id).map(String::as_str),
+                Some("SKILL" | "SKILL-combined")
+            )
+        {
+            values.insert(id, value);
+        }
     }
     Ok(values.into_iter().map(|(id, v)| (path(id), v)).collect())
 }

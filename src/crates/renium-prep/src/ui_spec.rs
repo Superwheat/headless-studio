@@ -2692,6 +2692,7 @@ pub fn extract(
                     scripts.retain(|p, _| {
                         (!p.contains("/_Index/") && !p.contains("/ControlDefinitions/"))
                             || extra.is_some_and(|suffix| p.ends_with(suffix))
+                            || p.contains("/AssistantSkills/AssistantSkills/")
                     });
                 }
                 out.push((idx, e.path.as_str(), dock, std::sync::Arc::new(scripts)));
@@ -6687,6 +6688,10 @@ pub fn extract(
     }
 
     let mut files = b.icons.files;
+    files.insert(
+        crate::SKILLS.into(),
+        serde_json::to_vec(&plugin_flags.skills)?,
+    );
     files.insert(
         crate::PLUGIN_FLAGS.into(),
         serde_json::to_vec(&plugin_flags)?,
