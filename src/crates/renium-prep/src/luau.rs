@@ -565,6 +565,9 @@ pub struct Render {
     /// TexturePackGenerator's first map lookup for a model and erase by model.
     #[serde(default)]
     pub texture_packs: [u32; 2],
+    /// Constructions of both replies to a texture pack and a property set upload.
+    #[serde(default)]
+    pub pack_replies: [u32; 4],
     /// Where a picture that failed is queued again, the stack slots of the time it waits for and of
     /// whether it asks for the original, and the picture's number. Then the call that sorts Roblox's
     /// answers and that number in what RSI has there.
@@ -6425,6 +6428,7 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         product_answer: without("product answers", product_answer(image)).unwrap_or_default(),
         texture_packs: without("texture packs", texture_packs(image, mem_signals[2]))
             .unwrap_or_default(),
+        pack_replies: without("texture pack replies", pack_replies(image)).unwrap_or_default(),
         picture_retry: without("picture retries", picture_retry(image)).unwrap_or_default(),
         expired_timer,
         arena_writers,
@@ -8774,6 +8778,42 @@ fn picture_retry(image: &Image) -> Result<[u32; 6]> {
         bail!("{} calls sort an answer with a text", answers.len());
     };
     Ok([queue, until, original, number, answer, numbered])
+}
+
+/// Both upload paths build a success and a failure callback. Check the
+/// capture sizes and alignment and that all four call the same constructor.
+fn pack_replies(image: &Image) -> Result<[u32; 4]> {
+    let mut replies = Vec::new();
+    let mut make = None;
+    for caller in image.users(
+        "Failed to upload TexturePack (Reason: {}). PBR textures may not be visible in game.",
+    )? {
+        for w in image.whole(caller)?.windows(5) {
+            if w[0].mnemonic() == Mnemonic::Lea
+                && w[0].op0_register() == Register::R9
+                && w[1].code() == Code::Mov_r32_imm32
+                && w[1].op0_register() == Register::EDX
+                && matches!(w[1].immediate32(), 0x1a8 | 0x1c8)
+                && w[2].code() == Code::Mov_r32_imm32
+                && w[2].op0_register() == Register::R8D
+                && w[2].immediate32() == 8
+                && w[3].mnemonic() == Mnemonic::Lea
+                && w[3].op0_register() == Register::RCX
+                && w[4].is_call_near()
+            {
+                let target = w[4].near_branch_target();
+                ensure!(
+                    *make.get_or_insert(target) == target,
+                    "different texture reply constructors"
+                );
+                replies.push(w[4].ip32());
+            }
+        }
+    }
+    let [a, b, c, d] = replies[..] else {
+        bail!("{} texture pack replies", replies.len());
+    };
+    Ok([a, b, c, d])
 }
 
 /// The install path gives both the model map lookup and its erase by key.

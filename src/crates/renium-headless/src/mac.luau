@@ -680,10 +680,12 @@ flush = function(answer)
 	if side == "client" then client:SendMessage(body) else post(body) end
 end
 if not edit then
-	plugin.Unloading:Connect(function()
-		-- The test ends, or its player goes to another place, whose server and client come next.
-		flush(if side == "server" and process == 0 then { flush = true, leaves = true } else lastReply)
-	end)
+	if side == "server" and process == 0 then
+		-- On Stop or teleport let the host release this place's polls while
+		-- the plugin can still receive their replies. Unloading is too late.
+		game:BindToClose(function() flush({ flush = true, leaves = true }) end)
+	end
+	plugin.Unloading:Connect(function() flush(lastReply) end)
 	test:GetAttributeChangedSignal("ReniumStray"):Connect(flush)
 end
 if side == "client" then

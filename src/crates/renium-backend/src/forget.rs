@@ -122,6 +122,17 @@ pub fn install(base: usize, rules: &frame::Rules) {
             unsafe {
                 let _ = PACK_ERASE.set(std::mem::transmute::<usize, Pair>(erase));
                 frame::redirect_call(base, call, insert_pack as InsertPack as usize, &PACK_INSERT);
+                let hooks: [MakeReply; 4] = [
+                    pack_reply::<0>,
+                    pack_reply::<1>,
+                    pack_reply::<2>,
+                    pack_reply::<3>,
+                ];
+                for (site, hook) in rules.pack_replies.into_iter().zip(hooks) {
+                    if site != 0 {
+                        frame::redirect_call(base, at(site), hook as usize, &MAKE_REPLY);
+                    }
+                }
             }
         }
         if !rules.mem_headers.contains(&0) {
@@ -469,6 +480,7 @@ impl Drop for Strong {
 // pending retry can die with the model's TimerService, leaving the entry
 // forever. Keep weak references so neither object lives longer for us.
 struct PackQueue {
+    id: usize,
     generator: [usize; 2],
     model: [usize; 2],
     closed: bool,
@@ -478,6 +490,80 @@ static PACK_QUEUES: Mutex<Vec<PackQueue>> = Mutex::new(Vec::new());
 static PACK_INSERT: AtomicUsize = AtomicUsize::new(0);
 static PACK_ERASE: OnceLock<Pair> = OnceLock::new();
 type InsertPack = unsafe extern "C-unwind" fn(usize, usize, *const usize) -> usize;
+
+#[repr(C)]
+struct PackCapture {
+    generator: [usize; 2],
+    model: [usize; 2],
+}
+
+#[repr(C)]
+struct Reply {
+    invoke: Two,
+    ownership: [usize; 3], // copy, move, destroy
+}
+
+type MakeReply = unsafe extern "C-unwind" fn(usize, usize, usize, *mut PackCapture, &Reply, usize);
+static MAKE_REPLY: AtomicUsize = AtomicUsize::new(0);
+static REPLIES: [OnceLock<(Reply, Two)>; 4] = [const { OnceLock::new() }; 4];
+
+// Each upload captures its place twice, for success and failure. Leave the
+// queue's identity in those shared_ptrs instead. Its weak pointer can pin the
+// place again when an answer actually arrives, unless Studio closed it.
+unsafe extern "C-unwind" fn pack_reply<const N: usize>(
+    out: usize,
+    size: usize,
+    align: usize,
+    input: *mut PackCapture,
+    ops: &Reply,
+    make: usize,
+) {
+    // SAFETY: check the first two captures against the generator's own map.
+    // Studio moves this temporary into its callback with the given operations.
+    unsafe {
+        let capture = &mut *input;
+        let id = PACK_QUEUES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|q| q.model == capture.model && q.generator == capture.generator)
+            .filter(|q| q.model[0] != crate::luau::edit_data_model())
+            .map(|q| q.id);
+        let ops = if let Some(id) = id {
+            let [_, count] = std::mem::replace(&mut capture.model, [id, 0]);
+            release::<0>(count);
+            let wrapped = Reply {
+                invoke: answer_pack::<N>,
+                ownership: ops.ownership,
+            };
+            &REPLIES[N].get_or_init(|| (wrapped, ops.invoke)).0
+        } else {
+            ops
+        };
+        std::mem::transmute::<usize, MakeReply>(MAKE_REPLY.load(Acquire))(
+            out, size, align, input, ops, make,
+        );
+    }
+}
+
+unsafe extern "C-unwind" fn answer_pack<const N: usize>(data: usize, answer: usize) {
+    // SAFETY: this is the upload's own one-shot callback. Give the strong
+    // pointer back to Studio, whose callback destructor releases it.
+    unsafe {
+        let slot = &mut (*(data as *mut PackCapture)).model;
+        let queues = PACK_QUEUES.lock().unwrap();
+        let Some(q) = queues.iter().find(|q| q.id == slot[0] && !q.closed) else {
+            return;
+        };
+        let Some(pin) = lock_weak(q.model[1]) else {
+            return;
+        };
+        *slot = q.model;
+        std::mem::forget(pin);
+        drop(queues);
+        (REPLIES[N].get().unwrap().1)(data, answer);
+    }
+}
 
 unsafe extern "C-unwind" fn insert_pack(map: usize, out: usize, key: *const usize) -> usize {
     // SAFETY: this is the locked insertion. The caller takes the same
@@ -495,7 +581,9 @@ unsafe extern "C-unwind" fn insert_pack(map: usize, out: usize, key: *const usiz
             {
                 counts(generator[1])[1].fetch_add(1, Relaxed);
                 counts(model[1])[1].fetch_add(1, Relaxed);
+                static NEXT: AtomicUsize = AtomicUsize::new(1);
                 queues.push(PackQueue {
+                    id: NEXT.fetch_add(1, Relaxed),
                     generator,
                     model,
                     closed: false,
@@ -518,7 +606,7 @@ pub fn closed(model: usize) {
     }
 }
 
-/// Wait off the main thread while uploads still hold the model. Only the
+/// Wait off the main thread while other work still holds the model. Only the
 /// map and scheduler should remain. Check again under the engine lock.
 pub fn retry_packs() {
     let queues = PACK_QUEUES.lock().unwrap();
@@ -583,7 +671,7 @@ impl PackQueue {
                 {
                     let [first, last] = *((node + 0x28) as *const [usize; 2]);
                     // Only the scheduler's arbiter node, the map and our
-                    // pin may remain. An upload in flight holds another.
+                    // pin may remain. A callback already running holds another.
                     let registered = &*((model + 8 + 0x170) as *const AtomicU8);
                     if first != last
                         || registered.load(Acquire) != 1

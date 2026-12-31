@@ -1588,7 +1588,8 @@ void partLeaves(char *steps, char *part, const void *, bool comes) {
 // The places of tests that have run, and how many places are being destroyed, with or
 // without the memory.
 static std::mutex testsGuard;
-static std::vector<std::pair<char *, std::weak_ptr<void>>> places;
+struct TestPlace { char *model; std::weak_ptr<void> self; uintptr_t id; };
+static std::vector<TestPlace> places;
 static std::atomic<unsigned> closing;
 
 // Qt's thread opens a script a little after a plugin asked for it, and takes the lock of the script's
@@ -1630,8 +1631,13 @@ static std::shared_ptr<void> scriptInPlace(void *provider, const Object *script,
     return ((decltype(&scriptInPlace))(base + 0x234934c))(provider, script, model);
 }
 static void forgetClosed(char *instance) {
+    auto model = instance - at(0x497fd40, 0x1f0);
+    {
+        std::lock_guard<std::mutex> hold(testsGuard);
+        for (auto &place : places) if (place.model == model) place.id = 0;
+    }
     std::lock_guard<std::mutex> hold(opensGuard);
-    closed.erase(std::remove(closed.begin(), closed.end(), instance - at(0x497fd40, 0x1f0)), closed.end());
+    closed.erase(std::remove(closed.begin(), closed.end(), model), closed.end());
 }
 
 void closePlace(void *instance) {
@@ -2507,7 +2513,7 @@ struct View {
     }
     Levels quality{-1, 0, 0};
     uint64_t checkQuality = 0;
-    int lastLevel = 0;
+    int lastLevel = 0, assistedSlider = -1;
     // The size of the simulated device's screen, the height above, or zero.
     std::atomic<uint64_t> device{0};
     std::atomic<bool> screenChanged{false};
@@ -2639,6 +2645,7 @@ void prepareModel(void *model) {
     apply(settings.strings, (std::string (*)(void *, Key, std::string))(base + 0x497caac));
 }
 
+extern "C" void needSteps(unsigned ms);
 enum class Slider { Update, Borrow, Restore };
 void borrowQuality(View *v, Slider action) {
     if (v->server || lacks("borrowQuality")) return;
@@ -2651,9 +2658,16 @@ void borrowQuality(View *v, Slider action) {
         return;
     }
     if (before.edit != -1) return;
-    // Studio loads the two settings separately and can stop updating the
-    // slider after device simulation. Let its own copy go first in Edit.
-    if (editModel && action == Slider::Update && std::exchange(v->lastLevel, now.play) != now.play) return;
+    // Let Studio save a script's level even when Edit has gone idle. Writing
+    // the slider ahead of it can make it copy that step over the next choice.
+    if (editModel && action == Slider::Update) {
+        if (v->assistedSlider != now.saved) v->assistedSlider = -1;
+        if (std::exchange(v->lastLevel, now.play) != now.play) {
+            needSteps(500);
+            return;
+        }
+        if (v->assistedSlider == -1) return;
+    }
     if (!editModel || now.play) {
         // Studio rounds 1 and 3 up, then rounds the other odd levels down.
         int slider = now.play < 4 ? (now.play + 1) / 2 : now.play / 2;
@@ -2662,6 +2676,7 @@ void borrowQuality(View *v, Slider action) {
             now.saved = slider;
         }
     }
+    if (v->assistedSlider != -1) v->assistedSlider = now.saved;
     if (action == Slider::Borrow) before = now;
 }
 
@@ -2733,6 +2748,8 @@ void scale(View *v, float n) {
 }
 void device(View *v, unsigned w, unsigned h) {
     if (!v->device && v->model && v->model == editModel) borrowQuality(v, Slider::Borrow);
+    // Simulation can stop slider updates. Help only until Studio moves it again.
+    v->assistedSlider = v->quality.saved;
     v->device = w | (uint64_t)h << 32;
     measure(v, v->real);
     if (v->real) call(v->real, 37, w, h);
@@ -4563,7 +4580,6 @@ extern "C" size_t markerNames(void *names, const std::string &data, size_t from)
     return read(names, data, from);
 }
 
-extern "C" void needSteps(unsigned ms);
 // A script asks for a way between two points. Studio refuses more than 3000 studs, but not a distance
 // that is no number, as when one height isn't, and then builds its map of every square between the two,
 // with the place locked and until the memory is full. Where they are few enough it finds no way in the
@@ -4612,10 +4628,16 @@ static bool afterLayout(const std::weak_ptr<void> &object, std::function<void()>
     if (layout) layout->news->emplace_back(std::move(held), std::move(tell));
     return layout;
 }
-__attribute__((naked)) static void studioLayOut(void *, void *, int, bool) {
-    __asm__("stp d9, d8, [sp, #-0x70]!\nstp x28, x27, [sp, #0x10]\n"
-            "adrp x16, _nodeLaidOut@PAGE\nldr x16, [x16, _nodeLaidOut@PAGEOFF]\nbr x16");
-}
+// Clang treats a naked function containing only assembly as unable to throw. Keep the
+// entry in file-scope assembly so callers unwind normally when Studio throws a script
+// error (for example, IKMoveTo on something other than a part).
+#define STUDIO_ENTRY(result, name, args, code) \
+    extern result name args __asm__("_" #name); \
+    __asm__(".text\n.p2align 2\n_" #name ":\n" code)
+#define RESUME(name) "adrp x16, _" #name "@PAGE\nldr x16, [x16, _" #name "@PAGEOFF]\nbr x16"
+
+STUDIO_ENTRY(void, studioLayOut, (void *, void *, int, bool),
+             "stp d9, d8, [sp, #-0x70]!\nstp x28, x27, [sp, #0x10]\n" RESUME(nodeLaidOut));
 // Lets the scripts hear of what changes in `does` when it is over, and in others around it.
 template <typename Does> static void tellAfter(Does does) {
     News news;
@@ -4654,10 +4676,8 @@ extern "C" void layOut(void *node, void *room, int why, bool all) {
 }
 // WorldRoot:IKMoveTo goes through the parts it has moved and tells of each. A script that took one of them
 // away then ended Studio, which looks at the rest of them, and at the world of the first.
-__attribute__((naked)) static void studioMoveByJoints(void *, void *, void *, int, float, float) {
-    __asm__("stp d9, d8, [sp, #-0x50]!\nstp x28, x27, [sp, #0x10]\n"
-            "adrp x16, _movedByJoints@PAGE\nldr x16, [x16, _movedByJoints@PAGEOFF]\nbr x16");
-}
+STUDIO_ENTRY(void, studioMoveByJoints, (void *, void *, void *, int, float, float),
+             "stp d9, d8, [sp, #-0x50]!\nstp x28, x27, [sp, #0x10]\n" RESUME(movedByJoints));
 extern "C" void moveByJoints(void *world, void *part, void *to, int collisions, float stiff, float turning) {
     tellAfter([=] { studioMoveByJoints(world, part, to, collisions, stiff, turning); });
 }
@@ -4950,10 +4970,8 @@ extern "C" Shaped shapeWorkedOut(const Corners *mesh, void *shape) {
 // made a ring of them, through which it walked up for good. What is not in its place any more is taken out
 // first, as it will be when it hears of the move.
 using Node = std::shared_ptr<char>;
-__attribute__((naked)) static void studioPlaceNode(char *, const Node *) {
-    __asm__("sub sp, sp, #0x90\nstp x24, x23, [sp, #0x50]\n"
-            "adrp x16, _nodePlaced@PAGE\nldr x16, [x16, _nodePlaced@PAGEOFF]\nbr x16");
-}
+STUDIO_ENTRY(void, studioPlaceNode, (char *, const Node *),
+             "sub sp, sp, #0x90\nstp x24, x23, [sp, #0x50]\n" RESUME(nodePlaced));
 extern "C" void placeNode(char *node, const Node *above) {
     auto up = [](char *n) { return ((std::weak_ptr<char> *)(n + at(0x62c6240, 0x58)))->lock(); };
     if (above->get() != node && *above != up(node)) {
@@ -5753,18 +5771,19 @@ extern "C" bool testRemains() {
         if (serverRunning()) return true;
     }
     std::lock_guard<std::mutex> hold(testsGuard);
-    return closing || std::any_of(places.begin(), places.end(), [](auto &place) { return !place.second.expired(); });
+    return closing || std::any_of(places.begin(), places.end(), [](auto &place) { return !place.self.expired(); });
 }
 // Once in every rest, with a step of the edited place.
 static void dropPins(char *model) {
     if (lacks("dropPins")) return;
     std::unique_lock<std::mutex> hold(testsGuard);
-    auto gone = [](auto &place) { return place.second.expired(); };
+    auto gone = [](auto &place) { return place.self.expired(); };
     auto kind = ((int (*)(void *))(base + 0x497e820))(model);
     if (kind == 1 || kind == 2) { // the client or the server of a test
-        for (auto &place : places) if (place.first == model && !gone(place)) return;
+        for (auto &place : places) if (place.model == model && !gone(place)) return;
         places.erase(std::remove_if(places.begin(), places.end(), gone), places.end());
-        places.emplace_back(model, *(std::weak_ptr<void> *)(providerOf(model) + 8));
+        static uintptr_t next = 1;
+        places.push_back({model, *(std::weak_ptr<void> *)(providerOf(model) + 8), next++});
         return;
     }
     if (model != editModel || !dropping || closing || !std::all_of(places.begin(), places.end(), gone)) return;
@@ -5818,10 +5837,8 @@ static Calls updatingHits;
 
 // A layout change may run a script immediately. Updating again from that
 // script would invalidate the list that Studio is still walking.
-__attribute__((naked)) static void studioUpdateHits(char *) {
-    __asm__("sub sp, sp, #0xe0\nstp x26, x25, [sp, #0x90]\n"
-            "adrp x16, _updatingLayer@PAGE\nldr x16, [x16, _updatingLayer@PAGEOFF]\nbr x16");
-}
+STUDIO_ENTRY(void, studioUpdateHits, (char *),
+             "sub sp, sp, #0xe0\nstp x26, x25, [sp, #0x90]\n" RESUME(updatingLayer));
 extern "C" void updateHits(char *layer) {
     ActiveCall active(updatingHits, (uintptr_t)__builtin_frame_address(0));
     studioUpdateHits(layer);
@@ -6549,11 +6566,9 @@ extern "C" bool queueTexture(void *provider, const std::weak_ptr<void> &origin, 
 // its final flush to Studio.
 static uintptr_t detailsLock = 1;
 static bool detailsEnded;
-__attribute__((naked)) static void studioRefreshDetails(size_t) {
-    // The four register pairs are at the top of the frame. Only its local storage varies.
-    __asm__("stp x24, x23, [sp, #-64]!\nsub sp, sp, x0\n"
-            "adrp x16, _updatingDetails@PAGE\nldr x16, [x16, _updatingDetails@PAGEOFF]\nbr x16");
-}
+// The four register pairs are at the top of the frame. Only its local storage varies.
+STUDIO_ENTRY(void, studioRefreshDetails, (size_t),
+             "stp x24, x23, [sp, #-64]!\nsub sp, sp, x0\n" RESUME(updatingDetails));
 extern "C" void refreshDetails() {
     StudioLock hold(detailsLock);
     if (!detailsEnded) studioRefreshDetails(at(0x863bfb4, 0xf0) - 64);
@@ -6585,10 +6600,9 @@ extern "C" float physicsRate(void *stats, const void *name) {
 
 // A text control clears its dirty bit before publishing the new TextBounds
 // and TextFits. Keep other Actors out of that measurement until both are ready.
-__attribute__((naked)) static Spot studioMeasureControl(void *, const void *, const void *, bool, uintptr_t, bool) {
-    __asm__("cbnz w5, 1f\nsub sp, sp, #0x60\nstp d11, d10, [sp, #0x10]\nbr x4\n"
-            "1: stp d9, d8, [sp, #-0x40]!\nstp x22, x21, [sp, #0x10]\nbr x4");
-}
+STUDIO_ENTRY(Spot, studioMeasureControl, (void *, const void *, const void *, bool, uintptr_t, bool),
+             "cbnz w5, 1f\nsub sp, sp, #0x60\nstp d11, d10, [sp, #0x10]\nbr x4\n"
+             "1: stp d9, d8, [sp, #-0x40]!\nstp x22, x21, [sp, #0x10]\nbr x4");
 extern "C" Spot measureControl(void *text, const void *room, const void *font, bool draw, uintptr_t resume, bool box) {
     if (!parallelEvents())
         return studioMeasureControl(text, room, font, draw, resume, box);
@@ -7214,6 +7228,40 @@ extern "C" void endWaits() {
     }
 }
 
+// Each upload keeps its place twice, for success and failure. Let both callbacks
+// carry just the test's number until the reply comes. The next test can reuse the
+// address, but never the number. Studio still copies and destroys the callbacks.
+template<unsigned N> static const Reply *packMethods(const Reply *methods) {
+    static const auto invoke = methods->invoke;
+    static const Reply wrapped{[](char *request, char *result) {
+        auto &model = ((Object *)request)[1];
+        {
+            std::lock_guard<std::mutex> hold(testsGuard);
+            for (auto &place : places)
+                if (place.id && place.id == (uintptr_t)model.get()) {
+                    if (auto pin = place.self.lock()) model = Object(pin, place.model);
+                    break;
+                }
+        }
+        if (model.use_count()) invoke(request, result);
+    }, methods->copy, methods->move, methods->destroy};
+    return &wrapped;
+}
+extern "C" void packReply(void *out, size_t size, size_t align, void *input, const Reply *methods, void *make, unsigned kind) {
+    auto &model = ((Object *)input)[1];
+    uintptr_t id = 0;
+    {
+        std::lock_guard<std::mutex> hold(testsGuard);
+        for (auto &place : places) if (place.model == model.get() && !place.self.expired()) id = place.id;
+    }
+    if (id) {
+        static const decltype(&packMethods<0>) wrap[] = {packMethods<0>, packMethods<1>, packMethods<2>, packMethods<3>};
+        methods = wrap[kind](methods);
+        model = Object(Object{}, (void *)id);
+    }
+    ((decltype(&imageRequest))(base + 0x6dec))(out, size, align, input, methods, make);
+}
+
 // Studio finishes texture packs with requests and with tasks and timers of their place, as it
 // makes only so many a second. When a test ends first, some of these never run, and
 // TexturePackGenerator kept the whole place for the packs that were missing. Once only it and
@@ -7226,7 +7274,7 @@ extern "C" bool endPacks() {
     {
         std::lock_guard<std::mutex> hold(testsGuard);
         for (auto &place : places)
-            if (auto model = place.second.lock()) held.emplace_back(place.first, model);
+            if (auto model = place.self.lock()) held.emplace_back(place.model, model);
     }
     if (held.empty()) return false;
     auto generator = *(char **)((void *(*)())(base + 0x1ccd574))();
@@ -8360,7 +8408,9 @@ constexpr uint64_t keepSnapshot = 2 * NSEC_PER_SEC;
 static uint64_t snapshotUsed; // when a recording last began or ended with it, 0 without one
 static void enableHistory(char *history, bool on) { ((void (*)(char *, bool))(base + 0x4c96b80))(history, on); }
 static void clearHistory(char *history) { ((void (*)(char *))(base + 0x4c9a1cc))(history); }
-static void studioForget(char *history, size_t enabled = at(0x4c96b8c, 0x159)); // leaves only the state as it is now, and the snapshot
+// Leaves only the state as it is now, and the snapshot.
+STUDIO_ENTRY(void, studioForget, (char *history, size_t enabled = at(0x4c96b8c, 0x159)),
+             "ldrb w8, [x0, x1]\ncmp w8, #0x1\n" RESUME(historyForgotten));
 extern "C" void historyOff(char *history) { // what a script switches on after this is its own
     if (history == editHistory) recordings = 0, snapshotUsed = 0;
     ((void (*)(char *))(base + 0x4c96fa0))(history);
@@ -8412,10 +8462,6 @@ extern "C" void noteParts(char *history, const void *object) {
 // right after that step, as in the Windows build (spare.rs).
 static thread_local bool stepPlayed;
 static thread_local char *givenUp;
-__attribute__((naked)) static void studioForget(char *, size_t) {
-    __asm__("ldrb w8, [x0, x1]\ncmp w8, #0x1\n"
-            "adrp x16, _historyForgotten@PAGE\nldr x16, [x16, _historyForgotten@PAGEOFF]\nbr x16");
-}
 extern "C" void forgetHistory(char *history) {
     if (stepPlayed && history[at(0x4c9da40, 0x158)]) givenUp = history;
     else if (history == editHistory && !history[at(0x4c96b8c, 0x159)]) emptyHistory(history);
@@ -8531,10 +8577,8 @@ extern "C" void loadDocs(void *service, const std::string &language, void *then)
 }
 
 // Studio's function, past the two instructions that lead here instead.
-__attribute__((naked)) static Object studioDescriptions() {
-    __asm__("sub sp, sp, #0x80\nstp x22, x21, [sp, #0x50]\n"
-            "adrp x16, _descriptionsAsked@PAGE\nldr x16, [x16, _descriptionsAsked@PAGEOFF]\nbr x16");
-}
+STUDIO_ENTRY(Object, studioDescriptions, (),
+             "sub sp, sp, #0x80\nstp x22, x21, [sp, #0x50]\n" RESUME(descriptionsAsked));
 
 // What Studio reads from a file of JSON.
 struct Json {
@@ -8636,14 +8680,10 @@ constexpr uint32_t GIVEN = ~0u;
 } unknown;
 
 // Studio's functions, past the instructions that lead here instead.
-__attribute__((naked)) static bool studioSetting(void *, const std::string &, const std::string &, int, int, bool) {
-    __asm__("sub sp, sp, #0xf0\nstp x28, x27, [sp, #0x90]\n"
-            "adrp x16, _settingChanged@PAGE\nldr x16, [x16, _settingChanged@PAGEOFF]\nbr x16");
-}
-__attribute__((naked)) static void *studioSearch(void *, const std::string &) {
-    __asm__("stp x26, x25, [sp, #-0x50]!\n"
-            "adrp x16, _settingSought@PAGE\nldr x16, [x16, _settingSought@PAGEOFF]\nbr x16");
-}
+STUDIO_ENTRY(bool, studioSetting, (void *, const std::string &, const std::string &, int, int, bool),
+             "sub sp, sp, #0xf0\nstp x28, x27, [sp, #0x90]\n" RESUME(settingChanged));
+STUDIO_ENTRY(void *, studioSearch, (void *, const std::string &),
+             "stp x26, x25, [sp, #-0x50]!\n" RESUME(settingSought));
 
 static void giveSetting(void *settings, const std::string &name) {
     if (!unknown.count) return;
@@ -9076,6 +9116,10 @@ uintptr_t boundsRequest = base + 0x6402a50;
 uintptr_t boundsLoaded = base + 0x64072ac;
 uintptr_t textureRequest = base + 0x681c8;
 uintptr_t imageRequested = base + 0x682a8;
+uintptr_t packSucceeded = base + 0x449f408;
+uintptr_t packFailed = base + 0x449f478;
+uintptr_t propsSucceeded = base + 0x449fc5c;
+uintptr_t propsFailed = base + 0x449fccc;
 uintptr_t sampleFilled = base + 0x3b21440;
 uintptr_t pointsMade = base + 0x4678c34;
 uintptr_t pointsDropped = base + 0x4678f80;
@@ -9455,6 +9499,10 @@ __attribute__((naked)) static void studioCall() {
             FROM(debuggerStopped, 418)
             FROM(debuggerConnected, 418)
             FROM(debuggerAnswers, 418)
+            FROM(packSucceeded, 434)
+            FROM(packFailed, 435)
+            FROM(propsSucceeded, 436)
+            FROM(propsFailed, 437)
             FROM(pictureRetried, 220)
             FROM(terrainPrepared, 140)
             FROM(documentMade, 144)
@@ -9782,6 +9830,10 @@ __attribute__((naked)) static void studioCall() {
             "422: b _queueText\n"
             "423: b _networkRate\n"
             "424: b _physicsRate\n"
+            "434: mov w6, #0\nb _packReply\n"
+            "435: mov w6, #1\nb _packReply\n"
+            "436: mov w6, #2\nb _packReply\n"
+            "437: mov w6, #3\nb _packReply\n"
             "21: b _markLayer\n"
             "85: b _textBounds\n"
             "86: mov x30, x9\nldr x0, [x2], #16\nb _textBounds\n"

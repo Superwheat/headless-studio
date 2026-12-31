@@ -166,9 +166,11 @@ through Studio. Keep personal data, credentials and project code out of it.
 
 `subagent` takes `subagent_type`, `description`, `task` and optional `context`.
 It sends the task and selected observations, including relevant script excerpts,
-to Roblox TextGenerator. Roblox's quotas apply. Check the generated answers
-and test cases. The model can choose from these operations for up to twelve
-steps and cannot publish or call another agent.
+to Roblox TextGenerator. During a test, `explore` and `playtest` first send
+the task alone to decide whether to read Studio's error log, inspect the
+project or use player input. Only `playtest` can send input. Roblox's quotas
+apply. The model can misunderstand a request. Check the answers and test
+cases. It has up to twelve steps and cannot publish or call another agent.
 
 * `explore` searches instances, properties, attributes and source in the open place.
 * `playtest` can walk, click, type, hold a key for up to ten seconds and
@@ -1639,9 +1641,11 @@ a renderer.
   answer, Studio can wake them and reuse their stacks. Five Solos that each started 18 such
   calls in `BindToClose` left 90 tasks waiting on Windows and Wine. All 90 now finish.
 - A texture pack for a `SurfaceAppearance` can lose its last task when a test ends.
-  Studio kept the whole place waiting for that pack. Once only the pack queue and
+  Studio kept the whole place waiting for that pack. An upload now remembers
+  which test made it. Its reply takes a reference to the place only if that test
+  is still open, so Stop need not wait for Roblox. Once only the pack queue and
   the scheduler hold the closed place, the editor removes its empty queue and the
-  scheduler lets go. The editor checks for the last upload even after the
+  scheduler lets go. The editor checks for the last reference even after the
   final heap pass or while another test is running.
   In a Solo that stored 100 MB on `game` and stopped while
   80 appearances loaded, the editor settled at 116 MiB instead of 231 on Windows

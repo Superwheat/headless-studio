@@ -55,7 +55,7 @@ end
 local function namedPath(item)
 	return query:find(item:GetFullName():lower(), 1, true)
 end
-local rows, scripts, refs = {}, {}, {}
+local rows, scripts, refs, named = {}, {}, {}, {}
 local function include(item, weight, term)
 	if #rows == 14 and weight <= rows[14].weight then return end
 	table.insert(rows, {item=item, weight=weight, term=term})
@@ -73,6 +73,8 @@ for _, root in roots do
 	table.insert(items, root)
 	for _, item in items do
 		if not player and item:IsA("LuaSourceContainer") then
+			local name = item.Name:lower()
+			if name ~= item.ClassName:lower() and mentioned(name) then named[name] = true end
 			table.insert(scripts, item)
 			continue
 		end
@@ -107,6 +109,7 @@ end
 local frequency, hits = {}, {}
 for word in words do if #word >= 3 then frequency[word] = 0 end end
 for word in refs do if #word > 0 then frequency[word] = 0 end end
+for word in named do frequency[word] = 0 end
 local function read(item)
 	local ok, source = pcall(editor.GetEditorSource, editor, item)
 	if not ok then return "" end
@@ -132,18 +135,23 @@ end
 for item, found in hits do
 	local name = item.Name:lower()
 	local weight = if namedPath(item) then 300
-		elseif mentioned(name) and name ~= item.ClassName:lower() then 120
+		elseif named[name] then 120
 		elseif a.unit then 1 else 0
+	-- For a named file, include its callers but avoid attributing unrelated
+	-- code to it merely because one of the search terms matched a comment.
+	local relevant = weight > 0 or not next(named)
 	local best, term = 0, ""
 	for _, word in found do
+		if named[word] then relevant = true end
 		local score = (#word + (if refs[word] then 5 / refs[word] else 0)) ^ 2 / frequency[word]
 		if score > best then best, term = score, word end
 	end
-	if best > 0 or weight > 0 then include(item, weight + math.min(best, 110), term) end
+	if relevant and (best > 0 or weight > 0) then include(item, weight + math.min(best, 110), term) end
 end
 
 -- Prefer a definition to an earlier reference, forward declaration or substring.
 local function excerpt(source, term, size)
+	if #source <= size then return source end
 	local text = source:lower()
 	local pos = text:find(term, 1, true) or 1
 	if term:match("^[%w_]+$") then

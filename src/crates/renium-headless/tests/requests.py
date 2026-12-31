@@ -168,6 +168,8 @@ class Program:
                 check(False, "Studio loads its bundled scripts", line)
             if "Could not access place metadata" in line["text"]:
                 check(False, "Studio can save file sync settings between tests", line)
+            if line["from"] == "studio" and line["text"] == "Script that implemented this callback has been destroyed while calling callback":
+                check(False, "the test plugin receives its replies before it unloads", line)
         return r
 
     def first_line(self):
@@ -2289,6 +2291,8 @@ return true""")
 def moved_rigs(h, on):
     """What moves a rig tells of each piece as it goes through them. A script that changed the rig then ended the engine."""
     r = h("run", on=on, timeout=30, code="""local out, mode, moment = {}, Enum.IKCollisionsMode.NoCollisions, game:GetService("RunService")
+local ok, err = pcall(workspace.IKMoveTo, workspace, workspace, CFrame.identity, 1, 1, mode)
+assert(not ok and err:find("Part must be a Part", 1, true), err)
 for _, gone in {function(p) p:Destroy() end, function(p) p.Parent = nil end, function(p) p.Parent:Destroy() end} do for first = 1, 3 do
     local all, model, told = {}, Instance.new("Model", workspace), 0
     for i = 1, 3 do local p = Instance.new("Part") p.Position, p.Parent, all[i] = Vector3.new(i * 1.2, 500, 0), model, p end

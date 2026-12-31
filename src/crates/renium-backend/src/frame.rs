@@ -175,6 +175,8 @@ pub struct Rules {
     #[serde(default)]
     pub texture_packs: [u32; 2],
     #[serde(default)]
+    pub pack_replies: [u32; 4],
+    #[serde(default)]
     pub picture_retry: [u32; 6],
     #[serde(default)]
     pub expired_timer: [u32; 3],

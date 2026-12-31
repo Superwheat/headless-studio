@@ -71,8 +71,10 @@ VIEW = {
     26: 0x5478264, 31: 0x5474950, 33: 0x5474968, 36: 0x547dbbc, 37: 0x5481bac, 38: 0x5481bd8, 44: 0x5471c48,
     47: 0x5474994, 48: 0x547dbcc, 49: 0x548253c, 69: 0x5474934,
 }
+PACK_REPLIES = {0x449f404: 0x170, 0x449f474: 0x170, 0x449fc58: 0x188, 0x449fcc8: 0x170}
 # Calls that come to view.mm instead, and what they call. One too far away goes `via` another place.
 CALLS = {
+    **dict.fromkeys(PACK_REPLIES, 0x6dec),
     0x53b4794: 0x53b47ac, 0x55f5280: 0x55efdd4,  # answer for a texture and request for the original
     0x640dc: 0x70fe8, 0x6415c: 0x6ac88, 0x5471c64: 0x642dc,  # a file is counted and asked for, and whether all have come
     0x4776758: 0x44bc0b4, 0x477bdb8: 0x44bc0b4, 0x477be98: 0x44bc0b4, 0x477de08: 0x44bc0b4, 0x477e474: 0x44bc0b4,  # what a debugger tells
@@ -395,6 +397,7 @@ TOGETHER = [
     ["refreshDetails", "aboutToQuit", "saveFinalSettings"],
     ["pictureAnswer", "retryPicture"], ["countFile", "askFile", "takeFile", "filesThere"], ["placeShown", "askedAgain"],
     ["clientImage", "imageRequest", 0x682a4],
+    ["packReply"],
     ["textBounds"], ["findSetting", "changeSetting"], ["readTexts", "translateText"], ["keepTable", "tellOfTable", "openTable"], ["giveDescriptions", "loadDocs", 0x4645d40],
     ["spareGroups", "takeSlot"],
     ["destroyText", "moveText", "markedChunk", "readSource"], ["moveCounters", "keepNumber"], ["givesWay", "cancelCopy", "unneeded"], ["mapStack", "putStacksAway"],
@@ -1224,6 +1227,8 @@ def fit(studio, adapter, part, kept, offsets):
                     studio.word(studio.place(0x1871b2c)) == 0x394743e8, site)
         if site == 0x3b063b4:  # The sample must release the allocation it first took.
             require(studio.field(0x3aff118, 0x168) == studio.field(0x3b06390, 0x168), site)
+        if site in PACK_REPLIES:
+            require(studio.word(place - 8) == 0x52800001 | PACK_REPLIES[site] << 5 and studio.word(place - 4) == 0x52800102, site)
         if site == 0x682a4:  # The same callback (152 bytes, align 8) and the two layouts used to report failure.
             require(studio.pointer(studio.place(0xc6cb748)) == studio.same(0x833f0) and
                     studio.word(place - 8) == 0x52801301 and studio.word(place - 4) == 0x52800102 and

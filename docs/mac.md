@@ -984,7 +984,9 @@ Studio makes the texture packs of `SurfaceAppearance`s with requests, tasks and 
 place. When a test ended first, some of these never ran, and Studio kept the whole place for the
 packs that were missing. In Game A this was about one Solo in twelve, and each left between 2 MiB
 and 1.3 GiB. The same clean-up now drops the packs of a place that nothing else uses any more.
-While a reply still holds the place and Edit is idle, Studio checks again once a second.
+An upload remembers which test made it and takes a reference to the place only when the reply
+arrives, if the test is still open. While other work still holds the place and Edit is idle,
+Studio checks again once a second.
 A small place with 100 MB on `game`, stopped three times while 80 of them loaded, went from 142 to
 456 MiB before and to 153 MiB now. Game A has 609 MiB after opening, 684 to 690 after 3 to 18
 Solos with a picture after each, and 677 after another minute and one more rest.
