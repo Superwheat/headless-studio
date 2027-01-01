@@ -27,66 +27,45 @@ OUT_DIR = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else ROOT.parents[1] 
 STYLE = (ROOT / "chart.css").read_text(encoding="utf-8")
 
 
-def fmt_mib(v: float) -> str:
-    return f"{round(v):,} MiB"
+def upper(value: float | list[float]) -> float:
+    return value[-1] if isinstance(value, list) else value
 
 
-def fmt_sec(v: float, decimals: int) -> str:
-    return f"{v:.{decimals}f} s"
-
-
-def fmt_ratio(r: float) -> str:
-    return f"{int(r)}&times;" if r >= 20 else f"{r:.1f}&times;"
-
-
-def badge_html(ours: float | None, roblox: float | None) -> str:
-    if ours is None or roblox is None or ours <= 0 or roblox <= 0:
-        return ""
-    if roblox / ours >= 1.1:
-        return f'<span class="badge ours">{fmt_ratio(roblox / ours)}</span>'
-    if ours / roblox >= 1.1:
-        return f'<span class="badge roblox">{fmt_ratio(ours / roblox)}</span>'
-    return ""
-
-
-def bar_html(val: float | None, scale: float, cls: str, text: str) -> str:
-    if val is None:
-        return '<div class="bar-row"><div class="trk missing"></div><div class="val missing">&mdash;</div></div>'
-    pct = max(val / scale * 100.0, 1.8)
+def bar_html(value: float | list[float] | None, scale: float, name: str, unit: str) -> str:
+    if value is None:
+        return '<div class="bar-row"><div class="trk missing"></div><div class="val missing">Not recorded</div></div>'
+    pct = upper(value) / scale * 100
+    text = f"{value[0]:,} to {value[1]:,}" if isinstance(value, list) else f"{value:,}"
     return (
         f'<div class="bar-row">'
-        f'<div class="trk"><div class="fill {cls}" style="width:{pct:.2f}%"></div></div>'
-        f'<div class="val {cls}">{html.escape(text)}</div>'
+        f'<div class="trk"><div class="fill {name}" style="width:{pct:.2f}%"></div></div>'
+        f'<div class="val {name}">{text} {unit}</div>'
         f'</div>'
     )
 
 
-def build_page(title: str, series: dict, places: list[dict], key: str, val_col: str, formatter) -> str:
-    all_vals = [
-        v
-        for p in places
-        for row in p[key]
-        for v in (row["ours"], row["roblox"])
-        if v is not None
-    ]
-    scale = max(all_vals) * 1.04
-
+def build_page(title: str, data: dict, key: str, val_col: str, unit: str) -> str:
+    series = data["series"]
+    scale = max(
+        upper(row[name])
+        for place in data["places"]
+        for row in place[key]
+        for name in series
+        if row[name] is not None
+    )
+    legend = "".join(
+        f'<span class="lg-item"><span class="swatch {name}"></span>{html.escape(label)}</span>'
+        for name, label in series.items()
+    )
     panels = []
-    for place in places:
+    for place in data["places"]:
         metrics = []
         for row in place[key]:
-            ours_txt = formatter(row["ours"], row) if row["ours"] is not None else ""
-            roblox_txt = formatter(row["roblox"], row) if row["roblox"] is not None else ""
+            bars = "".join(bar_html(row[name], scale, name, unit) for name in series)
             metrics.append(
                 f'<div class="metric">'
-                f'<div class="metric-head">'
-                f'<span class="metric-name">{html.escape(row["label"])}</span>'
-                f'{badge_html(row["ours"], row["roblox"])}'
-                f'</div>'
-                f'<div class="bars">'
-                f'{bar_html(row["ours"], scale, "ours", ours_txt)}'
-                f'{bar_html(row["roblox"], scale, "roblox", roblox_txt)}'
-                f'</div>'
+                f'<div class="metric-name">{html.escape(row["label"])}</div>'
+                f'<div class="bars">{bars}</div>'
                 f'</div>'
             )
         panels.append(
@@ -103,10 +82,7 @@ def build_page(title: str, series: dict, places: list[dict], key: str, val_col: 
 <div class="card" id="chart" style="--val-col:{val_col}">
   <div class="hdr">
     <div class="title">{html.escape(title)}</div>
-    <div class="legend">
-      <span class="lg-item"><span class="swatch sw-ours"></span>{html.escape(series["ours"])}</span>
-      <span class="lg-item"><span class="swatch sw-roblox"></span>{html.escape(series["roblox"])}</span>
-    </div>
+    <div class="legend">{legend}</div>
   </div>
   <div class="panels">{"".join(panels)}</div>
 </div>
@@ -119,22 +95,8 @@ def main() -> None:
     data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     pages = {
-        "memory": build_page(
-            "Memory",
-            data["series"],
-            data["places"],
-            "memory_mib",
-            "88px",
-            lambda v, _row: fmt_mib(v),
-        ),
-        "speed-and-cpu": build_page(
-            "Speed & idle CPU",
-            data["series"],
-            data["places"],
-            "time_s",
-            "62px",
-            lambda v, row: fmt_sec(v, row.get("decimals", 2)),
-        ),
+        "memory": build_page("Memory", data, "memory_mib", "138px", "MiB"),
+        "speed-and-cpu": build_page("Speed & idle CPU", data, "time_s", "106px", "s"),
     }
 
     with sync_playwright() as p:

@@ -46,8 +46,9 @@ html, body {
   border-radius: 3px;
   display: inline-block;
 }
-.sw-ours { background: #3987e5; }
-.sw-roblox { background: #d95926; }
+.swatch.ours, .fill.ours { background: #3987e5; }
+.swatch.roblox, .fill.roblox { background: #d95926; }
+.swatch.studio, .fill.studio { background: #a7b3c5; }
 
 .panels {
   display: grid;
@@ -70,35 +71,23 @@ html, body {
   border-bottom: 1px solid #222830;
 }
 .metric {
-  padding: 13px 0;
+  padding: 10px 0;
   border-bottom: 1px solid #1a1f26;
 }
 .metric:last-child {
   padding-bottom: 0;
   border-bottom: none;
 }
-.metric-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  margin-bottom: 6px;
-}
 .metric-name {
+  margin-bottom: 6px;
   font-size: 14.5px;
   font-weight: 600;
   color: #c9d1d9;
 }
-.badge {
-  font-size: 14.5px;
-  font-weight: 700;
-}
-.badge.ours { color: #61a6f7; }
-.badge.roblox { color: #e07a52; }
-
 .bars {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 .bar-row {
   display: grid;
@@ -121,8 +110,6 @@ html, body {
   height: 100%;
   border-radius: 0 3px 3px 0;
 }
-.fill.ours { background: #3987e5; }
-.fill.roblox { background: #d95926; }
 .val {
   font-size: 14.5px;
   font-weight: 600;
@@ -130,5 +117,4 @@ html, body {
   white-space: nowrap;
 }
 .val.ours { color: #61a6f7; }
-.val.roblox { color: #e2e6ec; }
-.val.missing { color: #636c76; }
+.val.missing { color: #a7b3c5; }

@@ -1,39 +1,40 @@
 {
   "series": {
     "ours": "Rodium",
-    "roblox": "Roblox Headless"
+    "roblox": "Roblox Headless",
+    "studio": "Roblox Studio (one plugin)"
   },
   "places": [
     {
       "id": "empty",
       "label": "Empty place",
       "memory_mib": [
-        { "label": "Edit", "ours": 129, "roblox": 565 },
-        { "label": "Play", "ours": 365, "roblox": 1074 },
-        { "label": "Edit after Stop", "ours": 147, "roblox": 688 }
+        { "label": "Play (14 s after spawn)", "ours": [350, 366], "roblox": [1064, 1126], "studio": [3295, 3375] },
+        { "label": "Edit", "ours": 131, "roblox": 561, "studio": 2608 },
+        { "label": "Play after first capture", "ours": 768, "roblox": 1620, "studio": 3300 }
       ],
       "time_s": [
-        { "label": "Open", "ours": 2.51, "roblox": 3.97, "decimals": 2 },
-        { "label": "Play", "ours": 1.64, "roblox": 3.02, "decimals": 2 },
-        { "label": "Stop", "ours": 0.02, "roblox": 1.53, "decimals": 2 },
-        { "label": "Idle CPU (20 s)", "ours": 0.16, "roblox": 2.59, "decimals": 2 }
+        { "label": "Open (Roblox Studio's second launch)", "ours": null, "roblox": 4.43, "studio": 8.72 },
+        { "label": "Play to spawn (repeat starts)", "ours": 1.3, "roblox": [3.14, 3.34], "studio": [2.51, 3.55] },
+        { "label": "First capture", "ours": 1.4, "roblox": 1.43, "studio": 0.49 },
+        { "label": "Stop", "ours": 0.02, "roblox": [1.45, 1.54], "studio": [1.01, 1.02] },
+        { "label": "Idle CPU (20 s)", "ours": 0.16, "roblox": 3.78, "studio": 17.05 }
       ]
     },
     {
       "id": "game",
-      "label": "62k-instance game",
+      "label": "Miner's Haven (about 62,000 instances)",
       "memory_mib": [
-        { "label": "Edit", "ours": 281, "roblox": 701 },
-        { "label": "Play", "ours": 768, "roblox": 1611 },
-        { "label": "Play + capture", "ours": 1500, "roblox": 2360 },
-        { "label": "Edit after Stop", "ours": 301, "roblox": 946 }
+        { "label": "Play (14 s after spawn)", "ours": 762, "roblox": 1601, "studio": 4824 },
+        { "label": "Edit", "ours": 284, "roblox": 702, "studio": 3350 },
+        { "label": "Play after first capture", "ours": 1371, "roblox": 2335, "studio": 4836 }
       ],
       "time_s": [
-        { "label": "Open", "ours": 2.79, "roblox": 5.84, "decimals": 2 },
-        { "label": "Play", "ours": 2.50, "roblox": 4.39, "decimals": 2 },
-        { "label": "First capture", "ours": 2.33, "roblox": 3.18, "decimals": 2 },
-        { "label": "Stop", "ours": 0.02, "roblox": 2.25, "decimals": 2 },
-        { "label": "Idle CPU (20 s)", "ours": 0.55, "roblox": 4.62, "decimals": 2 }
+        { "label": "Open", "ours": 2.8, "roblox": 7.01, "studio": 11.91 },
+        { "label": "Play to spawn", "ours": 2.6, "roblox": 4.91, "studio": 4.34 },
+        { "label": "First capture", "ours": 2.8, "roblox": 6.29, "studio": 0.42 },
+        { "label": "Stop", "ours": 0.02, "roblox": 2.04, "studio": null },
+        { "label": "Idle CPU (20 s)", "ours": 0.55, "roblox": 4.72, "studio": null }
       ]
     }
   ]

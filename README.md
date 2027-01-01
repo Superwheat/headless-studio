@@ -9,40 +9,61 @@
 
 **Roblox Studio's own engine without a window. JSON lines and MCP on Windows, Linux, and Apple silicon.**
 
-Real Edit and Play, multiplayer servers, plugins, and on-demand captures. **Up to 4.7× less memory**, **up to 16× less idle CPU**, and **1.8× faster Play** than Roblox's Headless Studio on the same PC.
+Real Edit and Play, multiplayer servers, plugins, and on-demand captures.
+
+In an empty playtest, Rodium used **350 to 366 MiB of RAM**. Roblox Studio used **over 8× as much**.<br/>
+Rodium opened **Miner's Haven** (about 62,000 instances) in **2.8 s**. Roblox Headless took **7.01 s** and Roblox Studio **11.91 s**.
 
 [Install](#install) · [Quick start](#quick-start) · [Comparison](#vs-robloxs-headless-studio) · [Docs](docs/HEADLESS.md) · [Releases](https://github.com/Superwheat/rodium/releases/latest)
 
 ---
 
-<img src=".github/assets/benchmarks/memory.png" width="100%" alt="Memory in MiB on the same Windows 11 PC, Rodium vs Roblox Headless Studio. Empty place: Edit 129 vs 565 MiB (4.4x), Play 365 vs 1,074 MiB (2.9x), Edit after Stop 147 vs 688 MiB (4.7x). 62k-instance game: Edit 281 vs 701 MiB (2.5x), Play 768 vs 1,611 MiB (2.1x), Play + capture 1,500 vs 2,360 MiB (1.6x), Edit after Stop 301 vs 946 MiB (3.1x).">
+<img src=".github/assets/benchmarks/memory.png" width="100%" alt="RAM in an empty place 14 seconds after spawn. Rodium used 350 to 366 MiB, Roblox Headless 1,064 to 1,126 MiB and Roblox Studio 3,295 to 3,375 MiB with one plugin. The tables below also cover Edit, captures and Miner's Haven.">
 
-<img src=".github/assets/benchmarks/speed-and-cpu.png" width="100%" alt="Speed and idle CPU in seconds on the same Windows 11 PC, Rodium vs Roblox Headless Studio. Empty place: Open 2.51 vs 3.97 s (1.6x), Play 1.64 vs 3.02 s (1.8x), Stop 0.02 vs 1.53 s (76x), idle CPU over 20 s 0.16 vs 2.59 s (16.2x). 62k-instance game: Open 2.79 vs 5.84 s (2.1x), Play 2.50 vs 4.39 s (1.8x), first capture 2.33 vs 3.18 s (1.4x), Stop 0.02 vs 2.25 s (112x), idle CPU over 20 s 0.55 vs 4.62 s (8.4x).">
+<img src=".github/assets/benchmarks/speed-and-cpu.png" width="100%" alt="Miner's Haven opened in 2.8 s with Rodium, 7.01 s with Roblox Headless and 11.91 s with Roblox Studio. In 20 seconds at rest in an empty place they used 0.16, 3.78 and 17.05 seconds of CPU time respectively. Full timings are in the tables below.">
 
 </div>
 
-Measured on the same Windows 11 PC with a GPU, the same Studio settings (graphics level 21) and no plugins: Roblox's early-access Headless Studio (`0.752.400.7521760`) vs Rodium on Studio `0.751.0.7511608`, running the same script (open, wait 10 s, start Play, wait 14 s, two captures 3 s apart, Stop, wait 12 s, then 20 s at rest; empty place played 3 times, 62k-instance game once).
+On 31 December 2026 we tested all three on one Windows 11 PC with the same places and Studio settings. Only Roblox Studio loaded a plugin. Each bar shows a single reading or the high end of a range.
 
 <details>
-<summary>All measured numbers</summary>
+<summary>Measurements and test setup</summary>
 
 <br/>
 
-| | Empty place, ours | Empty place, Roblox | 62k-instance game, ours | 62k-instance game, Roblox |
-| --- | ---: | ---: | ---: | ---: |
-| Open until it answers | **2.51 s** | 3.97 s | **2.79 s** | 5.84 s |
-| Memory in Edit | **129 MiB** | 565 MiB | **281 MiB** | 701 MiB |
-| Start Play until character spawns | **1.64 s** *(2.60, 1.64, 1.34)* | 3.02 s *(3.02, 3.02, 3.07)* | **2.50 s** | 4.39 s |
-| Memory in Play (14 s in) | **365 MiB** *(352, 366, 365)* | 1,074 MiB *(1,069, 1,074, 1,090)* | **768 MiB** | 1,611 MiB |
-| First capture | 1.50 s | not measured | **2.33 s** | 3.18 s |
-| Second capture | 0.04 s | not measured | **0.06 s** | 0.15 s |
-| Memory in Play after capture | 889 MiB | not measured | **1,500 MiB** | 2,360 MiB |
-| Stop | **0.02 s** | 1.53 s *(1.52, 1.53, 1.55)* | **0.02 s** | 2.25 s |
-| Memory in Edit 12 s after Stop | **153 MiB** *(406, 153, 151)* | 688 MiB *(652, 688, 691)* | **559 MiB** | 956 MiB |
-| Memory in Edit at the end | **147 MiB** | 688 MiB | **301 MiB** | 946 MiB |
-| CPU time in 20 s at rest | **0.16 s** | 2.59 s | **0.55 s** | 4.62 s |
+| Empty place | Rodium | Roblox Headless | Roblox Studio |
+| --- | ---: | ---: | ---: |
+| Open (Roblox Studio's second launch) | Not recorded | 4.43 s | 8.72 s |
+| RAM in Edit (10 s after opening) | **131 MiB** | 561 MiB | 2,608 MiB |
+| Play to spawn (repeat starts) | **1.3 s** | 3.14 to 3.34 s | 2.51 to 3.55 s |
+| RAM in Play (14 s after spawn) | **350 to 366 MiB** | 1,064 to 1,126 MiB | 3,295 to 3,375 MiB |
+| First capture | 1.4 s | 1.43 s | **0.49 s** |
+| RAM after first capture | **768 MiB** | 1,620 MiB | 3,300 MiB |
+| Second capture | **0.04 s** | 0.11 s | 0.41 s |
+| Stop | **0.02 s** | 1.45 to 1.54 s | 1.01 to 1.02 s |
+| CPU time in 20 s at rest | **0.16 s** | 3.78 s | 17.05 s |
 
-Memory is total private memory across all processes (including `RobloxCrashHandler.exe`, 24 MiB, for Roblox's). Where three values appear in brackets, the median is shown first (on the empty place, 406 MiB was right after the capture, then 153 and 151 MiB).
+| Miner's Haven (about 62,000 instances) | Rodium | Roblox Headless | Roblox Studio |
+| --- | ---: | ---: | ---: |
+| Open until ready | **2.8 s** | 7.01 s | 11.91 s |
+| RAM in Edit (10 s after opening) | **284 MiB** | 702 MiB | 3,350 MiB |
+| Play to spawn | **2.6 s** | 4.91 s | 4.34 s |
+| RAM in Play (14 s after spawn) | **762 MiB** | 1,601 MiB | 4,824 MiB |
+| First capture | 2.8 s | 6.29 s | **0.42 s** |
+| RAM after first capture | **1,371 MiB** | 2,335 MiB | 4,836 MiB |
+| Second capture | **0.05 s** | 0.15 s | Not recorded |
+| Stop | **0.02 s** | 2.04 s | Not recorded |
+| CPU time in 20 s at rest | **0.55 s** | 4.72 s | Not recorded |
+
+The PC had a Ryzen 9 9950X3D, an RTX 4080 SUPER and 32 GB of RAM. Rodium 5.1.0 and Roblox Studio used Studio `0.751.0.7511608`. Roblox Headless was the early access preview.
+
+RAM is the total private memory of each program and its child processes. We waited 3 s between captures and 12 s after Stop before measuring idle CPU in Edit. Rodium's CPU readings came from a separate run on the same PC with the same settings.
+
+We started Play three times in the empty place and once in Miner's Haven. For the empty place we report how long the character took to spawn on the second and third starts.
+
+Roblox Studio opened the empty place in 20.95 s on its first launch and 8.72 s on its second. Its spawn times cover both launches. Its other readings for the empty place come from the first.
+
+The Miner's Haven test in Roblox Studio ended during the second capture because the PC ran low on memory.
 
 Run `python docs/benchmarks/chart.py` to regenerate the charts from the [benchmark data](docs/benchmarks/numbers.json).
 
