@@ -3,15 +3,11 @@
 use super::*;
 use crate::patch::source;
 use std::cell::UnsafeCell;
-use std::fmt::Write;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, OnceLock};
-use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, MapViewOfFile};
-use windows_sys::Win32::System::Threading::{
-    EVENT_MODIFY_STATE, GetCurrentProcess, PROCESS_DUP_HANDLE, PROCESS_INFORMATION,
-};
+use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, GetCurrentProcess};
 
 const TAIL: u64 = u32::MAX as u64;
 const WIDTH: usize = 1534;
@@ -56,7 +52,7 @@ struct Map {
     at: usize,
     // On the server, the player who got this mapping. Zero on the player.
     player: u32,
-    child: Option<OwnedHandle>,
+    child: Option<Arc<OwnedHandle>>,
 }
 impl Drop for Map {
     fn drop(&mut self) {
@@ -139,40 +135,42 @@ impl Counts {
 
 static LINKS: OnceLock<Mutex<Links>> = OnceLock::new();
 
-pub fn offer(player: &PROCESS_INFORMATION, command: &mut String) {
-    if crate::window::wine().is_none()
+pub struct Offer {
+    pub file: OwnedHandle,
+    map: Map,
+}
+
+/// All players inherit their queues. Only the ones started early have a command pipe.
+pub fn offer(role: renium_ipc::PlayRole) -> Option<Offer> {
+    if role != renium_ipc::PlayRole::Client
+        || crate::window::wine().is_none()
         || !crate::headless::no_shell()
         || !Speed::Loopback.on()
         || !Speed::PlayerDatagrams.on()
     {
-        return;
+        return None;
     }
-    let Some((at, file)) = source::allocate(size_of::<Pair>()) else {
-        return;
-    };
-    let mut tx = Map {
+    let (at, file) = source::allocate(size_of::<Pair>())?;
+    let map = Map {
         at,
-        player: player.dwProcessId,
+        player: 0,
         child: None,
     };
-    // SAFETY: this process and a live child. Only the returned handle is ours.
-    let child = player.hProcess;
+    // SAFETY: only the duplicate carrying the right to map the queues is inherited.
     let here = unsafe { GetCurrentProcess() };
-    let Ok(handle) = crate::launch::duplicate(child, here, PROCESS_DUP_HANDLE | SYNCHRONIZE, 0)
-    else {
-        return;
-    };
-    tx.child = Some(unsafe { OwnedHandle::from_raw_handle(handle) });
-    // Serialize the offer with the watcher, even if the player dies before reading its command.
-    let _ports = ports();
-    if tx.ended() {
-        return;
+    let handle = crate::launch::duplicate(file.as_raw_handle(), here, FILE_MAP_WRITE, 1).ok()?;
+    Some(Offer {
+        file: unsafe { OwnedHandle::from_raw_handle(handle) },
+        map,
+    })
+}
+
+impl Offer {
+    pub fn attach(mut self, pid: u32, child: Arc<OwnedHandle>) {
+        self.map.child = Some(child);
+        self.map.player = pid;
+        self.map.join();
     }
-    let Ok(map) = crate::launch::duplicate(file.as_raw_handle(), child, FILE_MAP_WRITE, 0) else {
-        return;
-    };
-    let _ = write!(command, "\0p={}", map as usize);
-    tx.join();
 }
 
 /// A later player can bind the same port. Retire both directions and any unclaimed offer.
@@ -205,16 +203,9 @@ fn retire(ports: &mut [Port], player: u32, clean: bool) {
     }
 }
 
-pub fn accept(command: &mut String) {
-    if let Some((before, rest)) = command.rsplit_once("\0p=")
-        && let Ok(map) = rest.parse::<usize>()
-    {
-        command.truncate(before.len());
-        // SAFETY: the server duplicated this handle into this player once.
-        let file = unsafe { OwnedHandle::from_raw_handle(map as HANDLE) };
-        if let Some(rx) = Map::view(&file) {
-            rx.join();
-        }
+pub fn accept(file: OwnedHandle) {
+    if let Some(rx) = Map::view(&file) {
+        rx.join();
     }
 }
 
@@ -280,12 +271,8 @@ pub(super) fn open(p: &mut Port, (ip, src): Address) {
     {
         return;
     }
-    // A replacement may speak before the old player's watcher has run.
-    if let Some(rx) = p
-        .inbox
-        .iter()
-        .find(|rx| rx.src == src && rx.heard == 0 && !rx.older() && rx.file.ended())
-    {
+    // A replacement can reuse the port before the watcher runs, even mid-burst.
+    if let Some(rx) = p.inbox.iter().find(|rx| rx.src == src && rx.file.ended()) {
         let player = rx.file.player;
         retire(std::slice::from_mut(p), player, true);
     }
@@ -449,6 +436,33 @@ impl Ring {
             .ok()?;
         Some(len)
     }
+}
+
+#[cfg(test)]
+pub(super) fn exited_after_first_reply(p: &mut Port, src: u16) {
+    let dest = p.at.unwrap().1;
+    let (at, _file) = source::allocate(size_of::<Pair>()).unwrap();
+    // SAFETY: a signalled event stands in for the exited process until the watcher runs.
+    let exited = unsafe { CreateEventW(std::ptr::null(), 1, 1, std::ptr::null()) };
+    assert!(!exited.is_null());
+    let file = Arc::new(Map {
+        at,
+        player: 1,
+        child: Some(Arc::new(unsafe { OwnedHandle::from_raw_handle(exited) })),
+    });
+    file.pair().player.state.store(route(dest, src), Release);
+    let mut links = LINKS.get_or_init(Mutex::default).lock().unwrap();
+    links.peers.push(Link {
+        file: file.clone(),
+        event: None,
+    });
+    p.inbox.push_back(Inbox {
+        file,
+        src,
+        dest,
+        heard: 1,
+        checking: None,
+    });
 }
 
 #[test]

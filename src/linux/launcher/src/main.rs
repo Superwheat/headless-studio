@@ -19,7 +19,13 @@ fn fetch(dir: &str, have: Option<&str>, proven: bool) -> anyhow::Result<()> {
         renium_fetch::newest()?
     };
     if have != Some(&offer.version) {
-        renium_fetch::fetch(dir.as_ref(), &offer, &progress)?;
+        let last = std::cell::Cell::new(None);
+        renium_fetch::fetch(dir.as_ref(), &offer, &|done, total, waits| {
+            let now = Some((done >> 20, waits));
+            if last.replace(now) != now {
+                progress(done, total, waits);
+            }
+        })?;
     }
     println!("{} {}", offer.folder, offer.version);
     Ok(())

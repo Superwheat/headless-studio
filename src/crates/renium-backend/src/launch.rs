@@ -436,6 +436,10 @@ pub fn install(base: usize, rules: &Rules) {
         let hook = number as *const () as usize;
         detour(rules.number, rules.number_prologue, hook, &NUMBER);
     }
+    if let Some(file) = launch.datagrams {
+        // SAFETY: this player inherited the mapping at launch.
+        crate::sockets::relay::accept(unsafe { OwnedHandle::from_raw_handle(file as _) });
+    }
     let Some(told) = launch.told else {
         return;
     };
@@ -452,7 +456,6 @@ pub fn install(base: usize, rules: &Rules) {
     std::thread::spawn(move || {
         let mut command = String::new();
         let _ = told.read_to_string(&mut command);
-        crate::sockets::relay::accept(&mut command);
         let build_hulls = crate::patch::source::receive(&mut command);
         if command.is_empty() {
             line(format_args!("launch: no command for this test process"));
@@ -826,7 +829,6 @@ fn early_player(command: &str) -> Option<(u8, PROCESS_INFORMATION, bool)> {
     let (number, Early(player, mut told)) = waiting.pop_front()?;
     let mut command = command.to_owned();
     crate::patch::source::send(player.hProcess, &mut command, Some(waiting.is_empty()));
-    crate::sockets::relay::offer(&player, &mut command);
     drop(waiting);
     Some((number, player, told.write_all(command.as_bytes()).is_ok()))
 }
@@ -1373,7 +1375,12 @@ pub(crate) fn duplicate_from(
 }
 
 /// The current environment plus the child's contract, as a Unicode block.
-fn environment(handles: &[HANDLE], role: PlayRole) -> Result<Vec<u16>, String> {
+fn environment(
+    handles: &mut Vec<HANDLE>,
+    role: PlayRole,
+    told: Option<&OwnedHandle>,
+    datagrams: Option<&OwnedHandle>,
+) -> Result<Vec<u16>, String> {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let launch = crate::LAUNCH.get().unwrap();
     let mut block = Vec::new();
@@ -1407,7 +1414,16 @@ fn environment(handles: &[HANDLE], role: PlayRole) -> Result<Vec<u16>, String> {
             }
         ),
     ];
-    vars.extend((handles.get(3)).map(|&told| format!("RENIUM_PLAYER_LINE={}", told as usize)));
+    for (name, handle) in [
+        ("RENIUM_PLAYER_LINE", told),
+        ("RENIUM_PLAYER_DATAGRAMS", datagrams),
+    ] {
+        if let Some(handle) = handle {
+            let raw = handle.as_raw_handle();
+            handles.push(raw);
+            vars.push(format!("{name}={}", raw as usize));
+        }
+    }
     if role == PlayRole::Server
         && crate::luau::play_state() == renium_ipc::PlayState::Starting
         && let renium_ipc::PlayMode::Server { clients } = crate::luau::play_mode()
@@ -1453,12 +1469,13 @@ unsafe fn play_child(
     let shell = crate::LAUNCH.get().unwrap().parent as HANDLE;
     let here = unsafe { GetCurrentProcess() };
     let parent = unsafe { OwnedHandle::from_raw_handle(duplicate(shell, here, 0, TRUE)?) };
-    let handles: Vec<HANDLE> = [&child_rx, &child_tx, &parent]
-        .into_iter()
-        .chain(told)
-        .map(|h| h.as_raw_handle())
-        .collect();
-    let env = environment(&handles, role)?;
+    let mut handles = vec![
+        child_rx.as_raw_handle(),
+        child_tx.as_raw_handle(),
+        parent.as_raw_handle(),
+    ];
+    let relay = crate::sockets::relay::offer(role);
+    let env = environment(&mut handles, role, told, relay.as_ref().map(|r| &r.file))?;
     let mut size = 0;
     // SAFETY: the standard two-call attribute list setup; `handles` outlives the launch.
     let mut list = unsafe {
@@ -1522,8 +1539,15 @@ unsafe fn play_child(
     let peer = (|| {
         let process = unsafe { (*pi).hProcess };
         let access = SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
-        let local =
-            unsafe { OwnedHandle::from_raw_handle(duplicate(process, here, access, FALSE)?) };
+        // Only the server exchanges wake events with its players. Share its watcher handle.
+        let local_access = if relay.is_some() {
+            access | PROCESS_DUP_HANDLE
+        } else {
+            access
+        };
+        let local = Arc::new(unsafe {
+            OwnedHandle::from_raw_handle(duplicate(process, here, local_access, FALSE)?)
+        });
         remote[0] = duplicate(process, shell, access, FALSE)?;
         remote[1] = duplicate(shell_rx.as_raw_handle(), shell, 0, FALSE)?;
         remote[2] = duplicate(shell_tx.as_raw_handle(), shell, 0, FALSE)?;
@@ -1542,6 +1566,10 @@ unsafe fn play_child(
                 tx,
             },
         };
+        if let Some(relay) = relay {
+            // SAFETY: the player is still suspended. Its watcher starts below.
+            relay.attach(unsafe { (*pi).dwProcessId }, local.clone());
+        }
         if flags & CREATE_SUSPENDED == 0 && unsafe { ResumeThread((*pi).hThread) } == u32::MAX {
             return Err(format!("ResumeThread: {}", std::io::Error::last_os_error()));
         }
@@ -1559,13 +1587,15 @@ unsafe fn play_child(
             revision: 0,
             message: peer,
         })?;
-        let local = Arc::new(local);
         peers.push((role, local.clone()));
         std::thread::spawn(move || watch(role, local));
         Ok(())
     })();
     if peer.is_err() {
         unsafe {
+            if role == PlayRole::Client {
+                crate::sockets::relay::leave((*pi).dwProcessId, false);
+            }
             for h in remote.into_iter().filter(|h| !h.is_null()) {
                 DuplicateHandle(
                     shell,

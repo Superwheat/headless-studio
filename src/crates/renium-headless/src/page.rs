@@ -43,9 +43,8 @@ impl Page {
         Self(std::thread::spawn(move || {
             let name = format!("renium-sign-in-{}", std::process::id());
             let folder = std::env::temp_dir().join(name);
-            if let Err(e) = show(&url, &folder, tell) {
-                eprintln!("Roblox's page shows no code here: {e}");
-            }
+            // The browser instructions are already on screen even if WebView2 cannot open here.
+            let _ = show(&url, &folder, tell);
             // The browser's processes end some moments after the page.
             for _ in 0..40 {
                 if !folder.exists() || std::fs::remove_dir_all(&folder).is_ok() {

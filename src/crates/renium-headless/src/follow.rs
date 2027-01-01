@@ -253,7 +253,6 @@ pub fn prepare(job: &Prepare) -> Result<PathBuf> {
     let target = job.parent.join(&job.version);
     let _lock = lock(&job.parent.join(LOCK_NAME), true)?;
     if !job.again && is_ready_bundle(&target, &job.version, Some(&job.backend)) {
-        eprintln!("follow: reusing {}", target.display());
         return Ok(target);
     }
     if let Some(e) = conflict(&target.join(BRIDGE)) {
@@ -285,11 +284,6 @@ pub fn prepare(job: &Prepare) -> Result<PathBuf> {
         .inspect_err(|_| remove(&next))?;
     let marker = job.parent.join(format!(".{}{MARKER_SUFFIX}", job.version));
     let _ = fs::write(&marker, job.version.as_bytes());
-    eprintln!(
-        "follow: prepared {} from {}",
-        target.display(),
-        job.installed_dir.display()
-    );
     Ok(target)
 }
 

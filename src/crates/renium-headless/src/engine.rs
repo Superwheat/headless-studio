@@ -1373,7 +1373,7 @@ impl Engine {
             }
             Message::LoginUrl(url) => {
                 println!(
-                    "\nFrom anywhere else: open a new tab in a browser, press F12, choose Network, then open this page there and sign in.\n{}\nIf the browser asks to open Roblox Studio, cancel. The last \"authorizations\" in the list has a response with a link that begins with {LINK}/?code=. Copy it and enter it here within a minute. Give it to nobody else.",
+                    "\nYou can use the address below to sign in from anywhere, even if no code appears.\nOpen a new browser tab, press F12 and choose Network. Then open this address in that tab and sign in.\n{}\nIf the browser asks to open Roblox Studio, cancel. The last \"authorizations\" in the list has a response with a link that begins with {LINK}/?code=. Copy it and enter it here within a minute. Give it to nobody else.",
                     url.0
                 );
                 let events = self.sender.clone();

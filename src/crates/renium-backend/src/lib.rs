@@ -146,16 +146,19 @@ pub(crate) struct Launch {
     pub role: Option<renium_ipc::PlayRole>,
     /// Where an early server or player hears its command line.
     pub told: Option<usize>,
+    /// The player's shared datagram queues, including for a player added later.
+    pub datagrams: Option<usize>,
 }
 
 /// The launch contract's environment variables.
-pub(crate) const CONTRACT: [&str; 6] = [
+pub(crate) const CONTRACT: [&str; 7] = [
     "RENIUM_BRIDGE_HANDLES",
     "RENIUM_MANIFEST_PATH",
     "RENIUM_ADAPTER_LUID",
     "RENIUM_BRIDGE_TRACE",
     "RENIUM_PLAY_ROLE",
     "RENIUM_PLAYER_LINE",
+    "RENIUM_PLAYER_DATAGRAMS",
 ];
 
 pub(crate) static LAUNCH: OnceLock<Launch> = OnceLock::new();
@@ -210,7 +213,7 @@ unsafe fn attach() {
     let Some(handles) = trace::env("RENIUM_BRIDGE_HANDLES") else {
         return;
     };
-    let [_, manifest, luid, path, role, told] = CONTRACT.map(trace::env);
+    let [_, manifest, luid, path, role, told, datagrams] = CONTRACT.map(trace::env);
     for name in CONTRACT {
         let name = c16(name);
         // SAFETY: NUL-terminated names; both calls only edit environment blocks.
@@ -239,6 +242,7 @@ unsafe fn attach() {
         _ => None,
     };
     launch.told = told.and_then(|h| h.parse().ok());
+    launch.datagrams = datagrams.and_then(|h| h.parse().ok());
     let parent = launch.parent;
     let _ = LAUNCH.set(launch);
     // The global Qt scale factor multiplies every window's device pixel ratio; an
@@ -297,6 +301,7 @@ fn parse_handles(text: &str) -> Option<Launch> {
         trace: None,
         role: None,
         told: None,
+        datagrams: None,
     };
     parts.next().is_none().then_some(launch)
 }

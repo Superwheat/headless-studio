@@ -1237,6 +1237,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_port_gets_its_first_answer_before_the_watcher_runs() {
+        let p = Poller::new(1);
+        settle(&p);
+        let server = &p.reads[0];
+        let next = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let src = port(&next).to_be();
+        {
+            let mut ports = ports();
+            let s = ports
+                .iter_mut()
+                .find(|s| s.socket == server.as_raw_socket() as SOCKET)
+                .unwrap();
+            relay::exited_after_first_reply(s, src);
+            relay::open(s, (LOCALHOST, src));
+        }
+        send(server, &next, b"reply");
+        next.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut reply = [0; 5];
+        next.recv(&mut reply).unwrap();
+        assert_eq!(&reply, b"reply");
+        p.close();
+    }
+
+    #[test]
     fn others_still_come_through_winsock() {
         let p = Poller::new(2);
         settle(&p);
