@@ -1377,9 +1377,12 @@ impl Engine {
                     url.0
                 );
                 let events = self.sender.clone();
-                if self.coded == Some(false) && crate::page::available() {
+                let mut needs_link = self.coded == Some(false);
+                let (ready, page) = sync_channel(1);
+                if needs_link && crate::page::available() {
                     let events = events.clone();
                     self.page = Some(Page::open(url.0.into(), move |shown| {
+                        let _ = ready.try_send(());
                         let _ = events.send(match shown {
                             Shown::Answer(link) => told(Message::LoginAnswer(Secret(&link))),
                             Shown::Code(code) => {
@@ -1393,12 +1396,21 @@ impl Engine {
                     }));
                 }
                 std::thread::spawn(move || {
+                    let started = Instant::now();
                     for line in std::io::stdin().lines().map_while(Result::ok) {
                         if let Some(at) = line.find(LINK) {
                             let link = line[at..].split(['\'', '"', ' ']).next().unwrap();
                             let link = link.replace(r"\u0026", "&");
                             let _ = events.send(told(Message::LoginAnswer(Secret(&link))));
+                            needs_link = false;
                         }
+                    }
+                    // The page can still be opening when a script closes its input.
+                    let wait = crate::page::FIRST_CODE.saturating_sub(started.elapsed());
+                    if needs_link && page.recv_timeout(wait).is_err() {
+                        let _ = events.send(told(Message::LoginFailed(
+                            "input closed before you entered the link. Run the command again in a terminal.",
+                        )));
                     }
                 });
             }

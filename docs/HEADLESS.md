@@ -346,6 +346,10 @@ and checks the editor's cgroup v2 memory limit when available.
 As in Studio, turning on Shift Lock in Solo changes the setting for that process. The next Solo
 keeps it. A separate server and its clients start with their own settings.
 
+Network simulation (`NetworkSettings`) stays in Studio's settings after the test and applies on
+the next start, just as in ordinary Studio. With simulation on, the server can take about a minute
+to notice that a player has left.
+
 In Edit, `run` records a command until it returns or first yields, as in Studio's command bar.
 If `run` times out waiting for a result, the code may still run. Check the effect before repeating it.
 

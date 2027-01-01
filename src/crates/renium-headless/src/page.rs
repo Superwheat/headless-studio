@@ -15,6 +15,9 @@ use windows::Win32::System::Threading::GetThreadId;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
+/// How long to give the page for a first code when the terminal input has closed.
+pub const FIRST_CODE: Duration = Duration::from_secs(40);
+
 /// The code, once it is there. Until then it presses the button for it, which one of the page's
 /// two layouts keeps behind another.
 const CODE: &str = r"(() => {
@@ -132,7 +135,10 @@ fn show(url: &str, folder: &Path, tell: impl Fn(Shown) + Clone + 'static) -> Res
             })),
             &mut 0,
         )?;
-        page.Navigate(&HSTRING::from(url))?;
+        let url = HSTRING::from(url);
+        page.Navigate(&url)?;
+        let mut started = std::time::Instant::now();
+        let mut retry = Duration::from_secs(10);
         SetTimer(None, 0, 500, None);
         let (last, mut message) = (Rc::new(RefCell::new(String::new())), MSG::default());
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -140,6 +146,13 @@ fn show(url: &str, folder: &Path, tell: impl Fn(Shown) + Clone + 'static) -> Res
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
                 continue;
+            }
+            // A failed load can leave the page blank or without a button.
+            // Never reload while someone might be entering a code.
+            if last.borrow().is_empty() && started.elapsed() >= retry {
+                page.Navigate(&url)?;
+                started = std::time::Instant::now();
+                retry *= 2;
             }
             let (tell, last) = (tell.clone(), last.clone());
             page.ExecuteScript(
@@ -174,7 +187,7 @@ mod tests {
             }
         });
         let started = std::time::Instant::now();
-        let code = rx.recv_timeout(Duration::from_secs(40)).unwrap();
+        let code = rx.recv_timeout(FIRST_CODE).unwrap();
         println!("a code of {} after {:?}", code.len(), started.elapsed());
         drop(page);
         println!("closed after {:?}", started.elapsed());
