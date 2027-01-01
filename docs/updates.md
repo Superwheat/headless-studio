@@ -26,6 +26,9 @@ After a successful check, the next session runs Rodium. Existing commands, agent
 sign-ins still work. The installer also updates an existing copy in place. On the Mac an older
 installation may keep its files under `~/.headless-studio` with `~/.rodium` pointing there.
 
+If no place opens any more with 5.2.2 or earlier on Windows or the Mac, run the [installer](../README.md#install) again. Those
+releases look for a newer one only after an open that worked. Your settings and the sign-in stay.
+
 ## How it works
 
 The release you installed stays as it is, and its folder may be read-only. Newer ones lie beside each other in
@@ -221,7 +224,7 @@ and disables the schedule after 60 days without repository activity. Re-enable i
 
 ## Making a release
 
-Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Rodium 5.2.2 has tag `v5.2.2`.
+Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Rodium 5.2.3 has tag `v5.2.3`.
 Releases 1 through 5 keep their original names. To let those installations update, the signed list carries both
 `version` (the public name) and `build` (the integer in `build.txt`). All programs come from one commit.
 
@@ -249,7 +252,7 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026 and 1 January 2027. The first ten rows are real updates, which came from GitHub to installed copies with a place open, the last
+On 31 December 2026 and 1 January 2027. The first eleven rows are real updates, which came from GitHub to installed copies with a place open, the last
 two of them to copies that had missed releases. The others are from releases packed and signed as above, and a server on the test machines that answers
 as GitHub does, redirects included:
 
@@ -263,6 +266,7 @@ as GitHub does, redirects included:
 | Release 5.1.0 updates itself to 5.2.0 | 28 s | 31 s | 36.5 s |
 | Release 5.2.0 updates itself to 5.2.1 | 24 s | 34.5 s | 35.5 s |
 | Release 5.2.1 updates itself to 5.2.2 | 24 s | 26.5 s | 37 s |
+| Release 5.2.2 updates itself to 5.2.3, now with Play in the trial | 23 s | 29 s | 38 s |
 | Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
 | Releases 1, 5.1.0 and 5.2.0 update themselves straight to 5.2.2 | 50 to 57 s, all three at once | 27 to 32 s | 33 to 36 s |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
