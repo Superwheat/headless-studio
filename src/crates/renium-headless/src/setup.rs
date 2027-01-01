@@ -233,21 +233,21 @@ pub fn newer(version: &str, low: bool, say: impl Fn(String)) -> Result<Option<Pa
     let (installed_dir, newest, link) = match follow::installed(None) {
         Ok((dir, installed)) if usable(&installed) => (dir, installed, false),
         _ => {
-            // One that we could not use before is not loaded again, unless there is no way back.
-            let known = follow::versions(&copies()).into_iter().next();
-            let have = known
-                .as_deref()
-                .filter(|v| low && follow::unfit(&copies().join(v)))
-                .unwrap_or(version);
-            let args = ["--have", have].map(OsStr::new);
+            // A local installation can be ahead of the download server. Check
+            // the offer before downloading, then fetch exactly the one checked.
+            let offer = match crate::copies::offered() {
+                Err(e) if crate::copies::offline(&e) => bail!("{}\n\n{e:#}", offline()),
+                result => result?,
+            };
+            if !usable(&offer.version) {
+                return Ok(None);
+            }
+            let args = ["--only", &offer.folder, &offer.version].map(OsStr::new);
             let hear = |done, total, waits| say(loading(done, total, waits));
             let (dir, newest) = fetch(&tool, &args, low, hear)?;
             (dir, newest, true)
         }
     };
-    if !usable(&newest) {
-        return Ok(None);
-    }
     say(preparing(&newest));
     let instead_of = (!low).then(|| copies().join(version));
     match copy(installed_dir, newest.clone(), link, low, instead_of) {

@@ -327,8 +327,11 @@ fn recent(folder: &Path) -> bool {
 }
 
 /// Let a slow download finish even when the place that started it closes.
-pub fn keep_up(bundle: &Path) {
-    let folder = copy(bundle).folder;
+pub fn keep_up(opened: Option<&Path>) {
+    let Some(bundle) = opened.map(Path::to_owned).or_else(|| location(false).ok()) else {
+        return;
+    };
+    let folder = copy(&bundle).folder;
     if !folder.join("kit/release").is_file() || recent(&folder) {
         return;
     }
@@ -337,7 +340,7 @@ pub fn keep_up(bundle: &Path) {
             .args(["-n", "15"])
             .arg(bundle.join("renium-headless"))
             .arg("--keep-up")
-            .arg(version)
+            .args(opened.map(|_| version))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -345,27 +348,29 @@ pub fn keep_up(bundle: &Path) {
     }
 }
 
-pub fn update(expected: &str) -> anyhow::Result<()> {
+pub fn update(expected: Option<&str>) -> anyhow::Result<()> {
     let bundle = &program()?;
     let lock = File::create(bundle.join(".copying"))?;
     if lock.try_lock().is_err() {
         return Ok(());
     }
     let current = copy(bundle).folder;
-    if !current.join(WORKED).exists()
-        || version(&current).as_deref() != Some(expected)
-        || recent(&current)
-    {
+    let Some(studio) = version(&current) else {
+        return Ok(());
+    };
+    if expected.is_some_and(|v| v != studio || !current.join(WORKED).exists()) || recent(&current) {
         return Ok(());
     }
     fs::write(current.join(".checked"), "")?;
     let kit = current.join("kit");
     if renium_fetch::configured()
-        && let Ok(Some(n)) = renium_fetch::native_update(bundle, &kit, expected)
+        && let Ok(Some(n)) = renium_fetch::native_update(bundle, &kit, &studio)
     {
         let new = bundle.join(renium_fetch::BUILDS).join(n.to_string());
         if build(&new) == n {
-            match prepare(bundle, &new, "", "", Some(&current)) {
+            // After a failed open, prefer Roblox's latest just as after a refusal.
+            let after = if expected.is_none() { &studio } else { "" };
+            match prepare(bundle, &new, after, "", Some(&current)) {
                 Ok(_) => {
                     let _ = fs::remove_dir_all(new);
                     return Ok(());
@@ -382,6 +387,9 @@ pub fn update(expected: &str) -> anyhow::Result<()> {
             }
         }
     }
+    let Some(expected) = expected else {
+        return Ok(());
+    };
     let skip = fs::read_to_string(current.join(".skipped")).unwrap_or_default();
     if let Err(why) = prepare(bundle, &kit, "", &skip, Some(&current)) {
         let _ = fs::write(
@@ -452,26 +460,37 @@ fn prepare(
     }
     if checking.is_some() || !refused.is_empty() && !std::env::args_os().any(|a| a == "--sign-in") {
         // Try exactly this kit, with the same private home. No fallback or recursive updates.
-        let try_kit = || -> std::io::Result<bool> {
+        let try_kit = || -> std::io::Result<_> {
             fs::write(new.join(".trial"), "")?;
-            let result = Command::new(new.join("renium-headless"))
+            let mut trial = Command::new(new.join("renium-headless"));
+            trial
                 .arg("--bundle")
                 .arg(bundle)
                 .env("RENIUM_TRIAL", &new)
-                .arg("--try")
-                .status()?;
+                .arg("--try");
+            let result = renium_headless::setup_output(&mut trial, |_| ())?;
             fs::remove_file(new.join(".trial"))?;
-            Ok(result.success() && new.join(WORKED).is_file())
+            Ok(result)
         };
-        if !try_kit().map_err(|e| e.to_string())? {
+        let (status, said) = try_kit().map_err(|e| e.to_string())?;
+        if !status.success() || !new.join(WORKED).is_file() {
             if new_host {
-                let _ = fs::write(kit.join("unfit"), "");
+                // A recovery trial can share the original fault (for instance a
+                // missing sign-in). Only a working session can rule out a kit.
+                if refused.is_empty() {
+                    let _ = fs::write(kit.join("unfit"), "");
+                }
             } else if let Some(old) = checking
                 && let Some(v) = version(&new)
             {
                 let _ = fs::write(old.join(".skipped"), v);
             }
-            return Err("the new Mac Studio failed the save and reopen check".into());
+            let failed = "the new Mac Studio failed its trial";
+            let reason = said.lines().rev().find_map(|s| s.strip_prefix("rodium: "));
+            return Err(match reason {
+                Some(why) => format!("{failed} ({why})"),
+                None => failed.into(),
+            });
         }
         if checking.is_none() {
             // The open that was interrupted by a refusal is still pending.
@@ -560,17 +579,25 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
             fs::read_to_string(first.folder.join(".skipped")).unwrap(),
             "2"
         );
-        // A complete Studio that cannot open a place must also stay off the active path.
+        // A complete Studio can fail later in the trial. Keep the old one and the reason.
         fs::write(
             same.join("prepare.sh"),
-            r#"mkdir "$1"; echo 3 > "$1/version"; touch "$1/studio"; ln -s /usr/bin/false "$1/renium-headless""#,
+            r#"mkdir "$1"; echo 3 > "$1/version"; touch "$1/studio"
+            printf '#!/bin/sh\necho "rodium: Stop failed" >&2\nexit 1\n' > "$1/renium-headless"
+            chmod +x "$1/renium-headless""#,
         )
         .unwrap();
-        assert!(prepare(&root, &same, "", "", Some(&first.folder)).is_err());
+        let why = prepare(&root, &same, "", "", Some(&first.folder)).unwrap_err();
+        assert!(why.contains("Stop failed"), "{why}");
         assert_eq!(
             fs::read_to_string(first.folder.join(".skipped")).unwrap(),
             "3"
         );
+        let repair = root.join("repair");
+        fs::create_dir(&repair).unwrap();
+        fs::copy(same.join("prepare.sh"), repair.join("prepare.sh")).unwrap();
+        let why = prepare(&root, &repair, "1", "", Some(&first.folder)).unwrap_err();
+        assert!(why.contains("Stop failed") && !repair.join("unfit").exists());
         assert_eq!(copy(&root).folder, first.folder);
     }
     fs::write(kit.join("release"), "two").unwrap();
@@ -610,6 +637,26 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
     assert!(session.notice("run", false).is_none());
     assert!(session.notice("run", true).is_some());
     assert!(session.notice("run", true).is_none());
+}
+
+#[test]
+fn a_refusal_can_skip_two_outdated_studios() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../mac/headless/prepare.sh");
+    let check = r#"
+        eval "$(sed -n '/^fine()/,/^}/p; /^choose()/,/^}/p' "$0")"
+        RENIUM_REFUSED=0.750.0.7502041 TMPDIR=stage
+        version() { echo 0.751.0.7511605; }
+        latest() { echo version-test 0.751.0.7511608; }
+        load() { return "$cut"; }
+        lay() { selected=$1; lacks=0; }
+        cut=0; choose; test "$selected" = stage/loaded.noindex/RobloxStudio.app
+        cut=1; choose; test "$selected" = /Applications/RobloxStudio.app
+    "#;
+    let status = Command::new("/bin/bash")
+        .args(["-euc", check, script])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[test]

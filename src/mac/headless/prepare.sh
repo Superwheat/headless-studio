@@ -1,7 +1,7 @@
 #!/bin/bash
 # Make a local, background-only engine beside its private home. The installed app
 # keeps its signature, its file and URL associations and its sign-in.
-# Without an app named here it takes the installed one, or loads the Studio in studio.txt when the
+# A first install takes the installed app, or loads the Studio in studio.txt when the
 # adapter lacks something in the installed one. Rodium calls it with RENIUM_REFUSED, the
 # version that Roblox no longer accepts, and RENIUM_UNFIT, those that do not work here.
 set -eu
@@ -63,7 +63,7 @@ version() {
 # Whether this version may work here.
 fine() {
     [[ -n $1 && " ${RENIUM_UNFIT:-} " != *" $1 "* ]] || return 1
-    local after=${RENIUM_REFUSED:-${RENIUM_CHECK:-}}
+    local after=${2:-${RENIUM_REFUSED:-${RENIUM_CHECK:-}}}
     [[ -z $after ]] || [[ ( $1 != "$after" || -n ${RENIUM_TRY:-} ) &&
         $(printf '%s\n' "$1" "$after" | sort -V | tail -1) == "$1" ]]
 }
@@ -122,33 +122,44 @@ if [[ $named == --fetch ]]; then
     mv "$TMPDIR/loaded.noindex/RobloxStudio.app" "$dst/"
     exit
 fi
-if [[ -n $named ]]; then
-    lay "$named"
-else
-    app0=/Applications/RobloxStudio.app
+
+latest() {
+    # curl can discard a partial reply on retry only when it writes a file.
+    fetch -o "$TMPDIR/latest.json" https://clientsettingscdn.roblox.com/v2/client-version/MacStudio &&
+        "${python[@]}" -c 'import json, sys; v = json.load(sys.stdin); print(v["clientVersionUpload"], v["version"])' < "$TMPDIR/latest.json"
+}
+
+choose() {
+    local app0=/Applications/RobloxStudio.app installed fallback= other before
     lacks=
-    fine "$(version "$app0")" && lay "$app0"
+    installed=$(version "$app0") || installed=
+    if fine "$installed"; then
+        # After a refusal, even a newer installed Studio can already be too old.
+        # Prefer Roblox's latest if it has moved on again.
+        if [[ -n ${RENIUM_REFUSED:-} ]]; then fallback=$installed; else lay "$app0"; fi
+    fi
     if [[ $lacks != 0 ]]; then
         if [[ -n ${RENIUM_REFUSED:-}${RENIUM_CHECK:-} ]]; then
-            # curl can discard a partial reply on retry only when it writes a file.
-            other=$(fetch -o "$TMPDIR/latest.json" https://clientsettingscdn.roblox.com/v2/client-version/MacStudio &&
-                "${python[@]}" -c 'import json, sys; v = json.load(sys.stdin); print(v["clientVersionUpload"], v["version"])' < "$TMPDIR/latest.json") || other=
+            other=$(latest) || other=
         else
             other=$(<"$here/studio.txt")
         fi
         [[ $other =~ ^version-[[:alnum:]]+[[:space:]][0-9]+(\.[0-9]+){3}$ ]] || other=
         if [[ -n ${RENIUM_CHECK:-} && -z $lacks ]] && ! fine "${other#* }"; then exit 10; fi
         # What the installed one lacks costs memory, but it works.
-        if fine "${other#* }" && [[ ${other#* } != "$(version "$app0")" ]] && load $other; then
+        if fine "${other#* }" "$fallback" && [[ ${other#* } != "$installed" ]] && load $other; then
             before=$lacks
             lay "$TMPDIR/loaded.noindex/RobloxStudio.app"
             if [[ $before == 21 && $lacks == 20 ]]; then lay "$app0"; fi
+        elif [[ -n $fallback ]]; then
+            lay "$app0"
         elif [[ -z $lacks ]]; then
             echo "Roblox has no other Studio that may work here, or it could not be loaded." >&2
             exit 1
         fi
     fi
-fi
+}
+if [[ -n $named ]]; then lay "$named"; else choose; fi
 version "${src%/Contents}" > "$dst/version"
 # Only replace a working engine in advance when the new copy is complete.
 if [[ $lacks != 0 ]]; then

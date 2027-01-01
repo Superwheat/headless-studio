@@ -877,6 +877,18 @@ fn loader(
     Ok((file, provider.into(), exports))
 }
 
+// Both Windows packages use this preparer to download Studio. Only the editor
+// ships renium-shell.exe. Keep a bare preparer strict for development builds.
+#[cfg(feature = "desktop")]
+fn standalone() -> bool {
+    env::current_exe().is_ok_and(|exe| {
+        !exe.with_file_name("renium-shell.exe").is_file()
+            && ["rodium.exe", "renium-headless.exe"]
+                .iter()
+                .any(|driver| exe.with_file_name(driver).is_file())
+    })
+}
+
 /// Inspect a release and, with `out`, materialize its bundle in the same pass.
 fn plan(
     root: &Path,
@@ -938,6 +950,29 @@ fn plan(
             trace.mark("texts");
             texts
         });
+        let plugins = || -> Result<_> {
+            let mut flags = rbx::PluginFlags::default();
+            let mut lacks = None;
+            for e in entries.iter().filter(|e| e.plugin(".rbxm")) {
+                let read = rbx::strings(&fs::read(root.join(&e.path))?)
+                    .and_then(|scripts| rbx::plugin_flags(&e.path, &scripts, &mut flags));
+                if let Err(e) = read {
+                    lacks.get_or_insert(e);
+                }
+            }
+            if let Some(e) = &lacks {
+                eprintln!("renium-prep: not all settings of Studio's plugins: {e:#}");
+            }
+            ensure!(
+                entries
+                    .iter()
+                    .all(|e| e.path != PLUGIN_FLAGS && e.path != SKILLS),
+                "reserved {PLUGIN_FLAGS} or {SKILLS}"
+            );
+            let file = generated(out, PLUGIN_FLAGS.into(), &serde_json::to_vec(&flags)?)?;
+            let skills = generated(out, SKILLS.into(), &serde_json::to_vec(&flags.skills)?)?;
+            Ok((vec![file, skills], lacks.map(|_| "settings of plugins")))
+        };
         let cpu = rayon::join(
             || {
                 // Seconds of work for a report that only `inspect` shows.
@@ -948,31 +983,12 @@ fn plan(
                 (analysis, luau)
             },
             #[cfg(not(feature = "desktop"))]
-            || -> Result<_> {
-                let mut flags = rbx::PluginFlags::default();
-                let mut lacks = None;
-                for e in entries.iter().filter(|e| e.plugin(".rbxm")) {
-                    let read = rbx::strings(&fs::read(root.join(&e.path))?)
-                        .and_then(|scripts| rbx::plugin_flags(&e.path, &scripts, &mut flags));
-                    if let Err(e) = read {
-                        lacks.get_or_insert(e);
-                    }
-                }
-                if let Some(e) = &lacks {
-                    eprintln!("renium-prep: not all settings of Studio's plugins: {e:#}");
-                }
-                ensure!(
-                    entries
-                        .iter()
-                        .all(|e| e.path != PLUGIN_FLAGS && e.path != SKILLS),
-                    "reserved {PLUGIN_FLAGS} or {SKILLS}"
-                );
-                let file = generated(out, PLUGIN_FLAGS.into(), &serde_json::to_vec(&flags)?)?;
-                let skills = generated(out, SKILLS.into(), &serde_json::to_vec(&flags.skills)?)?;
-                Ok((vec![file, skills], lacks.map(|_| "settings of plugins")))
-            },
+            plugins,
             #[cfg(feature = "desktop")]
             || -> Result<(Vec<BundleFile>, Option<&str>)> {
+                if standalone() {
+                    return plugins();
+                }
                 let ui = ui_spec::extract(root, &host, &entries, &settings).context("ui spec");
                 trace.mark("ui spec");
                 let (ui, taken) = match (ui, instead_of) {
@@ -1673,7 +1689,7 @@ fn reusable_base(
     );
     #[cfg(feature = "desktop")]
     ensure!(
-        manifest.bundle.iter().any(|f| f.path == ui_spec::FILE),
+        manifest.bundle.iter().any(|f| f.path == ui_spec::FILE) || standalone(),
         "base bundle predates {}",
         ui_spec::FILE
     );
@@ -1862,7 +1878,7 @@ fn prepare(
         );
         #[cfg(feature = "desktop")]
         ensure!(
-            view.bundle.iter().any(|f| f.path == ui_spec::FILE),
+            view.bundle.iter().any(|f| f.path == ui_spec::FILE) || standalone(),
             "{} predates {}; remove it to prepare again",
             requested.display(),
             ui_spec::FILE

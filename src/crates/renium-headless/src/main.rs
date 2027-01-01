@@ -200,6 +200,11 @@ fn finish_team(next: Option<Instant>, saved: Result<(), String>) -> Result<(), S
     })
 }
 
+struct Trial<'a> {
+    saved: &'a Path,
+    play: bool,
+}
+
 struct Session {
     release: Release,
     /// The engine that was named; none for that of the installed Renium Studio.
@@ -665,6 +670,15 @@ impl Session {
     /// Opens a place, with another copy of Studio when this one can be used no longer.
     fn start(&mut self, place: &Value, timeout: Duration, from: u64) -> Result<Engine, String> {
         self.open_place(place, timeout, from, None)
+            .inspect_err(|_| self.failed_open())
+    }
+
+    // Even when no Studio works, a newer Rodium may know how to use it.
+    // A candidate's own --try calls open_place directly and must never start another trial.
+    fn failed_open(&self) {
+        if self.bundle.is_none() && renium_fetch::configured() {
+            installed::keep_up(None);
+        }
     }
 
     fn open_place(
@@ -672,7 +686,7 @@ impl Session {
         place: &Value,
         timeout: Duration,
         from: u64,
-        trial: Option<&Path>,
+        trial: Option<Trial<'_>>,
     ) -> Result<Engine, String> {
         let mut bundle = match &self.bundle {
             Some(bundle) => bundle.clone(),
@@ -709,31 +723,49 @@ impl Session {
             if let Some(helper) = &self.native_helper {
                 engine.native_helper(helper)?;
             }
-            let timeout = until.saturating_duration_since(Instant::now());
-            let opened = engine.open(place.clone(), self.changes.as_deref(), timeout);
+            let left = || until.saturating_duration_since(Instant::now());
+            let opened = engine.open(place.clone(), self.changes.as_deref(), left());
             engine.asker = None;
             // A new engine can open and run code, yet end at its first save.
             // Reopen in a fresh process with this same copy before marking it good.
             if saved.is_some() {
                 opened?;
+                // Solo exercises both sides in this same process. Stop must return a
+                // working editor before an update can replace the previous Studio.
+                if trial.as_ref().is_some_and(|t| t.play) {
+                    let wait = left();
+                    #[cfg(windows)]
+                    let wait = Some(wait);
+                    if engine.play(PlayMode::Solo, wait)? {
+                        return Err("Studio ended the test before it started".into());
+                    }
+                    for side in ["server", "client"] {
+                        engine.run(
+                            "assert(game:GetService('RunService'):IsRunning())",
+                            Some(side),
+                            left(),
+                        )?;
+                    }
+                    engine.stop_with_scripts(left(), false)?;
+                }
                 engine.run(
                     "assert(workspace:FindFirstChild('SavedByStudio'))",
-                    None,
-                    timeout,
+                    Some("edit"),
+                    left(),
                 )?;
                 break engine;
             }
             let Err(why) = opened else {
-                if let Some(path) = trial {
+                if let Some(test) = &trial {
                     engine.run(
                         "Instance.new('Folder', workspace).Name = 'SavedByStudio'",
                         None,
-                        timeout,
+                        left(),
                     )?;
                     // XML and binary places take different save paths.
-                    engine.save(None, timeout)?;
-                    let path = path.to_string_lossy().into_owned();
-                    engine.save(Some(path.clone()), timeout)?;
+                    engine.save(None, left())?;
+                    let path = test.saved.to_string_lossy().into_owned();
+                    engine.save(Some(path.clone()), left())?;
                     saved = Some(Value::String(path));
                     retry_until = Some(until);
                     continue;
@@ -755,11 +787,16 @@ impl Session {
                 engine.offline && engine.gone.is_some()
             };
             #[cfg(target_os = "macos")]
-            if engine.distrusts() {
-                return Err(unreached(Some(renium_ipc::UNTRUSTED)));
-            }
-            #[cfg(target_os = "macos")]
-            let unanswered = engine.unanswered();
+            let (why, unanswered) = if engine.distrusts() {
+                // Studio 0.750 can report a certificate error while exiting for an
+                // update. Only that exit permits trying a newer, signed Studio.
+                if engine.unusable() != Some(installed::REFUSED) {
+                    return Err(unreached(Some(renium_ipc::UNTRUSTED)));
+                }
+                (format!("{why} after rejecting a certificate"), false)
+            } else {
+                (why, engine.unanswered())
+            };
             if unanswered && Instant::now() + AGAIN < until {
                 retry_until = Some(until);
                 drop(engine);
@@ -805,7 +842,8 @@ impl Session {
         }
         match &mut self.bundle {
             Some(given) => *given = bundle,
-            None => installed::keep_up(&bundle),
+            None if trial.as_ref().is_some_and(|t| t.play) => (),
+            None => installed::keep_up(Some(&bundle)),
         }
         Ok(engine)
     }
@@ -1695,7 +1733,7 @@ fn watch_session() {
 }
 
 /// Whether this build works here, before anybody depends on it (docs/updates.md).
-fn attempt(session: &mut Session, trial: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn attempt(session: &mut Session, update: bool) -> Result<(), Box<dyn std::error::Error>> {
     catch_interrupts();
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("empty.rbxlx");
@@ -1710,7 +1748,10 @@ fn attempt(session: &mut Session, trial: bool) -> Result<(), Box<dyn std::error:
         &file.to_string_lossy().into(),
         Duration::from_secs(seconds),
         0,
-        trial.then_some(&saved),
+        (update || !session.sign_in).then_some(Trial {
+            saved: &saved,
+            play: update,
+        }),
     );
     // It can be renewing the saved sign-in, which would be lost if Studio ended now.
     #[cfg(target_os = "macos")]
@@ -1725,7 +1766,7 @@ fn attempt(session: &mut Session, trial: bool) -> Result<(), Box<dyn std::error:
 // Check what a normal launch will see, without invoking the browser again.
 fn check_saved_session(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
     session.sign_in = false;
-    attempt(session, true)
+    attempt(session, false)
         .map_err(|why| format!("Studio could not reopen the saved session ({why})").into())
 }
 
@@ -1788,7 +1829,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         if arg == "--keep-up" {
-            installed::update(&args.next().ok_or("missing Studio version")?)?;
+            installed::update(args.next().as_deref())?;
             return Ok(());
         }
         if arg == "--adapter" {
@@ -1879,8 +1920,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         installed::offer_command();
         return Ok(());
     }
+    if session.sign_in && (cfg!(windows) || port.is_none()) {
+        return sign_in(&mut session).inspect_err(|_| session.failed_open());
+    }
+    run_session(session, port, idle)
+}
+
+fn sign_in(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
-    if session.sign_in {
+    {
         let mut bundle = session.bundle.clone().map_or_else(installed::bundle, Ok)?;
         let mut tried = Vec::new();
         let name = loop {
@@ -1907,17 +1955,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if session.bundle.is_some() {
             session.bundle = Some(bundle);
         }
-        check_saved_session(&mut session)?;
+        check_saved_session(session)?;
         println!("{name} is signed in here.");
-        return Ok(());
     }
     #[cfg(target_os = "macos")]
-    if session.sign_in && port.is_none() {
-        attempt(&mut session, false)?;
-        check_saved_session(&mut session)?;
+    {
+        attempt(session, false)?;
+        check_saved_session(session)?;
         println!("Mac Studio is signed in.");
-        return Ok(());
     }
+    Ok(())
+}
+
+fn run_session(
+    mut session: Session,
+    port: Option<PathBuf>,
+    idle: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(folder) = port.as_ref().and_then(|file| file.parent()) {
         session.left = folder.into();
     }

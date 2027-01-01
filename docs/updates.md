@@ -7,9 +7,12 @@ releases of itself, on Windows, Linux and the Mac. It fetches them while a place
 - When you open a place and the last look is over a day old, it looks at a small signed list, `feed`, on this repository's
   releases page. The Mac does this together with the look for a newer Studio. It sends nothing about you. A newer release is
   loaded at low priority, and a load that was cut off goes on where it stopped.
+- On Windows and the Mac it also looks when an open or the sign-in fails, at most once in five minutes, because a newer release may
+  have the repair. Your copies of Studio stay as they are. On Linux the look never depends on an open that works.
 - The new release then runs `--try` by itself. It edits a temporary place with Luau, saves it as XML and binary, opens the binary
-  in a fresh engine and checks for the edit. Only a release that passes takes over, at the next start. Otherwise the one
-  that works stays, says so in the `output` of the next `open`, and tries again another day.
+  in a fresh engine, runs Luau on the server and the client in Play Solo, stops, and checks for the edit. Only a release that passes
+  takes over, at the next start. Otherwise the one that works stays, says so in the `output` of the next `open`, and tries again
+  another day.
 - Places that are open stay in their engine. Settings and the sign-in are not part of a release and stay where they are.
 - Without a network, with a list that is not ours, or with less than 3 GB free, everything goes on as it is.
 
@@ -70,8 +73,9 @@ A copy is made in a folder of its own, `next-…`, beside those in `engine`. The
 with the PC or on a file somebody holds, leaves the person the engine they had. What is left over is deleted once a place is open, because that takes
 minutes on a busy PC. Only when the disk has no room for two copies does the old one go first.
 
-A copy is complete when `renium-prep` recognized everything of ours in it: about 100 places in the engine.
-If its engine ends before a place is open, the copy before goes on, or the proven one.
+A copy is complete when `renium-prep` recognized everything of ours in it: about 100 places in the engine. On Windows and Linux
+Rodium prepares a new Studio without reading the editor's own windows. If its engine ends before a place is open, the copy before goes on,
+or the proven one.
 
 **How the places are found again.** Most rules start from a text or a class of the engine. For what has neither, and for every rule
 that fails, `crates/renium-prep/src/luau/known.bin` has the functions of the proven Studio: what each instruction does, without the
@@ -100,9 +104,13 @@ related changes, grouped differently from Windows. On all eight arm64 programs, 
 and development preparers made identical edits and kept all 19 methods of the headless view.
 The smaller allocation pages fit all eight. Both versions of the allocator passed separate
 tests on the Mac for size, alignment and freeing memory from another thread.
-We ran only Studio 0.751.0.7511608 on the Mac. Checks included undo and redo, localization,
+On the Mac, checks with Studio 0.751.0.7511608 included undo and redo, localization,
 dragging, text measurements, pictures, two play sessions, saving, reopening and shutdown.
-We also tested the older font path on that build. The older Studios were only prepared.
+We also tested the older font path on that build. When Roblox refused 0.751.0.7511605,
+Rodium 5.2.2 prepared 0.751.0.7511608 and continued the same open, once from the installed
+app and once by downloading it from Roblox with no cached copy. Both passed Play Solo,
+capture, XML and binary saves and reopening the saved edit after a restart. A truncated
+download left the working copy selected and the next open reported the failure.
 
 On the Mac, even with Studio's normal graphics, Rodium still handles sign-in renewal and gives each session its own signal
 to end a test when it recognizes those parts of Studio.
@@ -132,7 +140,7 @@ Nobody has to be there for any of this:
 |---|---|---|
 | A newer Studio, complete | prepared and tested while a place is open, taken at the next start | prepared and tested after an open, then selected for the next start |
 | A newer Studio with something unknown | noted (`studio/unfit`, Linux) and not tried again by this build | the same |
-| Roblox refuses the copy during `open` | load and test a newer copy, then continue the same `open` if it passed | try an installed newer Studio or fetch Roblox's newest, about 600 MB |
+| Roblox refuses the copy during `open` | load and test a newer copy, then continue the same `open` if it passed | fetch Roblox's newest if it is ahead of the installed app, otherwise try the newer installed app |
 | The engine ends before it ever opened a place | back to the copy before, else the proven one | the same |
 
 We tried these cases on 31 December 2026 by holding a Studio back and then offering it as the new one. Roblox has not
@@ -149,7 +157,7 @@ sign-in for all of them. Running a [new archive](mac.md#installing-it) prepares 
 before switching, even when both builds use the same Studio version. After an open, the native
 Mac package checks for a newer Studio at most once every five minutes. It can fetch and prepare
 Studio without Xcode, and try a newer kit of ours. Both
-background paths run the same save and reopen trial before changing `now`. All three systems
+background paths run the same `--try` check before changing `now`. All three systems
 test a Studio update on its own, without letting an older copy answer for it. A failed
 trial leaves the working copy selected. If Roblox refuses that copy too, the open reports an error.
 

@@ -212,13 +212,13 @@ fn preparing(make: impl FnOnce() -> anyhow::Result<PathBuf>) -> Result<PathBuf, 
 }
 
 /// Let the download finish even if the driver closes with its place.
-pub fn keep_up(bundle: &Path) {
+pub fn keep_up(bundle: Option<&Path>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let _ = Command::new(exe)
         .arg("--keep-up")
-        .arg(bundle.file_name().unwrap_or_default())
+        .args(bundle.and_then(Path::file_name))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -226,25 +226,32 @@ pub fn keep_up(bundle: &Path) {
         .spawn();
 }
 
-pub fn update(version: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        copies::is_release_version(version),
-        "invalid Studio version"
-    );
-    let bundle = setup::copies().join(version);
-    anyhow::ensure!(bundle.join(WORKED).exists(), "no open Studio");
-    follow::worked(&bundle);
-    setup::keep_up(version.into());
-    copies::tidy();
+pub fn update(version: Option<&str>) -> anyhow::Result<()> {
+    // With no successful open, leave every Studio copy alone. Look for a repair
+    // even if the last ordinary check was earlier today.
+    let (stamp, interval) = if let Some(version) = version {
+        anyhow::ensure!(
+            copies::is_release_version(version),
+            "invalid Studio version"
+        );
+        let bundle = setup::copies().join(version);
+        anyhow::ensure!(bundle.join(WORKED).exists(), "no open Studio");
+        follow::worked(&bundle);
+        setup::keep_up(version.into());
+        copies::tidy();
+        ("looked", 86400)
+    } else {
+        ("repair-checked", 300)
+    };
 
     // A newer build must itself save and reopen a place before the next start can use it.
     let cache = copies::cache_dir();
-    let looked = copies::builds().join("looked");
+    let looked = copies::builds().join(stamp);
     let at = fs::metadata(&looked).and_then(|m| m.modified());
     if !renium_fetch::configured()
         || at.is_ok_and(|at| {
             at.elapsed()
-                .is_ok_and(|past| past < Duration::from_secs(86400))
+                .is_ok_and(|past| past < Duration::from_secs(interval))
         })
     {
         return Ok(());
@@ -257,9 +264,17 @@ pub fn update(version: &str) -> anyhow::Result<()> {
     }
     fs::create_dir_all(copies::builds())?;
     let _lock = follow::lock(&copies::builds().join("trying"), false)?;
-    let build = renium_fetch::update(&cache, &copies::here(), version, &|_, _, _| {})?;
-    mark_checked(&looked)?;
-    if let Some(build) = build {
+    let build = renium_fetch::update(
+        &cache,
+        &copies::here(),
+        version.unwrap_or_default(),
+        &|_, _, _| {},
+    );
+    // Repeated failed opens must back off even while the feed is unreachable.
+    if version.is_none() || build.is_ok() {
+        mark_checked(&looked)?;
+    }
+    if let Some(build) = build? {
         let dir = copies::builds().join(build.to_string());
         if !["worked", "worked-headless", "unfit"]
             .iter()
@@ -274,7 +289,9 @@ pub fn update(version: &str) -> anyhow::Result<()> {
                     "Rodium {} failed its trial. Continuing with the current build.",
                     crate::release_name(build)
                 );
-                fs::write(bundle.join(".renium-update"), &why)?;
+                if let Some(version) = version {
+                    fs::write(setup::copies().join(version).join(".renium-update"), &why)?;
+                }
                 anyhow::bail!(why);
             }
             fs::write(dir.join("worked-headless"), "")?;

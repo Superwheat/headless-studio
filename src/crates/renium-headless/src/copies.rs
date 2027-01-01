@@ -1,5 +1,6 @@
 //! Renium's own copies of Roblox Studio, and which of them to start from.
 use anyhow::{Result, bail, ensure};
+pub use renium_fetch::{newest as offered, offline};
 use serde::Deserialize;
 use std::{
     env,
@@ -225,7 +226,11 @@ pub fn is_ready_bundle(dir: &Path, version: &str, expected_backend: Option<&Path
         && head.mode.is_none()
         && exe_version(&dir.join(EXE)).ok().as_deref() == Some(version)
         && bridge.is_file()
-        && expected_backend.is_none_or(|b| files_identical(&bridge, b))
+        // The editor can share Rodium's cache, but needs its own window resources.
+        && expected_backend.is_none_or(|b| {
+            (!b.with_file_name("renium-shell.exe").is_file() || dir.join("ui_spec.json").is_file())
+                && files_identical(&bridge, b)
+        })
 }
 
 pub fn read_bundle_head(dir: &Path) -> Option<BundleHead> {
