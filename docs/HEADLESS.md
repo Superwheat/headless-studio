@@ -878,7 +878,7 @@ for a minute. The server's other connections on which nothing came since go too,
 had used 98 seconds of processor time instead of 27. On the Mac the first picture of a big place, with nothing
 downloaded before, took 23 seconds with such a connection, and 131 without this.
 
-An HTTP/3 connection to the file server can also stop answering partway through a transfer. In Miner's Haven
+An HTTP/3 connection to the file server can also stop answering partway through a transfer. In a place with 62,000 instances
 that held up the whole queue for 60 seconds, including requests to other services. The Windows and Linux
 bundles use Studio's HTTP/2 fallback from the start (`DFIntHttp3ConnectionRaceLostLimit` set to 0).
 
@@ -1584,8 +1584,8 @@ a renderer.
   512 KiB, leaving 2 KiB for the header and spare space. With 16 KiB pages it fit 31 and left 16 KiB.
   A few long-lived buffers can keep a whole page alive, so some buffers use smaller pages.
   Single large objects and pages allocated after startup keep their usual page sizes.
-  Compared with smaller pages for just two kinds of buffer, two pairs of Solo tests in Miner's Haven
-  on Windows Server 2025 averaged 899 MiB of private memory at 14 seconds, down from 903. The change
+  Compared with smaller pages for just two kinds of buffer, two pairs of Solo tests in a place
+  with 62,000 instances on Windows Server 2025 averaged 899 MiB of private memory at 14 seconds, down from 903. The change
   in an empty place under Wine was small. Eight separate players averaged 274 MiB of anonymous memory
   and swap at 30 seconds, down from 275.
   On Studio 7511605, the editor and separate players group coroutines and initial stacks by size.
@@ -1796,7 +1796,7 @@ a renderer.
   | its player | 299 to 311 | 293 to 300 |
 
 - A server kept two buffers for each object it could send to a player, even objects out of streaming range.
-  In a Solo in Miner's Haven there were 53,447 pairs of 160 bytes per buffer, 16.3 MiB in all. Most were empty.
+  In a Solo in a place with 62,000 instances there were 53,447 pairs of 160 bytes per buffer, 16.3 MiB in all. Most were empty.
   The server now makes buffers as needed, the way it does for an object outside its replication table
   (`pools.rs`, `RENIUM_ENGINE_OFF=room`). This saves the pair once per object in a test, however many players join.
 - Roblox sends the settings of all its programs, 30,000, and Studio doesn't know 22,000 of them. The engine keeps an
@@ -1813,7 +1813,7 @@ a renderer.
   IDs through save and reopen after cloning and undoing edits.
 - A part's physics primitive and its body each take a 768-byte block in stock Studio. Loading a place
   creates the parts before it sets `Anchored`, which frees most bodies. Giving primitives their own pages releases
-  whole pages of bodies. With Studio 7511605 and Miner's Haven, private memory on Windows dropped from 382
+  whole pages of bodies. With Studio 7511605 and a place with 62,000 instances, private memory on Windows dropped from 382
   to 349 MiB in Edit, 893 to 886 in Solo and 1,724 to 1,644 across Edit, the server and two players.
   On Linux, anonymous memory plus swap fell from 340 to 333, 805 to 801 and 1,501 to 1,452 MiB.
 - The physics engine groups nearby parts in cells. For 48-byte records, a 1,152-byte block used to
@@ -1950,7 +1950,7 @@ Compared by one probe place in normal Studio, the normal app and this mode.
 
 ## Measured
 
-Summing the memory of several headless Studios can count shared pages many times. In Miner's Haven with four players,
+Summing the memory of several headless Studios can count shared pages many times. In a place with 62,000 instances and four players,
 summing the Linux processes' resident memory gave 3,979 MiB. Charging each process its share of each page gave
 2,543 MiB. The figures below are for the engines alone, 30 seconds after the last editor or player was ready.
 The first three rows are editors alone. Each test includes one editor, a server and one process per player.
@@ -1958,17 +1958,17 @@ The first three rows are editors alone. Each test includes one editor, a server 
 | Together, in MiB | Windows private bytes | Linux anonymous plus swap | Linux proportional including swap |
 |---|---:|---:|---:|
 | Four empty places | 430 | 349 | 450 |
-| Four copies of Miner's Haven | 1,570 | 1,428 | 1,596 |
+| Four copies of a place with 62,000 instances | 1,570 | 1,428 | 1,596 |
 | Four different games | 1,321 | 1,188 | 1,334 |
 | Empty place, four players | 1,516 | 1,304 | 1,580 |
 | Empty place, eight players | 2,808 | 2,432 | 2,675 |
-| Miner's Haven, four players | 2,691 | 2,405 | 2,543 |
+| 62,000 instances, four players | 2,691 | 2,405 | 2,543 |
 
 One run each on Studio 7511605. Linux under Wine
 reports the last two columns as RssAnon + VmSwap and Pss + SwapPss. The latter includes a share of mapped files.
 On Windows the four extra players in the empty place added 1,292 MiB, including 40 MiB of growth in the server.
 
-Of the private memory on Windows, about 149 MiB in the four copies of Miner's Haven matched data already in another
+Of the private memory on Windows, about 149 MiB in the four copies of one place matched data already in another
 editor, against 23 MiB for the four different games. We compared whole 4 KiB pages, leaving out empty pages and
 repeats within one process. Two matching pages may still need separate copies when the engine writes to them.
 

@@ -367,7 +367,7 @@ that it is on view. The dialog waits for the picture of its spinner first, up to
 A label in `RobloxPluginGuiService` therefore counts as loaded.
 
 Old collision shapes are converted ahead as on Windows (see "Meshes that an older Studio
-saved" in `HEADLESS.md`), by `convertShapes` in `view.mm`. In Miner's Haven the 449
+saved" in `HEADLESS.md`), by `convertShapes` in `view.mm`. In a place with 62,000 instances the 449
 shapes of 1,476 meshes took Studio 1.6 s, and take 0.12 s here. Every mesh got the same
 shape, mass and inertia as from Studio's own conversion.
 
@@ -376,8 +376,8 @@ every font on the Mac for a family it does not have, 0.06 to 0.37 s. `prepare.sh
 file of each, and `FFlagStudioLoadInBuilderSans` makes Studio load the first.
 
 These changes together, in turns with the kit before on the M1 Pro, middle of the openings:
-Miner's Haven 5.0 to 3.1 s and a small game 2.5 s both times (five each), and while Roblox refused
-the settings Miner's Haven 7.8 to 4.0 s, the small game 7.8 to 2.1 s and a second big one 6.4 to 3.3 s (three
+a place with 62,000 instances 5.0 to 3.1 s and a small game 2.5 s both times (five each), and while Roblox refused
+the settings the same place 7.8 to 4.0 s, the small game 7.8 to 2.1 s and a second big one 6.4 to 3.3 s (three
 or four each). The footprint stayed the same.
 
 A script that reads an object becomes Studio's current script until its run ends. Luau already
@@ -428,7 +428,7 @@ For file transfers the Mac uses Studio's own HTTP/2 fallback from the start,
 as on Windows and Linux. In a test copy of 0.751.0.7511605 with an empty
 asset cache, the test stopped delivering replies on one HTTP/3 connection
 after 95 packets. Studio started no other web request for 60.0 seconds.
-Miner's Haven opened in 64.7 seconds, compared with 3.7 on a healthy
+A place with 62,000 instances opened in 64.7 seconds, compared with 3.7 on a healthy
 connection. With `DFIntHttp3ConnectionRaceLostLimit` set to zero, Studio
 made no HTTP/3 attempt and opened the place in 4.1 seconds under the same
 test. Solo and the first client picture succeeded in all three runs.
@@ -842,7 +842,7 @@ that held nothing else:
   Studio hands out again. When it runs out of memory, it empties these stores with a
   function of its own. Rodium calls that function at rest.
 
-Miner's Haven went on growing after that, by about 0.6 MiB a test. A recorder that also kept
+The place with 62,000 instances went on growing after that, by about 0.6 MiB a test. A recorder that also kept
 what the blocks held showed why:
 
 - The game asks what its passes cost. If a test ended before the answer was there, Studio's
@@ -869,15 +869,15 @@ the removal of the standard undo history and used a temporary file for sounds.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | The second game | before | 575 | 612 | 636 | 647 | 662 | | |
 | | now | 493 | 517 | 531 | 539 | 544 | 548 | |
-| Miner's Haven | before | 434 | 472 | 488 | 492 | | | |
+| 62,000 instances | before | 434 | 472 | 488 | 492 | | | |
 | | now | 374 | 404 | 415 | 413 | 420 | 422 | 427 |
 | The small game | before | 170 | 207 | 226 | 233 | 245 | | |
 | | now | 171 | 198 | 214 | 220 | 225 | 222 | |
 
 What still comes with each test is what Studio keeps a limited number of, such as its latest
 1,000 session changes, and telemetry until it is sent. The first tests also leave pages that
-are less than an eighth full, about one for each thread and size of block: 377 once Miner's
-Haven is open, 1,223 after 5 tests and 1,360 after 20.
+are less than an eighth full, about one for each thread and size of block: 377 once the place
+with 62,000 instances is open, 1,223 after 5 tests and 1,360 after 20.
 
 ## What a finished game holds once it is open
 
@@ -893,7 +893,7 @@ changes under "What tests of finished games left":
 | --- | --- | --- | --- | --- | --- |
 | The second game | before | 654 | 690 | 712 | 732 |
 | | now | 575 | 611 | 632 | 648 |
-| Miner's Haven | before | 488 | 525 | 544 | 548 |
+| 62,000 instances | before | 488 | 525 | 544 | 548 |
 | | now | 434 | 472 | 488 | 492 |
 
 "Now" also has a change by which Studio itself, not a connection for each object, tells
@@ -912,7 +912,7 @@ Linux do. Opening a place with duplicate IDs still fails. IDs survive saving and
 Studio could end when Undo brought back a union, in ordinary Studio too: it asked an
 object that was not in the place yet for its part of the physics. It now goes without.
 
-Studio decodes most sounds when it opens a place, 36 MiB in Miner's Haven and
+Studio decodes most sounds when it opens a place, 36 MiB in the place with 62,000 instances and
 44 in the second game. Rodium keeps the decoded samples in memory in Edit
 and in every test. Earlier builds wrote large buffers to a temporary file.
 The footprints above were measured with that file.
@@ -925,7 +925,7 @@ at a loop point, gives the mixer a private page. After ten seconds each process
 drops its lookup table and the unused pages. If the Mac cannot pass the memory
 to a child, Studio uses that child's own buffers throughout.
 
-On the M1 Pro with 7511605 and Miner's Haven, after dropping the table, the
+On the M1 Pro with 7511605 and the place with 62,000 instances, after dropping the table, the
 server shared 2,163 of these 16 KiB pages. Each of two players shared 2,249
 and had five private pages. Together that avoided 104 MiB of duplicate samples.
 In two tests the players set different loop regions on the same sound, played
@@ -955,7 +955,7 @@ Studio streams long sounds from a file each, 110 MB in the second game, and writ
 server and for the client of every test, though Edit's files hold the same. Rodium gives
 the file that is there a second name instead. Three tests in it wrote 798 MB to the
 disk before, opening the place included, and 181 now. As many sounds were loaded in both.
-Miner's Haven has only three such sounds, so nothing changed there.
+The place with 62,000 instances has only three such sounds, so nothing changed there.
 
 The local server and players run in separate processes. They can look up
 the name of each long sound in the private session folder's extended
@@ -1129,7 +1129,7 @@ Explorer. Its first request for a parent's children reads the current list from 
 Rodium waits for that request unless something listens to the parent's children or Studio
 already has a copy of the child to update. This leaves the game's objects and events alone.
 
-On the M1 Pro with 7511605 and Miner's Haven, eight seconds into Solo, the physical footprint
+On the M1 Pro with 7511605 and a place with 62,000 instances, eight seconds into Solo, the physical footprint
 fell from 1,389 to 975 MiB. In the same pair of runs with a server and two players, the players
 averaged 535 MiB each, down from 1,060. The editor and server together took 864 MiB, down from 880.
 

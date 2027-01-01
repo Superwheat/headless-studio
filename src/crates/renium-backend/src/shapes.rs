@@ -1,6 +1,6 @@
 //! Meshes that an older Studio saved have collision shapes in an old format. Studio converts them
 //! as it reads a place, mesh after mesh on one thread, and stops after three seconds. What is left
-//! then it converts again for every test. Miner's Haven has 1,476 such meshes and 449 shapes. Here
+//! then it converts again for every test. One place has 1,476 such meshes and 449 shapes. Here
 //! each shape is converted once, on several threads, and Studio gets the result for every mesh.
 use crate::task::{Local, completes};
 use crate::{frame::detour, luau::language::given_by, speed::Speed, trace::line};
