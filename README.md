@@ -1,6 +1,11 @@
 <div align="center">
 
-# Rodium
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo/rodium-white.svg">
+    <img src=".github/assets/logo/rodium-black.svg" width="420" alt="Rodium">
+  </picture>
+</h1>
 
 **Roblox Studio's own engine without a window. JSON lines and MCP on Windows, Linux, and Apple silicon.**
 
