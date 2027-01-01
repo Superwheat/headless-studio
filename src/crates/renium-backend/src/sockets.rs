@@ -64,7 +64,8 @@ struct Port {
     /// The only one it sends to and hears, if it is connected.
     peer: Option<Address>,
     queue: VecDeque<(Address, Box<[u8]>)>,
-    inbox: Option<relay::Inbox>,
+    inbox: VecDeque<relay::Inbox>,
+    socket_first: bool,
     /// How much waits in `queue`, and what the socket may hold.
     held: usize,
     room: usize,
@@ -178,6 +179,21 @@ unsafe fn address(at: *const SOCKADDR, len: i32) -> Option<Address> {
     (at.sin_family == AF_INET && at.sin_port != 0).then_some((ip, at.sin_port))
 }
 
+/// On a bound socket an empty read gets WSAEWOULDBLOCK. Before connect binds the
+/// client it gets WSAEINVAL and Studio stops listening. For an unknown address,
+/// check for a read event on this socket, leaving the shared event alone.
+fn may_read(socket: SOCKET, at: Option<Address>) -> bool {
+    if at.is_some() {
+        return true;
+    }
+    let mut events = WSANETWORKEVENTS::default();
+    // SAFETY: a watched socket.
+    unsafe {
+        WSAEnumNetworkEvents(socket, 0, &mut events) == 0
+            && events.lNetworkEvents & FD_READ as i32 != 0
+    }
+}
+
 impl Loop {
     /// Something is there for the loop.
     fn rouse(&self) {
@@ -208,7 +224,7 @@ impl Loop {
     /// Winsock may have something for each of its sockets.
     fn look_outside(&'static self, ports: &mut [Port]) {
         for p in ports.iter_mut().filter(|p| std::ptr::eq(p.of, self)) {
-            p.outside = true;
+            p.outside |= may_read(p.socket, p.at);
         }
     }
 
@@ -236,16 +252,18 @@ impl Loop {
         }
         // Another loop had it.
         ports.retain(|p| p.socket != socket);
+        let at = name(socket, getsockname);
         ports.push(Port {
             socket,
             of: self,
-            at: name(socket, getsockname),
+            at,
             peer: name(socket, getpeername),
             queue: VecDeque::new(),
-            inbox: None,
+            inbox: VecDeque::new(),
+            socket_first: false,
             held: 0,
             room: (ask(SO_RCVBUF).unwrap_or(0) as usize).max(LARGEST),
-            outside: true,
+            outside: may_read(socket, at),
             came: [0; 2],
         });
         true
@@ -315,18 +333,17 @@ pub unsafe fn select(
     }
 }
 
-/// Before either kind of wait, return delivery to Winsock. A datagram published
+/// Arm the wake event or return delivery to Winsock. A datagram published
 /// before that must be read here instead of going to sleep.
-fn before_wait(wanted: &[SOCKET]) -> bool {
-    ports().iter().any(|p| {
-        wanted.contains(&p.socket)
-            && (!p.queue.is_empty() || p.inbox.as_ref().is_some_and(relay::Inbox::pause))
-    })
+fn before_wait(wanted: &[SOCKET], arm: fn(&relay::Inbox) -> bool) -> bool {
+    ports()
+        .iter()
+        .any(|p| wanted.contains(&p.socket) && (!p.queue.is_empty() || p.inbox.iter().any(arm)))
 }
 
 impl Port {
     fn queued(&self) -> bool {
-        !self.queue.is_empty() || self.inbox.as_ref().is_some_and(relay::Inbox::pending)
+        !self.queue.is_empty() || self.inbox.iter().any(relay::Inbox::pending)
     }
 }
 
@@ -367,7 +384,7 @@ impl Loop {
             });
             self.state.store(WAITS, SeqCst);
             // Whoever put something there before that did not set the event.
-            let there = self.woken.load(SeqCst) || before_wait(&wanted[1..]);
+            let there = self.woken.load(SeqCst) || before_wait(&wanted[1..], relay::Inbox::sleep);
             // SAFETY: events of ours.
             let r = if there {
                 WAIT_OBJECT_0
@@ -399,7 +416,7 @@ impl Loop {
         unsafe {
             let wanted = sockets(read)[1..].to_vec();
             self.state.store(SELECTS, SeqCst);
-            let there = self.woken.swap(false, SeqCst) || before_wait(&wanted);
+            let there = self.woken.swap(false, SeqCst) || before_wait(&wanted, relay::Inbox::pause);
             let at_once = TIMEVAL {
                 tv_sec: 0,
                 tv_usec: 0,
@@ -623,26 +640,45 @@ unsafe extern "system" fn recv_from(
     // SAFETY: the caller's own arguments.
     unsafe {
         let ours = overlapped.is_null() && !got.is_null() && !flags.is_null() && *flags == 0;
+        let deliver = |at, data: &[u8]| {
+            let parts = std::slice::from_raw_parts(parts, count as usize);
+            hand_out(data, at, parts, got, from, from_len)
+        };
+        let player = |p: &mut Port, i: usize| {
+            // The server hears all players on one socket. Give each a turn.
+            let r = p.inbox[i].pop(deliver);
+            p.inbox.rotate_left(i + 1);
+            p.socket_first = p.outside;
+            p.came[1] += u64::from(r == 0);
+            r
+        };
+        let mut pending = None;
         if ours && let Some(p) = ports().iter_mut().find(|p| p.socket == socket) {
-            let deliver = |at, data: &[u8]| {
-                let parts = std::slice::from_raw_parts(parts, count as usize);
-                hand_out(data, at, parts, got, from, from_len)
-            };
             if let Some((at, data)) = p.queue.pop_front() {
                 p.held -= data.len();
                 return deliver(at, &data);
             }
-            if let Some(r) = p.inbox.as_mut().and_then(|rx| rx.pop(deliver)) {
-                p.came[1] += u64::from(r == 0);
-                return r;
-            }
-            if !p.outside {
+            if let Some(i) = p.inbox.iter().position(relay::Inbox::pending) {
+                let checking = p.inbox[i].check_socket(p.came[1]);
+                if !(checking || p.socket_first && p.outside) {
+                    return player(p, i);
+                }
+                // A fallback on this socket can belong to any player.
+                if let Some(j) = p.inbox.iter().position(relay::Inbox::before_fallback) {
+                    return player(p, j);
+                }
+                pending = Some(p.inbox[i].src);
+                if checking {
+                    p.inbox.rotate_left(i + 1);
+                }
+            } else if !p.outside {
                 WSASetLastError(WSAEWOULDBLOCK);
                 return SOCKET_ERROR;
             }
             // For what comes after this Winsock sets the event. The loop can hear that before this
             // thread is back here, and nobody tells it twice.
             p.outside = false;
+            p.socket_first = false;
         }
         let genuine: RecvFrom = std::mem::transmute(RECV_FROM.load(Acquire));
         let r = genuine(
@@ -659,6 +695,13 @@ unsafe extern "system" fn recv_from(
             }
             if let Some(p) = ports().iter_mut().find(|p| p.socket == socket) {
                 p.outside |= error != WSAEWOULDBLOCK;
+                // This empty read only covers packets published before it began.
+                if error == WSAEWOULDBLOCK
+                    && let Some(src) = pending
+                    && let Some(i) = p.inbox.iter().position(|rx| rx.src == src && rx.pending())
+                {
+                    return player(p, i);
+                }
                 p.came[1] += u64::from(r == 0);
                 if r == 0
                     && !from.is_null()
@@ -719,9 +762,7 @@ unsafe extern "system" fn connect(socket: SOCKET, to: *const SOCKADDR, len: i32)
         if let Some(p) = ports().iter_mut().find(|p| p.socket == socket) {
             p.peer = name(socket, getpeername);
             p.at = name(socket, getsockname);
-            if p.inbox.as_ref().is_some_and(|rx| !rx.matches(p)) {
-                p.inbox = None;
-            }
+            p.inbox.retain(|rx| rx.matches(p.at, p.peer));
         }
         r
     }
@@ -1119,6 +1160,21 @@ mod tests {
             over.store(1, SeqCst);
             assert_eq!(n, 5000);
         });
+        p.close();
+    }
+
+    #[test]
+    fn an_unbound_socket_is_never_readable() {
+        let mut p = Poller::new(1);
+        settle(&p);
+        // SAFETY: a new UDP socket, owned by the poller.
+        let s = unsafe { socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP) };
+        assert_ne!(s, INVALID_SOCKET);
+        p.reads.push(unsafe { UdpSocket::from_raw_socket(s as _) });
+        assert_eq!(p.select(0), (vec![], 0));
+        let to = p.reads[0].local_addr().unwrap();
+        p.wake.send_to(b"hi", to).unwrap();
+        assert_eq!(p.select(10_000), (vec![0], 1));
         p.close();
     }
 

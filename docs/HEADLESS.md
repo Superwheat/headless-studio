@@ -2003,8 +2003,14 @@ memory portion of Linux PSS by a further 36 MiB in Solo and 65 MiB with two play
 
 Each texture is created once per renderer when needed. In an Edit scene with three point lights under
 Wine, switching from quality level 1 to 21 with both textures deferred took a median 147 ms for the
-first picture with shadows, up from 80 ms. Medians for later pictures were 61 and 66 ms. Set
-`RENIUM_ENGINE_OFF=shadow-atlas` to allocate both textures at creation again.
+first picture with shadows, up from 80 ms. Medians for later pictures were 61 and 66 ms.
+
+Rodium also defers the 3072 × 2176 local shadow atlas (51 MiB). In one place on Linux, median
+shared memory during four 270-frame recordings in Play fell from 306 to 179 MiB. Recording
+960 × 640 at 30 fps took 10.29 and 10.19 seconds on average. In two 180-frame recordings
+after returning to Edit, the median rose from 320 to 335 MiB. These are `Pss_Shmem` readings
+from the engine's `/proc/PID/smaps_rollup`. They fall outside the `private_mb` shown by `status`.
+Set `RENIUM_ENGINE_OFF=shadow-atlas` to allocate the textures at creation again.
 
 On the Windows and Linux software renderers, Studio uploads changed rows of its glyph atlases
 directly from the pixels it already holds. This saves two staging textures per atlas, 24 MiB

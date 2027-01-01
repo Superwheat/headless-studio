@@ -9,6 +9,8 @@ releases of itself, on Windows, Linux and the Mac. It fetches them while a place
   loaded at low priority, and a load that was cut off goes on where it stopped.
 - On Windows and the Mac it also looks when an open or the sign-in fails, at most once in five minutes, because a newer release may
   have the repair. Your copies of Studio stay as they are. On Linux the look never depends on an open that works.
+- On the Mac such a repair keeps one verified Studio download beside the current copy, so further attempts do not load the 600 MB
+  again. Each trial checks Roblox's signature and the version once more, and the download goes when its copy of Studio is replaced.
 - The new release then runs `--try` by itself. It edits a temporary place with Luau, saves it as XML and binary, opens the binary
   in a fresh engine, runs Luau on the server and the client in Play Solo, stops, and checks for the edit. Only a release that passes
   takes over, at the next start. Otherwise the one that works stays, says so in the `output` of the next `open`, and tries again

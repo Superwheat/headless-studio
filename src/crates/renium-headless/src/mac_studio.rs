@@ -639,9 +639,20 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
     assert!(session.notice("run", true).is_none());
 }
 
+#[cfg(test)]
+fn check_preparation(check: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../mac/headless/prepare.sh");
+    let status = Command::new("/bin/bash")
+        .current_dir(temp.path())
+        .args(["-euc", check, script])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn a_refusal_can_skip_two_outdated_studios() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../mac/headless/prepare.sh");
     let check = r#"
         eval "$(sed -n '/^fine()/,/^}/p; /^choose()/,/^}/p' "$0")"
         RENIUM_REFUSED=0.750.0.7502041 TMPDIR=stage
@@ -652,11 +663,32 @@ fn a_refusal_can_skip_two_outdated_studios() {
         cut=0; choose; test "$selected" = stage/loaded.noindex/RobloxStudio.app
         cut=1; choose; test "$selected" = /Applications/RobloxStudio.app
     "#;
-    let status = Command::new("/bin/bash")
-        .args(["-euc", check, script])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    check_preparation(check);
+}
+
+#[test]
+fn repeated_repairs_reuse_only_a_valid_download_of_the_same_upload() {
+    let check = r#"
+        eval "$(sed -n '/^load()/,/^}/p' "$0")"
+        RENIUM_TRY=1 RENIUM_REFUSED=1 requests=0
+        download() { ((++requests)); echo "$2" > "$3"; }
+        unpack() { [[ $(<"$1") == "$3" ]]; }
+        mkdir now
+        trial() {
+            dst="$1/engine"
+            TMPDIR=$dst
+            mkdir -p "$dst"
+            load "version-$2" 2
+        }
+        trial one a; trial two a
+        [[ $requests == 1 ]]
+        echo broken > now/.studio-version-a.zip
+        trial three a
+        [[ $requests == 2 ]]
+        trial four b
+        [[ $requests == 3 && ! -e now/.studio-version-a.zip ]]
+    "#;
+    check_preparation(check);
 }
 
 #[test]

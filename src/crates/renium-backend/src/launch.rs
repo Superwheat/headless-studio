@@ -826,7 +826,7 @@ fn early_player(command: &str) -> Option<(u8, PROCESS_INFORMATION, bool)> {
     let (number, Early(player, mut told)) = waiting.pop_front()?;
     let mut command = command.to_owned();
     crate::patch::source::send(player.hProcess, &mut command, Some(waiting.is_empty()));
-    crate::sockets::relay::offer(player.hProcess, &mut command);
+    crate::sockets::relay::offer(&player, &mut command);
     drop(waiting);
     Some((number, player, told.write_all(command.as_bytes()).is_ok()))
 }
@@ -1345,23 +1345,24 @@ pub(crate) fn duplicate(
     access: u32,
     inherit: BOOL,
 ) -> Result<HANDLE, String> {
+    let here = unsafe { GetCurrentProcess() };
+    duplicate_from(here, handle, target, access, inherit)
+}
+
+pub(crate) fn duplicate_from(
+    source: HANDLE,
+    handle: HANDLE,
+    target: HANDLE,
+    access: u32,
+    inherit: BOOL,
+) -> Result<HANDLE, String> {
     let mut out = std::ptr::null_mut();
     let options = if access == 0 {
         DUPLICATE_SAME_ACCESS
     } else {
         0
     };
-    let ok = unsafe {
-        DuplicateHandle(
-            GetCurrentProcess(),
-            handle,
-            target,
-            &mut out,
-            access,
-            inherit,
-            options,
-        )
-    };
+    let ok = unsafe { DuplicateHandle(source, handle, target, &mut out, access, inherit, options) };
     if ok == 0 {
         return Err(format!(
             "DuplicateHandle: {}",
@@ -1813,6 +1814,8 @@ fn watch(role: PlayRole, child: Arc<OwnedHandle>) {
             WaitForSingleObject(process, 5000);
         }
         if role == PlayRole::Client {
+            let clean = GetExitCodeProcess(process, &mut code) != 0 && code == 0;
+            crate::sockets::relay::leave(GetProcessId(process), clean);
             PEERS
                 .lock()
                 .unwrap()

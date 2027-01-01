@@ -8,7 +8,11 @@ use crate::d3d::Owned;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
-static TEXTURES: [Texture; 2] = [Texture::new(4096, 7680), Texture::new(2080, 2080)];
+static TEXTURES: [Texture; 3] = [
+    Texture::new(4096, 7680),
+    Texture::new(3072, 2176),
+    Texture::new(2080, 2080),
+];
 const KEYS: [Guid; 2] = [
     guid(0x1e185ba2, 0xe7ee, 0x4aad, 0xa8684ad205dce803),
     guid(0xcaaa1baf, 0xed74, 0x4129, 0x8b39e4f6db4c04b3),

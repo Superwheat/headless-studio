@@ -19,19 +19,24 @@ local rounded = if step == 1 then 1 elseif step == 10 then 21 else step * 2
 if level.Value == rounded then return end
 
 local run = game:GetService("RunService")
-local watch, before, expires
-run.PreRender:Once(function() expires = os.clock() + 1 end)
+local watch, before, frames
+-- A busy client can spend a whole second in the first frame, before
+-- Studio has even copied the slider. Count startup frames instead.
+run.PreRender:Once(function() frames = 60 end)
 local function keepLevel()
 	local now = rendering.QualityLevel
 	local moved = if native then user.SavedQualityLevel.Value ~= step else user.GraphicsQualityLevel ~= slider
-	if (expires and os.clock() >= expires) or moved or (now ~= level and now.Value ~= rounded) then
+	if frames == 0 or moved or (now ~= level and now.Value ~= rounded) then
 		watch:Disconnect()
 		before:Disconnect()
 	elseif now.Value == rounded then
 		rendering.QualityLevel = level
 	end
 end
-watch = run.Heartbeat:Connect(keepLevel)
+watch = run.Heartbeat:Connect(function()
+	if frames then frames -= 1 end
+	keepLevel()
+end)
 -- The client also copies the slider after rendering. A script resuming
 -- from task.wait() can read that copy before Heartbeat listeners run.
 before = run.PreAnimation:Connect(keepLevel)

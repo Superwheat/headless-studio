@@ -100,19 +100,44 @@ tell() {
     done
 }
 
-# Load a released Studio from Roblox, as Studio's own installer does.
-load() {
-    local folder=$1 at="$TMPDIR/loaded.noindex" telling came=0
+download() {
+    local telling came=0
     echo "Loading Roblox Studio $2, about 600 MB."
-    mkdir "$at"
-    tell "$at/app.zip" &
+    tell "$3" &
     telling=$!
     disown
-    bring "https://setup.rbxcdn.com/mac/arm64/$folder-RobloxStudioApp.zip" "$at/app.zip" || came=$?
+    bring "https://setup.rbxcdn.com/mac/arm64/$1-RobloxStudioApp.zip" "$3" || came=$?
     kill $telling
-    ((came == 0)) && ditto -xk "$at/app.zip" "$at" && rm "$at/app.zip" &&
+    return "$came"
+}
+
+unpack() {
+    ditto -xk "$1" "$2" &&
         codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "2CFABCH843"' \
-            "$at/RobloxStudio.app" && [[ $(version "$at/RobloxStudio.app") == "$2" ]]
+            "$2/RobloxStudio.app" && [[ $(version "$2/RobloxStudio.app") == "$3" ]]
+}
+
+load() {
+    local at="$TMPDIR/loaded.noindex" saved= current
+    if [[ -n ${RENIUM_TRY:-} ]]; then
+        # A failed open can mean the person is signed out. A repair must still be
+        # tried again, but need not fetch the same 600 MB for every trial. The
+        # updater holds .copying and retires the current copy after a good open.
+        current="$dst/../../now"
+        [[ -d $current ]] || current=$here
+        saved="$current/.studio-$1.zip"
+        if [[ -f $saved ]]; then
+            unpack "$saved" "$at" "$2" && return
+            rm -rf "$at"
+        fi
+        rm -f "$current"/.studio-version-*.zip
+    fi
+    mkdir "$at" && download "$1" "$2" "$at/app.zip" &&
+        unpack "$at/app.zip" "$at" "$2" || return 1
+    if [[ -n $saved && -n ${RENIUM_REFUSED:-} ]]; then
+        mv "$at/app.zip" "$saved" || true
+    fi
+    rm -f "$at/app.zip"
 }
 
 # The release checks also need the unmodified, verified app for the next build.
