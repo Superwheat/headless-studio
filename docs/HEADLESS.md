@@ -780,6 +780,16 @@ drivers, consoles and Wine server, that was 14.5 and 45.9 GiB. While playing bef
 engines used about 45 processors. Larger places or pictures can need more. Check the system limits too.
 Together these processes had over 14,000 threads. The Wine server alone had over 150,000 open file descriptors.
 
+We repeated the Linux test at the default 1920×1080. All 150 pictures took 94 seconds together.
+The engines alone used 47.5 GiB in Play before the pictures.
+
+On Windows with 64 logical processors and 192 GiB of RAM, the same 150 places passed all the checks.
+Opening up to 24 at a time took 33 seconds. Starting up to 30 Solo tests at a time took 40 seconds.
+With all 150 games running, we took one 640×360 picture per game in 25 seconds, up to 12 at a time.
+During the pictures the median game clock ran at 99% of real time and the slowest at 68%.
+The engines and drivers together used 17.2 GiB of private committed memory in Edit and 50.4 GiB
+after ten seconds in Play. Before the pictures, the engines used about 43 processors.
+
 All programs of a Windows session stand in one line for every call to its window system, and Studio's main thread
 made such calls all the time it was awake: for each wake-up, timer and look for messages. Of 240 engines that got a
 command at the same moment, some 140 did not answer within 45 seconds. A headless engine now keeps what it tells its own

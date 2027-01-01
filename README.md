@@ -152,7 +152,7 @@ rodium < example.jsonl
 
 - **MCP server:** use `rodium` as both the server name and the command. It uses stdin and stdout. A single-frame `capture` returns the PNG inline.
 - **Local port (`rbx` / multiple clients):** `rodium --listen port.json`.
-- **Several places:** start one `rodium` process per place. On one Linux machine we ran 150 small places in Solo Play at the same time. [How to do it](docs/HEADLESS.md#several-places-at-once).
+- **Several places:** start one `rodium` process per place. We ran 150 small places in Solo Play at once on a single Linux machine and repeated the test on Windows. [How to do it](docs/HEADLESS.md#several-places-at-once).
 - **Several accounts:** `rodium --add-account` signs in another Roblox account beside the first. `rodium --account NAME` works as the one you choose. Each place has its own, so several can work at the same time. [More](docs/HEADLESS.md#several-accounts).
 - **Options:** `rodium --help`.
 
