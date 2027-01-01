@@ -3,6 +3,8 @@
 # The first start fetches Roblox Studio from Roblox and prepares it on this machine; later starts open at once.
 # Newer builds that it fetches of itself lie in $B, each whole, as $B/N; whichever is started gives way to the newest. docs/updates.md
 set -o pipefail; SELF=$(readlink -f "$0"); H=${SELF%/*} DATA=${XDG_DATA_HOME:-$HOME/.local/share}; D=$DATA/renium-studio SETUP=$H/lib/renium-setup
+# Wine can start this script but refuses the statically linked renium-setup.
+if [ "$1" = --players ]; then shift; exec "$SETUP" players "$@"; fi
 unset DISPLAY WAYLAND_DISPLAY
 # Bound setup, including a lock held by another stalled start.
 # An open headless session has its own lifetime.
@@ -50,14 +52,34 @@ update() { local n; room 3000000 || return 4
   $LIMIT "$SETUP" update "$D" "$H" "$1" 2>> "$LOG" | tee "$D/update.$$"; n=$(tail -n 1 "$D/update.$$" | grep -x '[0-9]*'); rm -f "$D/update.$$"; [ -n "$n" ] && [ ! -e "$B/$n/ready" ] || return 0
   [ ! -s "$D/studio/current" ] || ! same_wine "$B/$n" || "$B/$n/renium-headless" --make-ready > /dev/null || return 1; : > "$B/$n/ready"; }
 
-# The newest build that has saved and reopened a place, also when somebody installed the same one again: it has its copy of Studio already. A new one tries that by itself before anybody depends on it, at most once a day:
-# while the one before works, or here, when nothing is open and it brings another Wine.
+# Try a new build in the background, at most once a day. Only one waiter per build.
 try() { [ -e "$1/ready" ] && [ ! -e "$1/unfit" ] && ! works "$1" && ! lately "$1/tried" && wanted || return
-  # A trial can itself ask for --other. Give up the background update lock after claiming the trial.
+  if ! same_wine "$1"; then
+    # Leave update.lock free for --other while the last session and its Wine services finish.
+    exec 6<> "$1/ready"; flock -n 6 || return
+    exec 9>&-
+    ( flock 8 ) 8> "$D/run.lock" || return
+    # A start that got here first keeps its Wine. Otherwise finish the trial before it chooses a build.
+    exec 5> "$D/switch.lock"
+    flock -n 5 && ! running && [ "$(builds | head -n 1)" = "${1##*/}" ] && wanted || return
+  fi
   : > "$1/tried"; exec 9>&-
-  nice -n 15 "$1/renium-headless" --try < /dev/null >&2 && : > "$1/worked-headless"; }
-if [ "$1" != --other ] && ! fetched; then for n in $(builds); do b=$B/$n; [ "$n" -ge "$(number "$H")" ] && [ -x "$b/renium-headless" ] && [ ! -e "$b/unfit" ] || continue
-  same_wine "$b" || { ! running && { works "$b" || try "$b"; }; } || continue; ! works "$b" || exec "$b/renium-headless" "$@"; done; fi
+  if nice -n 15 "$1/renium-headless" --try < /dev/null >&2 5>&- 6>&-; then
+    : > "$1/worked-headless"
+  elif ! same_wine "$H"; then
+    # Put the working Wine back before the next start.
+    exec 9> "$D/setup.lock"; setup_lock 9 || return
+    wine_folder; finish_wine
+  fi
+}
+if [ "$1" != --other ] && { ! fetched || works "$H"; }; then
+  case $1 in --help|-h|--version) ;; *) exec 5<> "$D/switch.lock"; setup_lock -s 5 || exit 1;; esac
+  for n in $(builds); do
+    b=$B/$n; [ "$n" -ge "$(number "$H")" ] && [ "$b" != "$H" ] && [ -x "$b/renium-headless" ] && [ ! -e "$b/unfit" ] && works "$b" || continue
+    same_wine "$b" || ! running || continue
+    exec "$b/renium-headless" "$@"
+  done
+fi
 
 # Give installations on PATH the new command too. The old starter follows future updates.
 bin=$HOME/.local/bin
@@ -84,7 +106,11 @@ export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-4} MALLOC_MMAP_THRESHOLD_=${MALLOC_M
 [[ :$GLIBC_TUNABLES: == *:glibc.malloc.tcache_count=* ]] ||
   export GLIBC_TUNABLES=${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.malloc.tcache_count=0
 # Without a card our own driver draws, not the system's, which may have none or one with errors; unless the person has chosen a driver.
-[ -n "$VK_ICD_FILENAMES$VK_DRIVER_FILES" ] || export RENIUM_LAVAPIPE=$H/lib/lavapipe.json
+if [ -z "$VK_ICD_FILENAMES$VK_DRIVER_FILES" ]; then
+  export RENIUM_LAVAPIPE=$H/lib/lavapipe.json
+  # NVIDIA 580 needs Mesa alongside it for VK_EXT_headless_surface. Older loaders ignore VK_ADD_DRIVER_FILES.
+  export XDG_CONFIG_DIRS=${XDG_CONFIG_DIRS:-/etc/xdg}:$H/lib
+fi
 # Without UTF-8 Wine cannot open a folder with a letter beyond English in its name.
 [ "$(locale charmap 2> /dev/null)" = UTF-8 ] || { unset LC_ALL; export LC_CTYPE=C.UTF-8; }
 # Work without a window: Wine shows none of its own notices, and touches no graphics card.
@@ -113,10 +139,6 @@ if [ -d /run/opengl-driver/share/vulkan/icd.d ] &&
     done
   fi
   [ -z "$loader" ] || export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$loader
-  # NVIDIA 580 needs Mesa alongside it to advertise VK_EXT_headless_surface.
-  if [ -n "$RENIUM_LAVAPIPE" ] && [ -e "$drivers/lib/libGLX_nvidia.so.0" ] && [ ! -e "$drivers/lib/libvulkan_lvp.so" ]; then
-    export VK_ADD_DRIVER_FILES=${VK_ADD_DRIVER_FILES:+$VK_ADD_DRIVER_FILES:}$RENIUM_LAVAPIPE
-  fi
 fi
 # Before half a gigabyte is loaded for a system it cannot run on
 same_wine "$H" || wine --version > /dev/null 2>> "$LOG" || {
@@ -208,11 +230,12 @@ first_studio() {
 [ -n "$listener" ] || first_studio
 
 # Wine's folder: made once, and brought up to date when this package's Wine or libraries change. Sign-in and settings live in it and stay.
-C=$WINEPREFIX/drive_c changed=
-if ! same_wine "$H"; then
+wine_folder() {
+  C=$WINEPREFIX/drive_c changed=
+  same_wine "$H" && return
   ! running -w5 || fail "Another version of Rodium is open. Close it and start this one again."
   # Wine runs wineboot --init before the first program. Let that one pass also update an existing folder.
-  step "Getting Rodium ready"; $LIMIT wineserver -w && rm -f "$WINEPREFIX/.update-timestamp" || stopped
+  step "Getting Rodium ready"; $LIMIT wineserver -w && : > "$D/prefix.made" && rm -f "$WINEPREFIX/.update-timestamp" || stopped
   WINEDEBUG=${RENIUM_WINEDEBUG:--all,err+virtual} quietly reg import "$(w "$H/windows/renium.reg")" || {
     grep -qF 'err:virtual:map_image_into_view failed to set' "$LOG" &&
       fail "Linux blocked Wine from running code. Check the drive's noexec setting and look for execmod in the SELinux audit log." "What happened is written in $LOG"
@@ -222,17 +245,21 @@ if ! same_wine "$H"; then
   # Only this brings the folder up to date. Wine by itself would for each build.
   echo disable > "$WINEPREFIX/.update-timestamp" || stopped
   changed=1
-fi
+}
+wine_folder
 [ ${#D} -le 160 ] || { ln -sfn "$D" "$WINEPREFIX/dosdevices/r:" && LONG=1 || stopped; }
 
-ready() {
-[ -z "$listener" ] || first_studio
-if [ -n "$changed" ]; then
+finish_wine() {
+  [ -n "$changed" ] || return 0
   # Studio's own fonts for emoji and for scripts few systems have one for
   read -r V N < "$D/studio/current"; cp -f "$D/studio/Versions/$V"/content/fonts/{TwemojiMozilla,Noto*}.ttf "$C/windows/Fonts/" 2>> "$LOG"
   for u in "$C"/users/*; do case ${u##*/} in Public|Default*) ;; *) L=$u/AppData/Local/Roblox/ClientSettings; mkdir -p "$L"; [ -e "$L/StudioAppSettings.json" ] || cp "$D/studio/ClientSettings/StudioAppSettings.json" "$L/";; esac; done
   echo "$W" > "$D/prefix.made" || stopped
-fi
+}
+
+ready() {
+[ -z "$listener" ] || first_studio
+finish_wine
 # A newer Studio that an earlier start has fetched and prepared takes over, unless Rodium is open; then what is older goes. A .part is a load that was cut off; the next one goes on with it.
 # When the last session has left, its download or preparation can still be writing here.
 exec 6> "$D/update.lock"
@@ -256,14 +283,16 @@ setup_lock -s 8 || stopped; echo "$H" > "$D/open"
 exec 9>&-
 
 # While the person works: is there a newer Studio? It is ready at the next start.
-newer() { local n; lately "$B/looked" || ! wanted || { mkdir -p "$B"; : > "$B/looked"; update "$N"; }; n=$(builds | head -n 1); [ "${n:-0}" -le "$(number "$H")" ] || ! same_wine "$B/$n" || try "$B/$n"; }
+newer() { local n; lately "$B/looked" || ! wanted || { mkdir -p "$B"; : > "$B/looked"; update "$N"; }; n=$(builds | head -n 1); [ "${n:-0}" -le "$(number "$H")" ] || try "$B/$n"; }
 follow() { local v n bad; read -r bad v 2> /dev/null < "$D/studio/unfit"; [ "$v" = "$P" ] || bad=
   fetch newest ${bad:+--have "$bad"} && read -r v n < "$D/studio/newest" && ahead "$n" "$N" && [ "$n" != "$bad" ] && ! made "$v" "$n" || return
   NICE="nice -n 15" prepare "$v" "$n" "" check || ! room 300000 || {
     mkdir -p "$APP/$n"; avoid "$n"
     echo "Rodium could not prepare Studio $n. Continuing with $N." > "$APP/$N/.renium-update"
   }; }
-[ -n "$RENIUM_KEEP_STUDIO" ] || new || ( flock -n 9 || exit; unset answer; follow; newer ) 9> "$D/update.lock" 8>&- > /dev/null 2>&1 &
+if [ -z "$RENIUM_KEEP_STUDIO" ] && ! new; then
+  ( flock -n 9 || exit; unset answer; follow; newer ) 9> "$D/update.lock" 5>&- 8>&- > /dev/null 2>&1 &
+fi
 
 room 20000 || full  # the engine ends at once when it can write nothing
 }

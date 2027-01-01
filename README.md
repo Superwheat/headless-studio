@@ -76,7 +76,7 @@ Run `python docs/benchmarks/chart.py` to regenerate the charts from the [benchma
 | | Rodium | Roblox Headless (early access) |
 | --- | --- | --- |
 | Platforms | Windows x64, Linux x64 (no X / no GPU), macOS arm64 | No Linux |
-| Multiplayer tests | Server + up to 50 clients, each in its own process | Single player |
+| Multiplayer tests | Server + up to 100 clients, each in its own process | Single player |
 | Plugins | Local & store (buttons, panels, menus, prompts) | No |
 | Viewport & device simulation | Any size (`1920x1080` default), device simulator | Fixed viewport, no device simulator |
 | Input | Keyboard, mouse, touch, gamepad, VR controllers | Keyboard, mouse |
@@ -152,6 +152,8 @@ rodium < example.jsonl
 
 - **MCP server:** use `rodium` as both the server name and the command. It uses stdin and stdout. A single-frame `capture` returns the PNG inline.
 - **Local port (`rbx` / multiple clients):** `rodium --listen port.json`.
+- **Several places:** start one `rodium` process per place. On one Linux machine we ran 150 small places in Solo Play at the same time. [How to do it](docs/HEADLESS.md#several-places-at-once).
+- **Several accounts:** `rodium --add-account` signs in another Roblox account beside the first. `rodium --account NAME` works as the one you choose. Each place has its own, so several can work at the same time. [More](docs/HEADLESS.md#several-accounts).
 - **Options:** `rodium --help`.
 
 ---

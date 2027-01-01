@@ -52,8 +52,8 @@ const FLAGS: &str = "ClientSettings/ClientAppSettings.json";
 /// Use Studio's low-memory page count for SQLite. A scan of the asset cache can otherwise
 /// leave another 1,024 pages per database in memory between tests.
 /// A server makes room for every client it may have when it starts, 9 KB each and 1,023 of them by
-/// Roblox's setting. A test has 8 at most. They load beside the server and join in order
-/// (launch.rs), so Studio need not sleep for a second between their launches.
+/// Roblox's setting. Reserve only the test limit (renium_ipc::MAX_TEST_CLIENTS). Players load
+/// beside the server and join in order (launch.rs), so Studio need not sleep between launches.
 /// Studio looks for objects with the same id in tables it makes for a huge place, 2 MiB of them at
 /// first. They grow by themselves.
 /// Each of an engine's two schedulers has 1 MiB for what its tasks need for a moment, and asks the
@@ -62,7 +62,7 @@ const FLAGS: &str = "ClientSettings/ClientAppSettings.json";
 /// Use Studio's HTTP/2 fallback for file transfers from the first request. A stalled HTTP/3
 /// connection can hold the whole queue, including the start of Play, for a minute.
 const FLAG_VALUES: &[u8] =
-    br#"{"FFlagGenerationServiceEnableGenerateAnimation":"True","FIntStudioMaxInstanceCount":"100000","FIntStudioPerInstanceMemoryMB":"1","FFlagDeviceRecoveryEnabled2":"True","FIntDeviceRecoveryMaxInWindow":"5","FFlagReplicatorClearPprTasksOnRemoval":"True","FFlagPerformanceControlEraseSecondaryMetricsOnUnregister":"True","DFIntHttpCurlConnectionCacheSize":"8","FIntPooledControlBlocks":"0","FIntSQLiteCacheSizePages":"16","FIntMaxClients":"64","FIntStudioStartPlayerSleepTimeMs":"0","FIntStudioPreAllocateUniqueIdCollisionDetectorSize":"1000","FIntTaskSchedulerMaxTempArenaSizeBytes":"65536","FIntStudioValidateCookieOnCachedLoginTimeoutMs":"25000","DFIntHttp3ConnectionRaceLostLimit":"0"}"#;
+    br#"{"FFlagGenerationServiceEnableGenerateAnimation":"True","FIntStudioMaxInstanceCount":"100000","FIntStudioPerInstanceMemoryMB":"1","FFlagDeviceRecoveryEnabled2":"True","FIntDeviceRecoveryMaxInWindow":"5","FFlagReplicatorClearPprTasksOnRemoval":"True","FFlagPerformanceControlEraseSecondaryMetricsOnUnregister":"True","DFIntHttpCurlConnectionCacheSize":"8","FIntPooledControlBlocks":"0","FIntSQLiteCacheSizePages":"16","FIntMaxClients":"100","FIntStudioStartPlayerSleepTimeMs":"0","FIntStudioPreAllocateUniqueIdCollisionDetectorSize":"1000","FIntTaskSchedulerMaxTempArenaSizeBytes":"65536","FIntStudioValidateCookieOnCachedLoginTimeoutMs":"25000","DFIntHttp3ConnectionRaceLostLimit":"0"}"#;
 const SCHEMA: u32 = 5;
 #[cfg(not(feature = "desktop"))]
 const USAGE: &str = "usage: renium-prep [--trace] inspect DIR | prepare DIR OUT [--backend DLL] [--link] | verify OUT";

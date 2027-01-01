@@ -3193,6 +3193,7 @@ pub fn place_closed() {
 #[derive(Clone, Copy, serde::Deserialize)]
 pub struct Saver {
     recovery_queue: Option<(usize, usize)>,
+    recovery_mode: Option<usize>,
     recovery_zstd: Option<[usize; 4]>,
     zstd_cpu: Option<[[usize; 2]; 2]>,
     server_file: Option<[usize; 2]>,
@@ -3222,6 +3223,7 @@ static BYTES: AtomicUsize = AtomicUsize::new(0);
 static COPY: AtomicUsize = AtomicUsize::new(0);
 static UPLOAD: AtomicUsize = AtomicUsize::new(0);
 static QUEUE: AtomicUsize = AtomicUsize::new(0);
+static RECOVERY_MODE: AtomicUsize = AtomicUsize::new(0);
 static COMPRESS: AtomicUsize = AtomicUsize::new(0);
 static LOCAL_FILE: std::sync::OnceLock<std::ops::Range<usize>> = std::sync::OnceLock::new();
 static SERVER_FILE: std::sync::OnceLock<std::ops::Range<usize>> = std::sync::OnceLock::new();
@@ -3319,6 +3321,11 @@ pub fn watch_saver(base: usize, rule: Saver) {
         && let Some(queue) = rule.recovery_queue
     {
         hook(queue, queue_recovery as *const () as usize, &QUEUE);
+        if let Some(at) = rule.recovery_mode {
+            let mode = recovery_mode as *const () as usize;
+            // SAFETY: prep found the timer's call to the test mode getter.
+            unsafe { crate::frame::redirect_call(base, base + at, mode, &RECOVERY_MODE) };
+        }
         if let Some([at, n, start, end]) = rule.recovery_zstd {
             let _ = LOCAL_FILE.set(base + start..base + end);
             if let Some([start, end]) = rule.server_file
@@ -3524,6 +3531,17 @@ unsafe extern "C-unwind" fn copy_failed() {
 }
 
 type Save = unsafe extern "C-unwind" fn(usize, usize, usize, usize) -> usize;
+
+// A plugin can change Edit during Solo or Run. For that copy let the timer see
+// Edit as stopped. Studio can still skip its regular scan during the test.
+unsafe extern "C-unwind" fn recovery_mode(studio: usize) -> u32 {
+    if AFTER_EDIT.load(Acquire) {
+        return 0;
+    }
+    type Mode = unsafe extern "C-unwind" fn(usize) -> u32;
+    // SAFETY: the original getter with Studio's argument.
+    unsafe { std::mem::transmute::<usize, Mode>(RECOVERY_MODE.load(Acquire))(studio) }
+}
 
 // The saver is still idle between the timer queuing recovery and its worker
 // reaching save_place. Don't let another Save or Play overtake it there.

@@ -1435,8 +1435,8 @@ unsafe extern "C-unwind" fn settings_copy(user: usize, to: usize) -> usize {
 }
 
 /// Note what the settings said of the user, or give the user what they said last time while Roblox has
-/// not said it: a refused answer says nothing. The file has the user's number, the day and those bytes,
-/// of which the first eight are the age of the account in days.
+/// not said it: a refused answer says nothing. For each account the file has the user's number, the day
+/// and those bytes, of which the first eight are the age of the account in days.
 unsafe fn remember_settings(user: usize, answered: bool) {
     let (base, s) = *SETTINGS.get().expect("the hook has its numbers");
     // SAFETY: the first field of the user's settings is the account age in days.
@@ -1450,7 +1450,7 @@ unsafe fn remember_settings(user: usize, answered: bool) {
     };
     let folder = std::path::PathBuf::from(folder).join("ReniumStudio");
     let file = folder.join("account");
-    let last = std::fs::read(&file).unwrap_or_default();
+    let mut all = std::fs::read(&file).unwrap_or_default();
     let today = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
     let today = today.as_secs() as i64 / 86_400;
     let number = |b: &[u8]| i64::from_le_bytes(b.try_into().unwrap());
@@ -1461,12 +1461,20 @@ unsafe fn remember_settings(user: usize, answered: bool) {
         let whose = id(user).to_le_bytes();
         let size = (s.known - s.age) as usize;
         let now = std::slice::from_raw_parts_mut((user + s.age as usize) as *mut u8, size);
+        // Another Studio can keep another number of bytes.
+        if all.len() % (16 + size) != 0 {
+            all.clear();
+        }
+        let last = all.chunks_exact_mut(16 + size).find(|l| l[..8] == whose);
         if answered {
             let new = [&whose, &today.to_le_bytes(), &*now].concat();
-            if new != last {
-                let _ = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, new));
+            match last {
+                Some(last) if *last == new => return,
+                Some(last) => last.copy_from_slice(&new),
+                None => all.extend(new),
             }
-        } else if last.len() == 16 + size && last[..8] == whose {
+            let _ = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, all));
+        } else if let Some(last) = last {
             let age = number(&last[16..24]) + today - number(&last[8..16]);
             now[8..].copy_from_slice(&last[24..]);
             now[..8].copy_from_slice(&age.to_le_bytes());

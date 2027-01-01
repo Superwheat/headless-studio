@@ -335,9 +335,12 @@ pub fn late(c: &Capture<'_>) -> Duration {
     duration(c, c.timeout_ms)
 }
 
-/// Allow a minute to draw and save after Studio finishes building the view.
+/// How long a frame can take to draw and save after the view is ready.
+pub const SAVE_FRAME: Duration = Duration::from_secs(60);
+
+/// Allow time to build the view, draw the requested frames and save the result.
 pub fn limit(c: &Capture<'_>) -> Duration {
-    duration(c, c.loading_ms()) + Duration::from_secs(60)
+    duration(c, c.loading_ms()) + SAVE_FRAME
 }
 
 /// The answer to a `capture`, or to a `draw`, which has no path.

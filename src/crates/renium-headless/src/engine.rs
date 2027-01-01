@@ -1,9 +1,9 @@
 //! One hidden engine and the server and clients of its test: start, messages, end.
-use crate::PLAIN;
 use crate::installed;
 use crate::output::{Output, closing_error};
 use crate::page::{Page, Shown};
 use crate::room::{self, Room, Starts};
+use crate::{Account, NEW, PLAIN};
 use renium_headless::plugins::{self, Plugins, Press, button, item, panel, plain, question, there};
 use renium_headless::{GB, INSTANCE, first_answers, listen, renewals, team};
 use renium_ipc::patience::{self, Patience, Work};
@@ -18,7 +18,7 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -152,8 +152,11 @@ struct Peer {
     pipe: u64,
     to: SyncSender<Vec<u8>>,
     process: HANDLE,
+    pid: u32,
     /// Its main thread, of the edited place's process.
     main: HANDLE,
+    /// Keep the Linux counter open while this process is in the test.
+    stat: Option<(u32, File)>,
     opened: bool,
     replacement: bool,
     /// Studio can catch an exception. Only report it if this process then crashes.
@@ -293,6 +296,7 @@ pub struct Engine {
     /// Whether to offer a sign-in when nobody is signed in, then whether Studio has a code for it,
     /// and Roblox's page when it has none.
     sign_in: bool,
+    account: Option<Account>,
     coded: Option<bool>,
     page: Option<Page>,
     pub output: Output,
@@ -350,6 +354,7 @@ struct Crowd {
     rests: bool,
     /// When the disk and the processors were looked at last.
     around: Option<Instant>,
+    check: Option<std::thread::JoinHandle<Option<String>>>,
     /// The seconds that processors had worked for it, and when.
     worked: Option<(Instant, f64)>,
     /// What its place needs: what it took once it was open, or by the number of its instances. With a
@@ -377,8 +382,8 @@ struct Turn(HANDLE);
 
 impl Turn {
     /// None while another engine has it.
-    fn take() -> Option<Self> {
-        let name = wide(r"Local\ReniumEngineRoom");
+    fn take(name: &str) -> Option<Self> {
+        let name = wide(name);
         // SAFETY: a terminated name, and the handle it gives.
         unsafe {
             let turn = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -388,6 +393,12 @@ impl Turn {
             }
             Some(Self(turn))
         }
+    }
+
+    // Starting 150 Vulkan devices at once kept every game from answering
+    // the driver's probe. With twelve at a time all 150 answered.
+    fn view() -> Option<Self> {
+        (0..12).find_map(|i| Self::take(&format!(r"Local\ReniumView{i}")))
     }
 }
 
@@ -402,6 +413,20 @@ impl Drop for Turn {
 }
 
 impl Peer {
+    /// CPU time, Linux process number and its start time. An open stat file stays with that
+    /// process even if Linux gives its number to another player.
+    fn sample(&mut self) -> Option<(Duration, u32, u64)> {
+        use renium_ipc::linux;
+        if self.stat.is_none() {
+            let pid = linux::number(self.pid)?;
+            let stat = linux::processes()?.join(pid.to_string()).join("stat");
+            self.stat = Some((pid, File::open(stat).ok()?));
+        }
+        let (pid, file) = self.stat.as_ref()?;
+        let (cpu, start) = linux::times(file)?;
+        Some((cpu, *pid, start))
+    }
+
     /// An opening process may still be renewing the sign-in. Its pipe
     /// worker will end it when we drop the pipe.
     fn terminate_if_opened(&self) {
@@ -450,7 +475,13 @@ struct Shot {
     peer: String,
     pipe: u64,
     until: Instant,
-    /// When to check whether the game still runs.
+    /// Time between requested frames of a recording.
+    interval: Option<Duration>,
+    /// Under Wine, give the next view a turn once this one starts drawing.
+    starting: Option<Turn>,
+    /// Waiting for a turn, with the path above, and whether finish has arrived.
+    queued: Option<(Capture<'static>, bool)>,
+    /// When to try for a turn or check whether the game still runs.
     late: Instant,
     /// The request that checks it, or zero once the game or renderer has answered.
     asked: Option<u64>,
@@ -545,6 +576,7 @@ impl Engine {
         plugins: &[PathBuf],
         own_plugins: bool,
         sign_in: bool,
+        account: Option<&Account>,
         left: PathBuf,
         place: &Value,
         deadline: Option<Instant>,
@@ -591,13 +623,19 @@ impl Engine {
         let version = m.version;
         let missing = m.missing;
         drop(bytes);
-        machine_checks::wait_for(1, machine_timeout(deadline), |wait| {
-            std::thread::sleep(wait);
+        // A large group can queue for minutes. Close can still cancel an open.
+        let pause = |wait: Duration| {
+            let until = Instant::now() + wait;
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                std::thread::sleep(left.min(LOOK));
+                crate::check_stop(asker, None)?;
+            }
             Ok(())
-        })?;
+        };
+        machine_checks::wait_for(1, machine_timeout(deadline), pause)?;
         let starts = Starts::new();
         if let Some(starts) = &starts {
-            starts.stagger(deadline)?;
+            starts.stagger(deadline, pause)?;
         }
         let remaining = |limit: Duration| {
             deadline.map_or(limit, |end| {
@@ -720,6 +758,7 @@ impl Engine {
             switching: None,
             arrives: false,
             sign_in,
+            account: account.cloned(),
             coded: None,
             page: None,
             output: Output::default(),
@@ -821,6 +860,15 @@ impl Engine {
         if let Some(address) = renewals::address() {
             contract.push(("RENIUM_RENEWALS", address));
         }
+        // Also the default by its number: somebody can change that in Studio, and the server and the
+        // players of a test are to be who the editor is.
+        if let Some(account) = account {
+            let id = match account.id {
+                id if id == NEW.id => "new".into(),
+                id => id.to_string(),
+            };
+            contract.push(("RENIUM_ACCOUNT", id));
+        }
         if let Some(t) = trace {
             contract.push(("RENIUM_BRIDGE_TRACE", t.display().to_string()));
         }
@@ -892,7 +940,10 @@ impl Engine {
             pipe,
             to: send,
             process,
+            // SAFETY: this peer owns the handle. Avoid asking Wine for every ID on every join.
+            pid: unsafe { GetProcessId(process) },
             main,
+            stat: None,
             opened: false,
             replacement: false,
             fault: None,
@@ -1176,8 +1227,17 @@ impl Engine {
         if let Some(shot) = self.shots.iter_mut().find(|s| s.id == frame.request) {
             shot.result = match &frame.message {
                 Message::DrawingPicture => {
-                    // A long frame can hold the thread that would run the probe.
-                    shot.asked = Some(0);
+                    shot.starting = None;
+                    if let Some(interval) = shot.interval {
+                        // The renderer is answering. Only probe again if progress stops.
+                        let next = Instant::now() + interval;
+                        shot.late = shot.late.max(next + ANSWER);
+                        shot.until = shot.until.max(next + renium_headless::SAVE_FRAME);
+                        shot.asked = None;
+                    } else {
+                        // A long still can hold the thread that would run the probe.
+                        shot.asked = Some(0);
+                    }
                     None
                 }
                 Message::Captured(c) => Some(Ok(*c)),
@@ -1205,6 +1265,12 @@ impl Engine {
                 }
             }
             Message::PlayStateChanged(state) if name == "edit" => {
+                if self.play != *state && !matches!(state, PlayState::Running(_)) {
+                    // A queued Solo picture must not capture Edit after Stop.
+                    for s in self.shots.iter_mut().filter(|s| s.queued.is_some()) {
+                        s.result = Some(Err("the view changed before the capture began".into()));
+                    }
+                }
                 let left = matches!(self.play, PlayState::Running(_));
                 (self.play, self.played) = (*state, Some(Instant::now()));
                 self.ended = None;
@@ -1331,21 +1397,25 @@ impl Engine {
                     self.signed_out = true;
                     self.tell();
                     let text = format!(
-                        "Studio signed out. Save your changes locally, then sign in with {} --sign-in and reopen the place.",
-                        crate::installed::command()
+                        "Studio signed out. Save your changes locally, then sign in with {} and reopen the place.",
+                        Account::sign_in(self.account.as_ref())
                     );
                     self.print(json!({ "level": "warning", "from": "headless", "text": text }));
                 }
             }
             Message::LoginRequested { ended } => {
-                let why = match ended {
-                    true => "Roblox rejected the saved Studio sign-in",
-                    false => "nobody is signed in to Studio here",
+                let why = match (ended, &self.account) {
+                    (true, Some(a)) => {
+                        format!("Roblox rejected the saved Studio sign-in of {}", a.name)
+                    }
+                    (true, None) => "Roblox rejected the saved Studio sign-in".into(),
+                    (false, Some(a)) if a.id == NEW.id => "sign in with the account to add".into(),
+                    (false, _) => "nobody is signed in to Studio here".into(),
                 };
                 if !self.sign_in {
                     let why = format!(
-                        "{why}: sign in with {} --sign-in, then open again",
-                        crate::installed::command()
+                        "{why}: sign in with {}, then open again",
+                        Account::sign_in(self.account.as_ref())
                     );
                     if self.begins && peer != 0 {
                         return self.fail_start(format!("{name}: {why}"));
@@ -1762,14 +1832,14 @@ impl Engine {
         })
     }
 
-    /// The user's name, once somebody is signed in. Until then the terminal shows the code to
+    /// The user's number, once somebody is signed in. Until then the terminal shows the code to
     /// enter on another device, and the next one when it is too old.
-    pub fn sign_in(&mut self) -> Result<String, String> {
+    pub fn sign_in(&mut self) -> Result<u64, String> {
         let state = self.call(0, Message::QueryAccounts, Duration::from_secs(1800))?;
         match decode_body(&state).map(|f| f.message) {
             Ok(Message::AccountsState {
                 active: Some(a), ..
-            }) => Ok(a.username.into()),
+            }) => Ok(a.user_id),
             other => Err(format!("unexpected reply {other:?}")),
         }
     }
@@ -2276,11 +2346,7 @@ impl Engine {
     /// Let go of the engine's processes. One that crashed or had to be ended leaves the lock of its
     /// place, and a later Studio with the same process number would count as the one that has it open.
     fn part(&mut self) {
-        // SAFETY: a process handle the session owns.
-        let editor = self
-            .peers
-            .first()
-            .map(|p| unsafe { GetProcessId(p.process) });
+        let editor = self.peers.first().map(|p| p.pid);
         self.peers.clear();
         self.end_leaving();
         room::wake(self.job);
@@ -2507,7 +2573,6 @@ impl Engine {
         if self.crowd.looked.is_some_and(|at| at.elapsed() < pause) {
             return None;
         }
-        self.crowd.looked = Some(Instant::now());
         self.crowd.looks += 1;
         // Each file asks Wine's server a few times, too.
         if (self.crowd.rests || self.crowd.looks.is_multiple_of(4))
@@ -2521,29 +2586,27 @@ impl Engine {
         self.crowd
             .turn
             .take_if(|(_, until)| Instant::now() > *until);
-        let around = self.crowd.around.get_or_insert_with(Instant::now);
-        let tenth = around.elapsed() > Duration::from_secs(10);
-        if tenth {
-            *around = Instant::now();
-            self.make_way();
-        }
-        if tenth && let Some(logs) = self.logs() {
-            let (log, free) = room::disk(&logs);
-            if log > free.clamp(GB, 10 * GB) {
-                let gb = log as f64 / GB as f64;
-                let why =
-                    format!("its log took {gb:.1} GB of the disk, as a script prints without end");
+        if let Some(check) = self.crowd.check.take_if(|c| c.is_finished()) {
+            self.crowd.around = Some(Instant::now());
+            if let Ok(Some(why)) = check.join() {
                 self.crowd.ends = true;
                 self.crowd.why = Some(why.clone());
                 return Some(why);
             }
+        }
+        let around = self.crowd.around.get_or_insert_with(Instant::now);
+        if self.crowd.check.is_none() && around.elapsed() > Duration::from_secs(10) {
+            self.crowd.check = Some(self.make_way());
         }
         let room = Room::now();
         let held = self
             .peers
             .iter()
             .map(|p| (room::held(p.process), &p.name[..]));
-        let (largest, most, who) = crate::memory_use(held)?;
+        // Even a check that overran its interval must leave time to read replies.
+        let usage = crate::memory_use(held);
+        self.crowd.looked = Some(Instant::now());
+        let (largest, most, who) = usage?;
         let usual = renium_headless::usual(self.crowd.place, room.all);
         let more = room.free.saturating_sub(room.kept);
         self.crowd.ample = more > 2 * room.kept;
@@ -2595,7 +2658,7 @@ impl Engine {
         }
         if self.crowd.turn.is_none() {
             let until = Instant::now() + Duration::from_secs(15);
-            self.crowd.turn = Some((Turn::take()?, until));
+            self.crowd.turn = Some((Turn::take(r"Local\ReniumEngineRoom")?, until));
         }
         self.crowd.why = Some(why.clone());
         Some(why)
@@ -2603,25 +2666,53 @@ impl Engine {
 
     /// A game can keep every processor busy without end. While the engine takes more than half of
     /// them, other programs come first; otherwise it has its share beside one that takes them all.
-    fn make_way(&mut self) {
-        let busy = crate::uses_most_processors(&mut self.crowd.worked);
-        // SAFETY: process handles this session owns, and one for each that is closed again.
-        unsafe {
-            // Somebody can have started this program with a lower one of their own.
-            let own = GetPriorityClass(GetCurrentProcess());
-            let low = busy && own == NORMAL_PRIORITY_CLASS;
-            let class = if low {
-                BELOW_NORMAL_PRIORITY_CLASS
-            } else {
-                own
-            };
-            for p in &self.peers {
-                // The handles of a test's processes do not allow it.
-                let one = OpenProcess(PROCESS_SET_INFORMATION, 0, GetProcessId(p.process));
-                SetPriorityClass(one, class);
-                CloseHandle(one);
+    fn make_way(&mut self) -> std::thread::JoinHandle<Option<String>> {
+        // A full status request can tie up the driver for seconds with 100 players on Wine.
+        let worked = if renium_ipc::linux::processes().is_some() {
+            self.peers
+                .iter_mut()
+                .filter_map(|p| p.sample().map(|(cpu, ..)| cpu))
+                .sum::<Duration>()
+                .as_secs_f64()
+        } else {
+            crate::reported_seconds()
+        };
+        let busy = crate::uses_most_processors(&mut self.crowd.worked, worked);
+        // Somebody can have started this program with a lower priority of their own.
+        // SAFETY: the current process.
+        let own = unsafe { GetPriorityClass(GetCurrentProcess()) };
+        let class = if busy && own == NORMAL_PRIORITY_CLASS {
+            BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            own
+        };
+        // A player can leave while the check runs. Pass owned handles, not process IDs.
+        let changes: Vec<_> = self
+            .peers
+            .iter()
+            // SAFETY: the peer owns its query handle. Open a separate one to change priority.
+            .filter_map(|p| unsafe {
+                if GetPriorityClass(p.process) == class {
+                    return None;
+                }
+                let one = OpenProcess(PROCESS_SET_INFORMATION, 0, p.pid);
+                (!one.is_null()).then(|| OwnedHandle::from_raw_handle(one))
+            })
+            .collect();
+        // With 100 players on Wine these two jobs can take seconds. Never hold
+        // up the replies from the game behind them.
+        let logs = self.logs();
+        std::thread::spawn(move || {
+            for process in changes {
+                // SAFETY: the handle stays open for this call.
+                unsafe { SetPriorityClass(process.as_raw_handle(), class) };
             }
-        }
+            let (log, free) = room::disk(&logs?);
+            (log > free.clamp(GB, 10 * GB)).then(|| {
+                let gb = log as f64 / GB as f64;
+                format!("its log took {gb:.1} GB of the disk, as a script prints without end")
+            })
+        })
     }
 
     /// Give memory back when there is too little: the test ends first, then the engine, whose unsaved
@@ -2900,6 +2991,26 @@ impl Engine {
         if let Some(starts) = &self.starts {
             starts.done(previous);
         }
+        if matches!(self.play, PlayState::Running(PlayMode::Server { .. }))
+            && self.clients > usize::from(renium_ipc::PLAYERS_PER_CALL)
+            && renium_ipc::linux::processes().is_some()
+            && let Some(starter) = std::env::var_os("RENIUM_STARTER")
+        {
+            // Wine's affinity masks have only 64 bits. Have the Linux starter place the
+            // players together once they have loaded, when they start competing with the server.
+            let players = self
+                .peers
+                .iter_mut()
+                .filter(|p| p.name.starts_with("client"));
+            let _ = std::process::Command::new(starter)
+                .arg("--players")
+                .args(players.filter_map(|p| {
+                    let (_, pid, start) = p.sample()?;
+                    Some(format!("{pid}:{start}"))
+                }))
+                .stdin(std::process::Stdio::null())
+                .spawn();
+        }
         Ok(self.play == PlayState::Stopped)
     }
 
@@ -2957,9 +3068,7 @@ impl Engine {
         let named = |p: &Peer| p.name == name || name == "client" && p.name.starts_with("client");
         // A player that left stays here until its pipe closes. `status` leaves it out before that, and
         // before its handle tells of its end.
-        // SAFETY: process handles this session owns.
-        let runs =
-            |p: &Peer| renium_headless::processes::listed(unsafe { GetProcessId(p.process) });
+        let runs = |p: &Peer| renium_headless::processes::listed(p.pid);
         let peer = (self.peers.iter().position(|p| named(p) && runs(p)))
             .or_else(|| self.peers.iter().position(named));
         peer.ok_or_else(|| format!("{name} has ended"))
@@ -3154,6 +3263,7 @@ impl Engine {
         sent: u64,
         pipe: u64,
         until: Instant,
+        committed: &mut bool,
     ) -> Result<Returned, String> {
         let body = self.pump(until, |e, frame| {
             // Nothing follows the end of a process's pipe.
@@ -3163,6 +3273,10 @@ impl Engine {
             let f = frame?;
             match f.message {
                 Message::CommandResult(_) if f.request == id => Some(Ok(Vec::new())),
+                Message::TransactionCommitted if f.request == sent => {
+                    *committed = true;
+                    None
+                }
                 Message::BackendFault { detail, .. } if f.request == sent => {
                     Some(Err(detail.to_owned()))
                 }
@@ -3290,6 +3404,7 @@ reply({id}, text) end)"#
         };
         let mut sent = id;
         let mut over = false;
+        let mut committed = false;
         // Most Edit commands answer on their first step. Keep a longer one awake only if it yields.
         let mut quick = edit && !readiness;
         loop {
@@ -3302,12 +3417,16 @@ reply({id}, text) end)"#
             let wait = Duration::from_millis(if quick { 100 } else { 1000 });
             quick = false;
             let slice = until.min(Instant::now() + wait);
-            match self.command_result(id, sent, pipe, slice) {
+            match self.command_result(id, sent, pipe, slice, &mut committed) {
                 Ok(result) => return Ok(result),
                 Err(e) if e == "timed out" && Instant::now() < until => {
                     // Other sides of the test can answer, but none is ready before all are.
                     let own = self.peer(&side).ok().filter(|_| !readiness);
-                    if let Some(why) = self.stood(own) {
+                    // A paused process still runs commands. It sends a synchronous result before
+                    // committing, so only a commit without a result tells us the command yielded.
+                    if (peer == 0 || readiness || committed)
+                        && let Some(why) = self.stood(own)
+                    {
                         return Err(why);
                     }
                     // What it returned may still be on its way as the test ends.
@@ -3832,10 +3951,27 @@ reply({id}, text) end)"#
             self.host(on, timeout)?
         };
         let now = Instant::now();
-        let late = now + renium_headless::late(&c);
         let until = now + renium_headless::limit(&c);
+        let interval = (c.frames > 1 && !c.path.is_empty())
+            .then(|| Duration::from_millis(c.interval_ms.into()));
         let path = c.path.to_owned();
-        let id = self.send(peer, Message::Capture(c))?;
+        let view = c.panel.is_empty() && renium_ipc::linux::processes().is_some();
+        let starting = view.then(Turn::view).flatten();
+        self.next += 1;
+        let id = self.next;
+        let (queued, late) = if view && starting.is_none() {
+            // Keep serving other connections while this picture waits.
+            let c = Capture {
+                path: "",
+                panel: "",
+                ..c
+            };
+            (Some((c, false)), now + LOOK)
+        } else {
+            let late = now + renium_headless::late(&c);
+            self.send_as(id, peer, Message::Capture(c))?;
+            (None, late)
+        };
         self.shots.push(Shot {
             id,
             path,
@@ -3843,6 +3979,9 @@ reply({id}, text) end)"#
             peer: self.peers[peer].name.clone(),
             pipe: self.peers[peer].pipe,
             until,
+            interval,
+            starting,
+            queued,
             late,
             asked: None,
             patience: None,
@@ -3924,16 +4063,20 @@ reply({id}, text) end)"#
     /// End the captures that `params` name, or all, with one more frame.
     pub fn finish(&mut self, params: &Value) -> Result<(), String> {
         let on = params["on"].as_str();
-        let of = |s: &&Shot| {
-            (on.is_none() || s.on.as_deref() == on) && renium_headless::ends(params, &s.path)
-        };
-        let of: Vec<_> = self
-            .shots
-            .iter()
-            .filter(of)
-            .map(|s| (s.pipe, s.id))
-            .collect();
-        if of.is_empty() {
+        let mut of = Vec::new();
+        let mut queued = false;
+        for s in &mut self.shots {
+            if on.is_some() && on != s.on.as_deref() || !renium_headless::ends(params, &s.path) {
+                continue;
+            }
+            if let Some((_, finish)) = &mut s.queued {
+                *finish = true;
+                queued = true;
+            } else {
+                of.push((s.pipe, s.id));
+            }
+        }
+        if of.is_empty() && !queued {
             return Err("no capture is running".into());
         }
         let end = Instant::now() + Duration::from_secs(60);
@@ -3946,6 +4089,26 @@ reply({id}, text) end)"#
         Ok(())
     }
 
+    fn begin_queued(&mut self, at: usize, peer: usize, now: Instant) -> Result<(), String> {
+        let s = &mut self.shots[at];
+        if now >= s.until {
+            return Err("timed out waiting for other views to start drawing".into());
+        }
+        let Some(turn) = Turn::view() else {
+            s.late = now + LOOK;
+            return Ok(());
+        };
+        s.starting = Some(turn);
+        let (c, finish) = s.queued.take().unwrap();
+        s.late = now + renium_headless::late(&c);
+        let (id, path) = (s.id, s.path.clone());
+        self.send_as(id, peer, Message::Capture(Capture { path: &path, ..c }))?;
+        if finish {
+            self.send(peer, Message::FinishCapture(id))?;
+        }
+        Ok(())
+    }
+
     /// The captures that ended since the last call.
     pub fn captured(&mut self) -> Vec<(u64, Result<Captured, String>)> {
         self.listen();
@@ -3953,6 +4116,12 @@ reply({id}, text) end)"#
         let late = |s: &Shot| s.result.is_none() && s.asked.is_none() && now > s.late;
         while let Some(at) = self.shots.iter().position(late) {
             let peer = self.on_pipe(self.shots[at].pipe).ok();
+            if let Some(p) = peer
+                && self.shots[at].queued.is_some()
+            {
+                self.shots[at].result = self.begin_queued(at, p, now).err().map(Err);
+                continue;
+            }
             self.shots[at].asked = Some(peer.map_or(0, |p| self.knock(p)));
             self.shots[at].patience = peer.map(|p| self.peers[p].patience(ANSWER));
         }
@@ -4010,8 +4179,7 @@ reply({id}, text) end)"#
             return;
         }
         let process = |p: &Peer| {
-            // SAFETY: process handles this session owns.
-            let mut info = json!({ "name": p.name, "pid": unsafe { GetProcessId(p.process) } });
+            let mut info = json!({ "name": p.name, "pid": p.pid });
             if !p.opened {
                 info["loading"] = true.into();
             }
@@ -4026,6 +4194,9 @@ reply({id}, text) end)"#
             "logs": self.logs(),
             "processes": self.peers.iter().map(process).collect::<Vec<_>>(),
         });
+        if let Some(a) = &self.account {
+            now["account"] = json!({ "id": a.id, "name": a.name });
+        }
         if !self.missing.is_empty() {
             now["missing"] = json!(self.missing);
         }

@@ -6,7 +6,7 @@
 //! and only then hands it on. Whoever comes with a used one all the same gets the answer from the
 //! file. Under Wine that also covers a computer that ends while Wine has not written its registry
 //! yet, which it does every 30 s.
-use crate::first_answers::{Handle, set, wide};
+use crate::first_answers::{Handle, set, text, wide};
 use crate::listen;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ const CONNECT: [(i32, i32); 7] = [
 const DIRECT: Duration = Duration::from_secs(10);
 /// The status that Studio gets while Roblox has not answered.
 const NONE: u16 = 503;
-/// Answers that stay. Not all Studios may have seen the newest yet.
+/// Answers that stay of each account. Not all Studios may have seen the newest yet.
 const KEPT: usize = 4;
 /// Studio renews when less than 60 s are left.
 const ENOUGH: u64 = 120;
@@ -80,6 +80,9 @@ struct Answer {
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
+    /// The user's number. None in a file from a Rodium that knew one account.
+    #[serde(default)]
+    user: String,
     /// The sign-in it used up.
     used: String,
     /// Seconds since 1970.
@@ -344,7 +347,7 @@ fn renew(
                 all.remove(i);
                 let _ = keep(&file, &all);
             }
-            save(saved, first.as_deref().unwrap_or_default(), &next);
+            save(saved, &[first.as_deref().unwrap_or_default()], Some(&next));
             return Ok(Some(answer));
         }
         body = body.replacen(
@@ -392,7 +395,10 @@ fn renew(
             if let Some(old) = used(&body).map(decoded)
                 && let Some(next) = told["refresh_token"].as_str()
             {
+                let first = first.as_deref().unwrap_or_default();
+                let user = save(saved, &[&old, first], None).unwrap_or_default();
                 let kept = |used: &str| Kept {
+                    user: user.clone(),
                     used: used.into(),
                     at: now(),
                     answer: answer.clone(),
@@ -403,10 +409,9 @@ fn renew(
                 if Instant::now() > end {
                     all.push(kept(next));
                 }
-                all.drain(..all.len().saturating_sub(KEPT));
+                drop_old(&mut all, &user);
                 let _ = keep(&file, &all);
-                save(saved, &old, next);
-                save(saved, first.as_deref().unwrap_or_default(), next);
+                save(saved, &[&old, first], Some(next));
             }
             return Ok(Some(answer));
         }
@@ -440,27 +445,40 @@ fn direct(url: &str) -> Answer {
     }
 }
 
-/// Put `new` in the place of `old` where Studio saved it.
-fn save(saved: &str, old: &str, new: &str) {
-    let (mut count, mut found) = (0, null_mut());
+/// One account's answers never push out those of another, whose Studios may have rested for hours.
+fn drop_old(all: &mut Vec<Kept>, user: &str) {
+    let same = |k: &Kept| k.user == user || k.user.is_empty();
+    let mut more = all.iter().filter(|k| same(k)).count();
+    all.retain(|k| {
+        let goes = same(k) && more > KEPT;
+        more -= usize::from(goes);
+        !goes
+    });
+}
+
+/// Put `new` in the place of one of the `old` where Studio saved it. Returns the number of the user
+/// whose that is.
+fn save(saved: &str, old: &[&str], new: Option<&str>) -> Option<String> {
+    let (mut count, mut found, mut user) = (0, null_mut(), None);
     // SAFETY: a text that ends in a zero; what is found is read before it is freed.
     unsafe {
-        if CredEnumerateW(
-            wide(&format!("{saved}*")).as_ptr(),
-            0,
-            &mut count,
-            &mut found,
-        ) == 0
-        {
-            return;
+        let all = wide(&format!("{saved}*"));
+        if CredEnumerateW(all.as_ptr(), 0, &mut count, &mut found) == 0 {
+            return None;
         }
         for one in from_raw_parts(found, count as usize) {
             let one = &mut **one;
             let size = one.CredentialBlobSize as usize;
-            if size == old.len()
-                && size > 0
-                && from_raw_parts(one.CredentialBlob, size) == old.as_bytes()
-            {
+            if size == 0 {
+                continue;
+            }
+            let is = from_raw_parts(one.CredentialBlob, size);
+            if !old.iter().any(|old| old.as_bytes() == is) {
+                continue;
+            }
+            let name = text(one.TargetName);
+            user = name.get(saved.len()..).map(str::to_owned);
+            if let Some(new) = new {
                 one.CredentialBlob = new.as_ptr().cast_mut();
                 one.CredentialBlobSize = new.len() as u32;
                 CredWriteW(one, 0);
@@ -468,6 +486,7 @@ fn save(saved: &str, old: &str, new: &str) {
         }
         CredFree(found.cast());
     }
+    user
 }
 
 /// Windows encrypts the file for this user, as it does the saved sign-in.
@@ -731,6 +750,24 @@ mod tests {
         assert_eq!(token(ask(2)), "t/3");
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["t/2"]);
         assert_eq!(ask(7).unwrap().status, 400);
+    }
+
+    #[test]
+    fn each_account_keeps_its_own_answers() {
+        // As a Rodium that knew one account wrote them.
+        let old = json!({"used": "0", "at": 1, "answer": Answer::default()});
+        let mut all: Vec<Kept> = serde_json::from_value(json!([old, old])).unwrap();
+        for (user, used) in [("7", 1), ("8", 2), ("8", 3), ("8", 4), ("8", 5), ("8", 6)] {
+            all.push(Kept {
+                user: user.into(),
+                used: used.to_string(),
+                at: 1,
+                answer: Answer::default(),
+            });
+            drop_old(&mut all, user);
+        }
+        let used: Vec<_> = all.iter().map(|k| &k.used[..]).collect();
+        assert_eq!(used, ["1", "3", "4", "5", "6"]);
     }
 
     #[test]

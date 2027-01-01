@@ -2757,13 +2757,18 @@ void scale(View *v, float n) {
     v->scale = n;
     if (v->real) call(v->real, 31, n);
 }
+// Keep the full simulation for scripts even if Metal cannot draw it.
+void renderDevice(void *real, unsigned w, unsigned h) {
+    if (fitsMetal(w, h)) call(real, 37, w, h);
+    else releaseRenderer();
+}
 void device(View *v, unsigned w, unsigned h) {
     if (!v->device && v->model && v->model == editModel) borrowQuality(v, Slider::Borrow);
     // Simulation can stop slider updates. Help only until Studio moves it again.
     v->assistedSlider = v->quality.saved;
     v->device = w | (uint64_t)h << 32;
     measure(v, v->real);
-    if (v->real) call(v->real, 37, w, h);
+    if (v->real) renderDevice(v->real, w, h);
     // A renderer kept after a picture can be idle too. Its next prepare may be seconds away.
     v->screenChanged = true;
 }
@@ -3454,7 +3459,7 @@ void follow(View *v) {
         call(p, 12, bound);
         if (unset) scale = 0;
         call(p, 31, v->scale);
-        if (uint64_t size = v->device) call(p, 37, (unsigned)size, (unsigned)(size >> 32));
+        if (uint64_t size = v->device) renderDevice(p, (unsigned)size, (unsigned)(size >> 32));
         call(p, 25, v->simulated);
         prepareCapture(v, p, preparingCapture(v->capturesUntil));
         v->real = p;
@@ -3635,16 +3640,18 @@ void keepDrawn(void *widget) {
 
 // The size of a picture of the game, where zero was not asked for. The screen
 // of a device keeps its shape and is not blown up.
-void pictureSize(bool server, unsigned &w, unsigned &h) {
+bool pictureSize(bool server, unsigned &w, unsigned &h) {
     auto main = currentView();
     std::lock_guard<std::mutex> hold(viewGuard);
     auto v = server ? serverView.load() : main.get();
     uint64_t size = v ? v->device.load() : 0;
-    if (!size) return;
+    if (!size) return true;
+    if (!fitsMetal((unsigned)size, size >> 32)) return false;
     float width = (unsigned)size, height = size >> 32;
     float fit = std::min({1.f, w ? w / width : 1, h ? h / height : 1});
     w = std::max(1.f, roundf(width * fit));
     h = std::max(1.f, roundf(height * fit));
+    return true;
 }
 
 void rememberSize(bool server, unsigned w, unsigned h, bool picture) {
@@ -3673,6 +3680,8 @@ unsigned restoreFrames(bool server) {
 bool enableRenderer(bool server) {
     auto main = currentView();
     if (!main) return true;
+    uint64_t usual = main->usual;
+    if (!fitsMetal((unsigned)usual, usual >> 32)) return false;
     std::lock_guard<std::mutex> hold(renderers);
     for (auto v : {main.get(), server ? serverView.load() : nullptr}) {
         if (!v || v->renderer) continue;
@@ -5561,8 +5570,7 @@ static bool sessionCamera(char *model, char *property) {
     return true;
 }
 
-// A quick manual save cancels the early copy. Before Play, request it
-// immediately because Studio suspends its regular recovery during tests.
+// A quick manual save cancels the early copy. Before Play, request it immediately.
 extern void timeout(QObject *) __asm__("__ZN6QTimer7timeoutENS_14QPrivateSignalE");
 static void copyEdits(QObject *timer, bool ticks) {
     copiedEdit = firstEdit.exchange(0);
@@ -5606,6 +5614,12 @@ void recoverBeforePlay(int clients) {
     }
     requestedPlayers = clients;
     if (copyForPlay) playCopy = clients ? Copy::Off : Copy::Starting;
+}
+
+// A plugin can change Edit during Solo or Run. For that copy let the timer see
+// Edit as stopped. Studio can still skip its regular scan during the test.
+extern "C" int recoveryMode(void *studio) {
+    return afterEdit ? 0 : ((decltype(&recoveryMode))(base + 0x25c3a4c))(studio);
 }
 
 // Studio serializes once to compare with the last recovery and again for
@@ -8920,6 +8934,7 @@ uintptr_t childRemoved = base + 0x83ca67c;
 uintptr_t indicatorLinked = base + 0x15c1e1c;
 uintptr_t propertyChanged = base + 0x497fe88;
 uintptr_t recoveryCompared = base + 0x1871940;
+uintptr_t modeChecked = base + 0x18649a0;
 uintptr_t comparisonMade = base + 0x18718d8;
 uintptr_t localSaved = base + 0x186cfa8;
 uintptr_t saveWritten = base + 0x187dd70;
@@ -9378,6 +9393,7 @@ __attribute__((naked)) static void studioCall() {
             FROM(indicatorLinked, 11)
             FROM(propertyChanged, 12)
             FROM(recoveryCompared, 82)
+            FROM(modeChecked, 438)
             FROM(comparisonMade, 119)
             FROM(localSaved, 118)
             FROM(saveWritten, 128)
@@ -10053,6 +10069,7 @@ __attribute__((naked)) static void studioCall() {
             "241: b _checkObjects\n"
             "324: b _fetchedSettings\n"
             "82: b _alreadyRecovered\n"
+            "438: b _recoveryMode\n"
             "119: b _comparePlace\n"
             "118: b _saveLocal\n"
             "128: b _writeSave\n"

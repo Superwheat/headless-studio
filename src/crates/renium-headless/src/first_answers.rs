@@ -301,8 +301,18 @@ pub(crate) fn set(handle: &Handle, option: u32, value: u32) {
     unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), 4) };
 }
 
-pub(crate) fn wide(text: &str) -> Vec<u16> {
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+/// # Safety
+/// `at` must be a text that ends in a zero.
+pub unsafe fn text(at: *const u16) -> String {
+    // SAFETY: caller contract.
+    unsafe {
+        let len = (0..).take_while(|&i| *at.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(at, len))
+    }
 }
 
 const NAME: &str = "Renium";

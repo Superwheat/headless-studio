@@ -230,7 +230,7 @@ ln -s ../Resources/ClientSettings "$out/MacOS/ClientSettings"
 # end for the way up joints that move each other in a ring, which froze a test with an IKControl.
 # The ground shows the plain material for up to 600 frames until the pack of a MaterialVariant is checked,
 # which never comes in Edit once a test had it made. A picture draws only a few, as in fs.rs there.
-# As in renium-prep, room for 64 players instead of 128, small tables that grow for doubled ids, and
+# As in renium-prep, room for 100 players, small tables that grow for doubled ids, and
 # 64 KiB instead of 1 MiB for the short-lived data of each scheduler. But not its limit of 8 idle
 # connections: a server's first answer in Solo then took 3.9 s instead of 0.2.
 # Save every copy of a linked package in full, as there. Reopening one shared
@@ -276,7 +276,7 @@ cat > "$flags" <<'JSON'
     "DFIntEngineApiMetricsActiveThrottle": "0",
     "FIntCLI20390_2": "0",
     "FIntMmapForMemProfStorageThrottle": "0",
-    "FIntMaxClients": "64",
+    "FIntMaxClients": "100",
     "FIntPooledControlBlocks": "0",
     "FIntSQLiteCacheSizePages": "16",
     "FIntStudioPreAllocateUniqueIdCollisionDetectorSize": "1000",

@@ -2,7 +2,7 @@
 //! and the client. Each side keeps one request open on a private loopback
 //! port until we have work for it.
 use crate::output::{Output, closing_error};
-use crate::{PLAIN, installed, mac_way};
+use crate::{Account, NEW, PLAIN, accounts, installed, mac_way};
 #[path = "mac_plugins.rs"]
 mod mac_plugins;
 #[path = "mac_renewals.rs"]
@@ -291,7 +291,7 @@ pub fn none() -> String {
 
 /// Pass the page and its answer directly between Studio and the user's
 /// browser helper. Neither URL belongs in arguments, the trace or the console.
-fn sign_in(studio: &mut Command, folder: &Path) -> std::io::Result<Child> {
+fn sign_in(studio: &mut Command, folder: &Path, apart: bool) -> std::io::Result<Child> {
     let helper = std::env::var_os("RENIUM_BROWSER")
         .map(PathBuf::from)
         .or_else(|| {
@@ -299,7 +299,12 @@ fn sign_in(studio: &mut Command, folder: &Path) -> std::io::Result<Child> {
             app.is_file().then_some(app)
         })
         .ok_or_else(|| std::io::Error::other("use the Mac package or set RENIUM_BROWSER"))?;
-    let mut browser = Command::new(helper)
+    let mut browser = Command::new(helper);
+    if apart {
+        // Else the browser signs in whoever is signed in there.
+        browser.env("RENIUM_ADD_ACCOUNT", "1");
+    }
+    let mut browser = browser
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -587,6 +592,7 @@ struct Shot {
     path: String,
     on: Option<String>,
     film: bool,
+    interval: Duration,
     settled: bool,
     next: u32,
     until: Instant,
@@ -643,6 +649,10 @@ impl Shot {
                 }
                 Self::deliver(&image, &out)?;
                 self.next += 1;
+                if self.film && !self.ending {
+                    let next = Instant::now() + self.interval;
+                    self.until = self.until.max(next + renium_headless::SAVE_FRAME);
+                }
             }
         }
         if done {
@@ -903,6 +913,9 @@ fn user_lock(name: &str) -> std::io::Result<UserLock> {
 
 pub struct Engine {
     pub(super) home: PathBuf,
+    account: Option<Account>,
+    /// Where the account is signed in.
+    signed_in: PathBuf,
     test_copy: Option<tempfile::TempDir>,
     prepared_server: Option<renium_ipc::PreparedServer>,
     selection: Option<tempfile::TempDir>,
@@ -1052,6 +1065,7 @@ impl Engine {
         plugins: &[PathBuf],
         own: bool,
         signin: bool,
+        account: Option<&Account>,
         left: PathBuf,
         _place: &Value,
         asker: Option<u64>,
@@ -1079,6 +1093,17 @@ impl Engine {
             let port = listener.local_addr()?.port();
             mac_room::sweep(bundle);
             let home = session(bundle);
+            // What a sign-in that broke off has left is no longer good.
+            let shared = bundle.join("home");
+            let new = account.filter(|_| signin).map(|a| Account {
+                id: NEW.id,
+                ..a.clone()
+            });
+            let account = new.as_ref().or(account);
+            let signed_in = accounts::folder(&shared, account);
+            if signin && account.is_some() {
+                let _ = fs::remove_dir_all(&signed_in);
+            }
             let mut studio = Command::new(studio);
             studio
                 .env("RENIUM_ROOT", bundle)
@@ -1107,6 +1132,8 @@ impl Engine {
                 resting: false,
                 camera: false,
                 home,
+                account: account.cloned(),
+                signed_in,
                 left,
                 place: Value::Null,
                 wrote: Value::Null,
@@ -1177,7 +1204,7 @@ impl Engine {
                 came: false,
                 _held: held,
             };
-            mac_room::library(&engine.home, bundle)?;
+            mac_room::library(&engine.home, bundle, &engine.signed_in)?;
             // Studio's sandbox keeps it from files elsewhere.
             if let Some(file) = std::env::var_os("SSL_CERT_FILE") {
                 let own = engine.home.join("certificates.pem");
@@ -1242,13 +1269,17 @@ impl Engine {
             engine.studio.env("RENIUM_PORT", port.to_string());
             // The first sign-in has none to renew.
             if !signin {
-                let url = mac_renewals::serve(&bundle.join("home"))?;
+                let url = mac_renewals::serve(&shared, &engine.signed_in)?;
                 engine.studio.env("RENIUM_RENEWALS", url);
             }
             // Terminal signals go to the driver, which closes Studio normally.
             engine.studio.process_group(0);
             if signin {
-                engine.browser = Some(sign_in(&mut engine.studio, &copy.folder)?);
+                engine.browser = Some(sign_in(
+                    &mut engine.studio,
+                    &copy.folder,
+                    account.is_some(),
+                )?);
             } else {
                 engine.studio.stdin(Stdio::null()).stdout(Stdio::piped());
             }
@@ -1339,6 +1370,11 @@ impl Engine {
     pub fn distrusts(&mut self) -> bool {
         self.hear();
         self.distrusts
+    }
+
+    /// The command that signs the account of this session in again.
+    fn names_account(&self, why: &str) -> String {
+        why.replace("--sign-in", &Account::option(self.account.as_ref()))
     }
 
     /// Roblox did not answer the sign-in, which is still good.
@@ -1576,7 +1612,7 @@ service:SetAttribute("ReniumClosed", nil)
         let mut version = Value::Null;
         loop {
             for ready in rx.try_iter() {
-                let ready = ready?;
+                let ready = ready.map_err(|why| self.names_account(why))?;
                 if !self.came && !matches!(ready, Ready::Adapted) {
                     self.came = true;
                     if let Some(now) = NOW.lock().unwrap().as_object_mut() {
@@ -1618,6 +1654,13 @@ service:SetAttribute("ReniumClosed", nil)
                 && hello["side"] == "edit"
             {
                 version = hello["engine"].clone();
+                if let Some(id) = hello["user"].as_u64().filter(|id| *id > 0) {
+                    self.account = Some(Account {
+                        id,
+                        name: accounts::note(&self.signed_in, id),
+                        default: self.account.as_ref().is_none_or(|a| a.default),
+                    });
+                }
                 if let Some(id) = hello["placeId"].as_u64() {
                     self.place = crate::opened(self.place.take(), id)?;
                 }
@@ -1638,6 +1681,9 @@ service:SetAttribute("ReniumClosed", nil)
         let mut now = NOW.lock().unwrap();
         now["engine"] = version;
         now["place"] = self.place.clone();
+        if let Some(a) = &self.account {
+            now["account"] = json!({ "id": a.id, "name": a.name });
+        }
         if self.team {
             now["teamCreate"] = true.into();
         }
@@ -2654,7 +2700,7 @@ reply:Fire(told, out)"#
             if let Some(failure) = unsigned {
                 self.end_programs();
                 let _ = self.stop(Duration::from_secs(10));
-                return Err(failure.message(true).into());
+                return Err(self.names_account(failure.message(true)));
             }
             if let Some(answer) = self.step(end)?
                 && id.is_some_and(|id| answer["id"] == id)
@@ -2725,7 +2771,7 @@ reply:Fire(told, out)"#
             self.end_program(pid as i32);
         }
         if !stand.is_empty() {
-            let why = failure.message(true);
+            let why = self.names_account(failure.message(true));
             self.print(json!({"level":"error", "from":"engine", "text":why}));
         }
     }
@@ -3124,6 +3170,7 @@ reply:Fire(told, out)"#
             path: c.path.into(),
             on: on.map(str::to_owned),
             film: c.frames > 1,
+            interval: Duration::from_millis(c.interval_ms.into()),
             settled: loaded,
             next: 0,
             until,

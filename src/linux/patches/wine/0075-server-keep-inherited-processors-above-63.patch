@@ -1,0 +1,21 @@
+Keep the processors Linux already allowed a new thread to use.
+
+Linux inherits the creating thread's affinity. Reapplying Wine's 64-bit mask drops
+processors 64 and up even when the lower bits already agree. At startup only
+set affinity when the process calls for a different mask. Explicit changes to
+process or thread affinity still apply as before.
+
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -1746,3 +1746,3 @@
+         process->affinity = current->affinity = get_thread_affinity( current );
+-    else
++    else if (current->affinity != get_thread_affinity( current ))
+         set_thread_affinity( current, current->affinity );
+@@ -1787,4 +1787,5 @@
+     set_thread_base_priority( current, current->base_priority );
+-    set_thread_affinity( current, current->affinity );
++    if (current->affinity != get_thread_affinity( current ))
++        set_thread_affinity( current, current->affinity );
+
+     reply->suspend = (is_thread_suspended( current ) || current->context != NULL);

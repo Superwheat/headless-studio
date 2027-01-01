@@ -775,7 +775,7 @@ fn ask_again(end: Instant) {
 }
 
 // A plugin asks on a Studio worker. Only Qt's thread can dispatch the
-// recovery timer before Studio suspends it for the test.
+// recovery timer before the test starts.
 fn resume(end: Instant) {
     if Instant::now() < end && !crate::worker::recover_before_play() {
         return crate::worker::retry_write(move || resume(end));

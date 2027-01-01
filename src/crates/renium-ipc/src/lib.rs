@@ -12,6 +12,11 @@ pub mod machine_checks;
 pub mod materials;
 pub mod patience;
 
+/// Whether this program was started to sign somebody in, so that nobody may be signed in yet.
+pub fn signs_in() -> bool {
+    std::env::args_os().any(|arg| arg == "--sign-in" || arg == "--add-account")
+}
+
 pub const VERSION: u16 = 5;
 pub const MAX_PAYLOAD: usize = 1 << 20;
 /// Prefix of a headless command. Every call carries a fresh reply id.
@@ -760,7 +765,7 @@ pub enum AudioVariant {
 /// engine's main thread.
 pub const RUNS_ON: &str = "It runs on until then";
 
-pub const MAX_TEST_CLIENTS: usize = 50;
+pub const MAX_TEST_CLIENTS: usize = 100;
 /// StudioTestService takes up to eight players per call, including AddPlayers.
 pub const PLAYERS_PER_CALL: u8 = 8;
 
@@ -3442,7 +3447,7 @@ pub enum Message<'a> {
     /// Cancel a pending Solo toggle. The engine replies with this if it hasn't
     /// pressed the button yet. Otherwise the new view arrives as PlayFocus.
     CancelPlayFocus,
-    /// Studio has started drawing a still on the main thread.
+    /// Studio has started drawing a still or taken another frame of a recording.
     DrawingPicture,
     /// Ask the active DataModel to answer with its instance count on its next step.
     QueryInstanceCount,

@@ -6,6 +6,10 @@
 //!     renium-setup update DIR HAVE STUDIO
 //!                                 our build newer than the one in the folder HAVE, for a person with this Studio, into
 //!                                 DIR/builds-headless; prints the same, and at the end the build's number if there is one
+//!     renium-setup players PID:START ...   share Linux processors among the players of a headless test
+#[cfg(target_os = "linux")]
+mod players;
+
 fn progress(done: u64, total: u64, waits: bool) {
     println!("{} {}{}", done >> 20, total >> 20, if waits { " waits" } else { "" });
 }
@@ -46,6 +50,11 @@ fn main() {
         ["fetch", dir, "--have", have] => fetch(dir, Some(have), false).map(|()| 0),
         ["fetch", dir, "--proven"] => fetch(dir, None, true).map(|()| 0),
         ["update", dir, have, studio] => update(dir, have, studio).map(|()| 0),
+        #[cfg(target_os = "linux")]
+        ["players", ref clients @ ..] => {
+            players::place(clients);
+            Ok(0)
+        }
         _ => Err(anyhow::anyhow!(
             "usage: renium-setup fetch DIR [--have VERSION | --proven] | update DIR HAVE STUDIO"
         )),

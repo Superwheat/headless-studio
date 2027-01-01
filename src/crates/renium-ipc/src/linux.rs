@@ -1,4 +1,5 @@
 //! Linux as seen by the engine and its caller under Wine.
+use std::os::windows::fs::FileExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -23,11 +24,20 @@ pub fn processes() -> Option<&'static Path> {
 
 /// How long the process or thread whose folder this is has worked, to a hundredth of a second.
 pub fn worked(of: &Path) -> Option<Duration> {
-    let stat = std::fs::read_to_string(of.join("stat")).ok()?;
-    // The user's and the kernel's time, counted from behind the name.
-    let times = stat.rsplit(") ").next()?.split(' ').skip(11).take(2);
-    let hundredths: u64 = times.filter_map(|t| t.parse::<u64>().ok()).sum();
-    Some(Duration::from_millis(hundredths * 10))
+    Some(times(&std::fs::File::open(of.join("stat")).ok()?)?.0)
+}
+
+/// CPU time and start time in ticks since boot. Read from the beginning for a fresh sample.
+pub fn times(file: &std::fs::File) -> Option<(Duration, u64)> {
+    let mut buf = [0; 512];
+    let n = file.seek_read(&mut buf, 0).ok()?;
+    let stat = std::str::from_utf8(&buf[..n]).ok()?;
+    // Fields 14, 15 and 22, counted from behind the name (field 2).
+    let mut fields = stat.rsplit_once(") ")?.1.split_whitespace();
+    let user = fields.nth(11)?.parse::<u64>().ok()?;
+    let kernel = fields.next()?.parse::<u64>().ok()?;
+    let start = fields.nth(6)?.parse().ok()?;
+    Some((Duration::from_millis((user + kernel) * 10), start))
 }
 
 /// Under Wine this process's number in Linux, for whoever knows the one in Windows (see `number`). Wine's server opens all files, so one in `/proc/self` would be about the server. But

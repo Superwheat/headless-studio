@@ -4,6 +4,9 @@ Opens places in Roblox Studio's own engine, without a window. It takes one JSON-
 on stdin and answers on stdout. The same stream is an MCP server.
 
   --sign-in          sign in to Roblox first, with your browser; once is enough
+  --add-account      sign in another account beside those that are signed in
+  --accounts         list the accounts that are signed in
+  --account NAME     work as this one, by name or number, else as the default
   --try              edit, save and reopen a temporary place and end, to see whether everything works
   --size WxH         pixels of the viewport, else 1920x1080
   --plugin FILE      also load this plugin; can be given several times

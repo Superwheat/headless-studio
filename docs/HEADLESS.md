@@ -297,10 +297,11 @@ player’s name and the height. These replies came from a Linux run with paths s
 | `secrets` | Outside a test, list or update the open experience's local secrets. Studio shares them on this computer for this account. The test server can use them with `HttpService:GetSecret`. Use `{"set":[{"name":"key","value":"example","domain":"api.example.com"}]}` to add a secret. An existing secret keeps its value or domain if omitted. Use `{"remove":["key"]}` to delete it. Replies contain only names and domains, as in `{"secrets":[{"name":"key","domain":"api.example.com"}]}`. |
 | `run` | Luau as in the command bar; returns its values and the output. What JSON has nothing for comes as its text, also in a table: a part's name, `inf`, `\xFF` for a byte that is no letter. Values over 256 MB in all, or with tables more than 124 deep, are refused. `on` picks `server`, `client`, `client2`; without it the player's side in a test, else the edited place. Beside a test with `clients` the edited place answers as `edit`, also to `capture` and `draw`. |
 | `prepare` | In Edit, starts reading Studio's scripts and compiling the place's scripts before `play` or a plugin starts a test. If no test starts within ten seconds, the engine releases both the files and the compiled scripts. `mode` defaults to `solo` and can also be `run`. For a plugin's separate server, use `server` with `clients` as described below. |
-| `play`, `stop` | `solo`, `run`, or `server` with 1 to 50 `clients` in processes of their own. `run` and `server` wait for the server's `RunService:IsRunning()` to return true. For each client, `play` waits for its player and screen size. If a script ends the test before then, the answer has `"ended":true`. A script that asks for a test right behind a `stop` gets it once the last one is gone. While a script runs the edited place itself (`RunService:Run`), Studio starts no test in it, and `play` with `solo` or `run` is an error that says so. A `play` right after `ExecuteMultiplayerTestAsync` returns waits for that server to close, within the same `timeout`. If scripts hold up a step for ten seconds, `stop` limits them to give `BindToClose` time to run. The server has 30 seconds in all. |
+| `play`, `stop` | `solo`, `run`, or `server` with 1 to 100 `clients` in processes of their own. `run` and `server` wait for the server's `RunService:IsRunning()` to return true. For each client, `play` waits for its player and screen size. If a script ends the test before then, the answer has `"ended":true`. A script that asks for a test right behind a `stop` gets it once the last one is gone. While a script runs the edited place itself (`RunService:Run`), Studio starts no test in it, and `play` with `solo` or `run` is an error that says so. A `play` right after `ExecuteMultiplayerTestAsync` returns waits for that server to close, within the same `timeout`. If scripts hold up a step for ten seconds, `stop` limits them to give `BindToClose` time to run. The server has 30 seconds in all. |
 | `wait` | Some `seconds`, or `until` a Luau expression is true. |
 | `capture` | A PNG of the viewport at any size, up to 16384 pixels on a side, once Studio has finished loading the view. Check `loaded` before using the picture. While a device is simulated (`StudioDeviceSimulatorService`), it is that device's screen, in its own size, or smaller to fit into the one asked for. Several can run at once, also beside a `draw`: they share its frames, so all have the size of the first, which the answer names. `frames` and `fps` make a recording, `NAME-00000.png` and so on; with `"sound":true` also `NAME.wav`, what this process played from the first picture to the last. The answer names it as `sound`. A file has its name only when it is whole, and its time is when its frame was drawn; that of the sound is when it begins. For another view in Edit set the `Focus` of the camera with its `CFrame`: with the `CFrame` alone Studio turns it back. `linger` is how many seconds to keep the renderer afterwards. It defaults to `--linger`. When a separate server starts, Edit releases its idle renderer. The next picture of Edit starts it again. When a test ends, its renderer stays at most ten more seconds. The first picture of a big game can take seconds. For quick pictures during a test, take one at the start with a `linger` long enough to reach the next one. |
 | `draw` | Draws every frame, as for a person, and keeps none: until everything on view is loaded and then for `seconds` (0 if not given), or until `finish`. The answer has `frames`, how many were drawn after it was loaded, and `loaded`. For measuring what a game costs to draw. `linger` as in a `capture`. |
+| `accounts` | Lists the accounts that are signed in here. See [Several accounts](#several-accounts). Needs no open place. |
 | `adapter` | Says what the engine draws with: `{"name":"NVIDIA GeForce RTX 3060","graphics_card":true}`; `graphics_card` is false where the processor draws, as with llvmpipe or Windows' own. Takes no picture and needs no open place. The query accepts a `timeout` in seconds and defaults to 60. `rodium --adapter` prints the same. |
 | `finish` | Ends a recording or a `draw` with one more frame; its own answer then says how many there are. That of a side of a test also ends with the test, and is an error if no picture was taken by then. `on` as in the `capture`, or none for all; `"of":"draw"` or `"of":"capture"` ends only those. |
 | `input` | Keys, text, mouse, touch, a gamepad, Studio's simulated controllers and the hands and head of its simulated headset, for the test's client, or for `on`. The first mouse event brings up the game's pointer. After touch, moving the mouse brings it back. With `panel` the events go to a plugin's panel, and with `on` `edit` to the edited place's 3D view, as for a plugin's tool. Studio's panels know no touch, so a finger there is the left mouse button, one at a time. |
@@ -323,17 +324,19 @@ Removing the directory, creating an `error` file, missing the deadline or a `sto
 cancels the test.
 Another `prepare` replaces a pending request, or clears it if sent without `testCopy`.
 
-In a server test, `client1`, `client2`, … are assigned in order as the processes start. The players load
-in parallel and join in that order, so `client2` runs as `Player2`. Each keeps its name until it leaves.
-A later arrival gets the next number. `client` means the first one still there.
+In a server test, `client1`, `client2`, … are assigned in order as the processes start. The players started
+by `play` load in parallel and join in that order, so `client2` runs as `Player2`. Each keeps its name until
+it leaves. A later arrival gets the next number. Players added together to a running test can join in a
+different order. Run `return game.Players.LocalPlayer.Name` on a client to check which player it controls.
+`client` means the first one still there.
 
-With `"clients":50`, allow room for 52 Studio processes including the editor and server.
-Use `"on":"client50"` to send a command to the last player. StudioTestService takes up to
+With `"clients":100`, allow room for 102 Studio processes including the editor and server.
+Use `"on":"client100"` to send a command to the last player. StudioTestService takes up to
 eight players per call. For more, `play` asks the server to start the rest with `AddPlayers`.
 It checks the available memory first. If the estimate for the group is too high, the error
 gives the estimate and what's available. The edited place stays open.
 
-If a plugin starts the server itself, send `prepare` with `{"mode":"server","clients":N}`
+If a plugin starts the server itself, send `prepare` with `{"mode":"server","clients":N}` (1 to 100)
 immediately before each start, including `testCopy` in the same request if needed. This checks
 memory and tells the driver how many players to expect. Windows and Wine can then start loading
 them beside the server. The plugin still starts the first `(N-1)%8 + 1` players with
@@ -562,6 +565,33 @@ On Windows and Linux it offers two ways to sign in and ends with your name. No p
   code cannot be used from this device (28 December), with a browser in Canada from which three other computers had
   signed in. Why it was refused is not known.
 
+### Several accounts
+
+Any number of Roblox accounts can be signed in at the same time, and each open place works as one of them.
+
+    rodium --add-account       sign in another account beside those that are there
+    rodium --accounts          list them
+    rodium --account NAME      work as this one, by its name or number
+
+`--add-account` goes like `--sign-in` and signs nobody out. Everything that names no account works as the default,
+which is the one you had before. Give `account` to `open`, `open_place` or `list_place`, or start the whole
+program with `--account`. An agent can ask `accounts` who is there:
+
+    {"id":1,"method":"accounts"}
+    {"id":2,"method":"open","params":{"path":"place.rbxl","account":"MyOtherAccount"}}
+
+Request 1 answers `{"accounts":[{"id":1,"name":"MyAccount","default":true},{"id":2,"name":"MyOtherAccount","default":false}]}`,
+and `status` has the `account` of the open place. One `rodium` has one place open. Start it several times to work as
+several accounts at once. The server and the players of a test belong to the account of their place, and a place
+that opens again by itself keeps it.
+
+When Roblox ends the sign-in of one account, the others go on. The error names the command that signs this one in
+again, `rodium --sign-in --account NAME`.
+
+On Windows and Linux these are Studio's own accounts. One that you added in Studio is there too,
+and the default is the one that Studio uses now. Switching it there counts for places you open afterwards. Those that are
+open stay with theirs. On the Mac, Rodium keeps accounts of its own.
+
 ### Plugins
 
 The user's plugins load as in ordinary Studio, from their Plugins folder and from the store, and find the settings they
@@ -724,8 +754,31 @@ come and go, several at once if they like. This is the contract with `rbx`:
   If it cannot write `FILE.recovered`, it prints the copy's path to standard error. An explicit `close` discards changes.
 - The engine and its tests get the environment of the program as it is.
 
+### Several places at once
+
+Start one `rodium` process per place. Send each process its own `open`, `play` and other requests.
+With `--listen`, use a different file for each process. Connections to the same port share one place.
+Give each process its own paths for pictures and saves.
+
 A prepared engine folder carries the two switches that lift Studio's own limit of 12. How many engines can work
 together depends on the computer and on what they do.
+
+On Ubuntu 22.04 under Wine, 150 different small local places reached Edit in 133 seconds. Starting Solo
+in all 150 took 52 seconds. Each ran Luau in Edit, on the server and on the client. We checked replication
+and a ball falling onto a floor in each game. We asked all 150 for a 640×360 picture at the same time.
+Every picture showed the right place number. All 150 stopped, saved to separate files and closed.
+We checked the edits in each saved file and that the originals had not changed.
+
+Before we spaced out the starts of the renderers, all 150 picture requests failed. Under Wine, up to
+12 drivers now start drawing a view at once. Each gives up its turn at the first frame, even for a long
+recording. The wait counts towards the capture deadline. All 150 pictures took 77 seconds together.
+The median game clock kept real time before the pictures and ran at 92% of real time during them.
+
+The machine had 122 logical processors, 396 GiB of RAM and a GeForce RTX 4070 Ti SUPER. The engines
+used 13.4 GiB in Edit and 44.7 GiB in Play, counting each shared page proportionally. Including the
+drivers, consoles and Wine server, that was 14.5 and 45.9 GiB. While playing before the pictures, the
+engines used about 45 processors. Larger places or pictures can need more. Check the system limits too.
+Together these processes had over 14,000 threads. The Wine server alone had over 150,000 open file descriptors.
 
 All programs of a Windows session stand in one line for every call to its window system, and Studio's main thread
 made such calls all the time it was awake: for each wake-up, timer and look for messages. Of 240 engines that got a
@@ -812,6 +865,10 @@ still counts for those 15 seconds while other drivers remain. Play does not wait
 while starting and releases its memory reservation once ready. Run and Solo make no new machine check, so
 their editor then counts only for the time left from its earlier start. In 16 editors open for more than
 15 seconds, Run used to leave 8 GiB reserved and delay the last of 15 new openings by 11 seconds.
+
+With 150 simultaneous opens and an empty queue, the last can spend 130 seconds waiting for its turn.
+That counts towards the default `open` timeout of 180 seconds. On Windows and Linux, another connection's
+`close` can cancel an open while it waits for its turn or for Roblox's allowance to reset.
 
 In a trial with spacing from the ninth start we opened 300 small places, up to 32 at a time, all signed in and in Edit.
 That took 307 s in all. Including the queue, half opened within 32.02 s and the slowest in 39.33 s. No machine
@@ -1194,8 +1251,14 @@ The driver leaves an existing background setting in place.
 On Windows, if a 50 ms wait takes at least 150 ms while a test starts, the editor can run above normal priority
 for short turns of about 5 ms. It counts CPU time across all its threads and skips turns when it already gets a
 quarter of one processor. This ends when Studio finishes starting the test or after 26 seconds. It applies only to
-the editor at normal priority. Wine and separate server and client processes keep their usual scheduling.
+the editor at normal priority. It does not boost Wine, the server or the players.
 Set `RENIUM_ENGINE_OFF=startup` to compare.
+
+On Linux, after more than eight clients have joined, the packaged launcher distributes them over
+the processors already available to the test. On machines with at least four logical processors it
+leaves a fifth (at most 16) free of clients so that the server can keep up. It leaves the server
+unrestricted within the original set and skips threads that already have a different assignment.
+This changes no process priorities. Other programs can still use all their processors.
 
 ## Beside other Studios, and when it is killed
 
@@ -1212,7 +1275,7 @@ their own place, with their own client. Two things are shared, and both are take
   Roblox takes each saved sign-in for one renewal and ends all of them when a used one comes again.
   An engine that was killed between its question and the saving therefore signed everybody out: 2 of 5 were lost in
   our trial with a made-up Roblox. Now a short process of its own asks, which goes on when the engine and the driver
-  end. It saves the new sign-in where Studio keeps it and leaves the last four answers, encrypted for the user, in
+  end. It saves the new sign-in where Studio keeps it and leaves the last four answers for each account, encrypted for the user, in
   `%USERPROFILE%\AppData\Local\ReniumStudio\sign-in`. Who comes with a used sign-in gets the answer from there. In the
   same trial 14 killed drivers and engines, eight at once with four of them killed, and a Wine that ended before it
   wrote its registry lost none.
@@ -1225,6 +1288,8 @@ their own place, with their own client. Two things are shared, and both are take
   Before, Studio asked by itself after ten seconds without a connection and waited for less than ten more, so a slow
   answer then signed everybody out. Other Studios on the computer wait up to 25 s for a renewal that is under way, and
   try again after that. Four that started during one that took 100 s were all open after 112 s.
+  Each account has a sign-in and a turn of its own, so none waits for the login of another. Only the renewal itself, one question
+  to Roblox, goes one at a time on a computer, as in ordinary Studio.
 - `%LOCALAPPDATA%\Roblox\server.rbxl`, where Studio puts the place of every server test. Two tests that
   started together stopped at its lock. Now each engine has a file of its own, `server1.rbxl` and so on.
 
@@ -1345,7 +1410,8 @@ finished: 6 seconds after the first edit if it takes 0.45 seconds, 31 seconds if
 it takes two and at the latest after five minutes.
 A crash can then lose up to five minutes of work without a pause in a very large place.
 A prompt Save avoids the extra write.
-Studio suspends recovery during Run and Solo, so we also ask before starting either test if there are new edits.
+During Run and Solo, recovery keeps changes a plugin makes in Edit and leaves out changes in the running game.
+We also ask for a copy before starting either test if there are new edits.
 That includes tests started by a plugin through `StudioTestService`. Starting a test requests
 the copy but does not guarantee that Studio has finished writing it.
 `play` also requests a copy before launching a separate server.
@@ -1628,8 +1694,8 @@ a renderer.
   566 MiB. The extra background pass took 89 to 102 ms on Linux and 127 to 139 ms on Windows.
 - A separate thread checks every 30 seconds during Play and runs another pass if private memory
   has grown by 8 MiB since the last one. As after Stop, each pass can reclaim about 6 MiB from the
-  stacks of unused fibers. A server used to reserve 9 KB each for 1,023 players. It now reserves space for 64
-  (`MaxClients`), enough for all 50 players in a server test. In an almost empty Solo on Windows Server 2025, private memory in MiB:
+  stacks of unused fibers. A server used to reserve 9 KB each for 1,023 players. It now reserves space for 100
+  (`MaxClients`). In an almost empty Solo on Windows Server 2025, private memory in MiB:
 
   | | 2 s | 8 s | 14 s | 60 s | 240 s |
   |---|---|---|---|---|---|
@@ -2212,6 +2278,20 @@ On Linux with 61 processors and 197 GiB of RAM, 50 clients in a small place took
 The 52 processes together used 14.5 GiB of private memory. In a larger game that took 82 seconds
 and 37 GiB. In both tests all 50 players sent a RemoteEvent to the server and all 51 children exited
 after Stop. The place and its scripts make a large difference to how many players a computer can run.
+
+With 100 players racing on an obstacle course on Linux, Wine used to limit the 102 processes to the first
+64 of 122 logical processors. The median event delay was about 80 ms and the slowest event
+took 3.2 seconds. With all 122 available on the same machine, the median was about 45 ms. The slowest
+event took 150 ms without recording and 530 ms while recording. The processes used 32.8 GiB of RAM
+counting shared pages proportionally. In both tests every player received all 80 RemoteEvents and 80
+attribute updates in order. After `stop`, all 101 child processes exited and the edited place was still open.
+
+Even with all 122 processors available, the server managed only about 18 heartbeats a second when
+all the clients competed with it. With the launcher distributing the clients, the same race gave
+about 57 server heartbeats a second, and 56 while recording one player. Server physics ran at 60 Hz.
+The median event delay was about 30 ms. The slowest event took 100 ms without recording and 380 ms
+while recording. All 100 players moved and received all 100 events and 100 attribute updates in order.
+Fewer processors can mean slower clients.
 
 **Starting a server with clients.** On Windows and Wine the server starts while Edit saves the test place.
 It waits for Studio's command before connecting plugins to Edit and opening the copy. If preparation

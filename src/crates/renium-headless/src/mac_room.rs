@@ -81,6 +81,7 @@ const SHARED: [&str; 6] = [
 ];
 // Which settings of plugins it has is up to the session.
 const STORAGE: &str = "Roblox/rbx-storage";
+const SIGN_IN: &str = "HTTPStorages";
 const LOGS: &str = "Logs/Roblox";
 // Each session has this file for itself, and beside it as it was at the start.
 pub(super) const SETTINGS: &str = "Library/Roblox/GlobalSettings_13.xml";
@@ -101,11 +102,13 @@ fn own(path: &Path) -> bool {
     PRIVATE.iter().any(|own| Path::new(own).starts_with(path))
 }
 
-pub(super) fn library(home: &Path, bundle: &Path) -> io::Result<()> {
+/// The account of this session has its sign-in in the folder `signed_in`.
+pub(super) fn library(home: &Path, bundle: &Path, signed_in: &Path) -> io::Result<()> {
     let shared = bundle.join("home/Library");
-    for name in [STORAGE, "HTTPStorages", SHARED[5]] {
+    for name in [STORAGE, SIGN_IN, SHARED[5]] {
         fs::create_dir_all(shared.join(name))?;
     }
+    fs::create_dir_all(signed_in)?;
     let (shared, library) = (fs::canonicalize(shared)?, home.join("Library"));
     for folder in PRIVATE {
         fs::create_dir_all(library.join(folder))?;
@@ -113,7 +116,9 @@ pub(super) fn library(home: &Path, bundle: &Path) -> io::Result<()> {
     for folder in SHARED {
         for entry in fs::read_dir(shared.join(folder))? {
             let path = Path::new(folder).join(entry?.file_name());
-            if !own(&path) {
+            if path.as_os_str() == SIGN_IN {
+                symlink(fs::canonicalize(signed_in)?, library.join(path))?;
+            } else if !own(&path) {
                 symlink(shared.join(&path), library.join(path))?;
             }
         }
@@ -281,7 +286,7 @@ fn background(pid: u32, lower: bool) -> bool {
 
 impl Engine {
     fn make_way(&mut self, edit: u32) {
-        let busy = crate::uses_most_processors(&mut self.crowd.worked);
+        let busy = crate::uses_most_processors(&mut self.crowd.worked, crate::reported_seconds());
         let previous = std::mem::take(&mut self.crowd.lowered);
         for pid in std::iter::once(edit).chain(self.peers.iter().map(|p| p.1)) {
             let mut low = previous.contains(&pid);

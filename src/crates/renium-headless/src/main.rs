@@ -2,8 +2,11 @@
 //! JSON-RPC 2.0 request per line on stdin, answered per line on stdout. The tool names are
 //! methods of their own for scripts; `initialize`, `tools/list` and `tools/call` make the same
 //! stream an MCP server for agents. `--listen FILE` takes the same over a port, from programs that
-//! come and go. `--sign-in` signs the user in to Studio from a terminal. See docs/HEADLESS.md.
+//! come and go. `--sign-in` signs the user in to Studio from a terminal, and `--add-account` another
+//! account beside that one. See docs/HEADLESS.md.
 #![cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", path = "mac_accounts.rs")]
+mod accounts;
 mod adapter;
 #[cfg(windows)]
 mod adrift;
@@ -200,6 +203,37 @@ fn finish_team(next: Option<Instant>, saved: Result<(), String>) -> Result<(), S
     })
 }
 
+/// Somebody who is signed in to Studio here.
+#[derive(Clone, serde::Serialize)]
+pub struct Account {
+    id: u64,
+    name: String,
+    /// Studio works as this one when it is not told of any.
+    default: bool,
+}
+
+/// The one that `--add-account` signs in.
+static NEW: Account = Account {
+    id: 0,
+    name: String::new(),
+    default: false,
+};
+
+impl Account {
+    /// How to sign in again when Roblox takes the saved sign-in no longer.
+    fn sign_in(account: Option<&Self>) -> String {
+        format!("{} {}", installed::command(), Self::option(account))
+    }
+
+    fn option(account: Option<&Self>) -> String {
+        match account.filter(|a| !a.default) {
+            Some(a) if a.name.is_empty() => "--add-account".into(),
+            Some(a) => format!("--sign-in --account {}", a.name),
+            None => "--sign-in".into(),
+        }
+    }
+}
+
 struct Trial<'a> {
     saved: &'a Path,
     play: bool,
@@ -217,6 +251,9 @@ struct Session {
     native_helper: Option<engine::NativeHelper>,
     own_plugins: bool,
     sign_in: bool,
+    /// Whom `--account` names, and who the engine works as.
+    account: Option<String>,
+    works_as: Option<Account>,
     /// The folder for changes that were not saved.
     left: PathBuf,
     /// Such a copy of the place that `open` is to open.
@@ -314,6 +351,10 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": properties, "required": required },
         })
     };
+    let account = json!({
+        "type": ["string", "integer"],
+        "description": "Who to work as, by user name or number, when several accounts are signed in here (see accounts).",
+    });
     let on = json!({
         "type": "string",
         "description": "edit, server or client; client1, client2, … in a test with several clients. Default: the client in a test, else edit.",
@@ -353,7 +394,8 @@ fn tools() -> Value {
                 "page_index": { "type": "integer", "minimum": 0, "description": "Zero-based, default 0." },
                 "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 25." },
                 "group_id": { "type": "integer", "minimum": 1, "description": "Required for group." },
-                "universe_id": { "type": "integer", "minimum": 1, "description": "Required for universe_places." }
+                "universe_id": { "type": "integer", "minimum": 1, "description": "Required for universe_places." },
+                "account": account
             }),
             &["source"]
         ),
@@ -361,7 +403,7 @@ fn tools() -> Value {
             "open_place",
             "Open a Roblox place by place_id or a local .rbxl or .rbxlx by file_path. An optional universe_id is checked against Roblox.",
             json!({ "file_path": { "type": "string" }, "place_id": { "type": "integer", "minimum": 1 },
-                "universe_id": { "type": "integer", "minimum": 1 } }),
+                "universe_id": { "type": "integer", "minimum": 1 }, "account": account }),
             &[]
         ),
         tool(
@@ -375,7 +417,8 @@ fn tools() -> Value {
             "Open a .rbxl or .rbxlx file, or a published place by placeId. Studio looks up a missing universeId.",
             json!({ "path": { "type": "string" }, "placeId": { "type": "integer", "minimum": 1 }, "universeId": { "type": "integer", "minimum": 1 },
                 "changes": { "type": "string", "description": "A copy that a session of the place at path left with its unsaved changes. The place opens with them, and its file stays as it is until a save." },
-                "version": { "type": "integer", "minimum": 1, "description": "An older version of the published place, as a copy that is not on Roblox." }, "timeout": start }),
+                "version": { "type": "integer", "minimum": 1, "description": "An older version of the published place, as a copy that is not on Roblox." },
+                "account": account, "timeout": start }),
             &[]
         ),
         tool(
@@ -544,8 +587,14 @@ fn tools() -> Value {
             &[]
         ),
         tool(
+            "accounts",
+            "The Roblox accounts that are signed in here. Pass a name as account to open, open_place or list_place to work as that one. Without it the default is used. Each session of this program can work as another at the same time.",
+            json!({}),
+            &[]
+        ),
+        tool(
             "status",
-            "Rodium version and any installed update, test state, memory and CPU time of the engine's processes, and new output.",
+            "Rodium version and any installed update, the account, test state, memory and CPU time of the engine's processes, and new output.",
             json!({}),
             &[]
         ),
@@ -564,6 +613,66 @@ fn tools() -> Value {
 impl Session {
     fn engine(&mut self) -> Result<&mut Engine, String> {
         self.engine.as_mut().ok_or_else(engine::none)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn home(&self) -> Result<PathBuf, String> {
+        let bundle = self.bundle.clone();
+        Ok(bundle
+            .map_or_else(|| installed::location(false), Ok)?
+            .join("home"))
+    }
+
+    /// Everybody who is signed in to Studio here, the default first.
+    fn accounts(&mut self) -> Result<Vec<Account>, String> {
+        // Only an open place tells on the Mac who the default is.
+        #[cfg(target_os = "macos")]
+        if self.engine.is_none() && accounts::unknown(&self.home()?) {
+            let (signs_in, works_as) = (self.sign_in, self.works_as.take());
+            self.sign_in = false;
+            if let Ok(mut engine) = self.start(&Value::Null, Duration::from_secs(60), 0) {
+                engine.shutdown()?;
+            }
+            (self.sign_in, self.works_as) = (signs_in, works_as);
+        }
+        self.known_accounts()
+    }
+
+    fn known_accounts(&self) -> Result<Vec<Account>, String> {
+        #[cfg(windows)]
+        let all = accounts::all();
+        #[cfg(target_os = "macos")]
+        let all = accounts::all(&self.home()?);
+        let account = |(id, name, default)| Account { id, name, default };
+        let mut all: Vec<_> = all.into_iter().map(account).collect();
+        all.sort_by_key(|a| (!a.default, a.name.to_lowercase()));
+        Ok(all)
+    }
+
+    /// The account that a request names, else that of `--account`, else the default.
+    fn account(&mut self, named: &Value) -> Result<Option<Account>, String> {
+        let named = match named {
+            Value::Null => self.account.clone(),
+            Value::String(name) => Some(name.clone()),
+            number => Some(number.to_string()),
+        };
+        let Some(named) = named else {
+            return Ok(self.known_accounts()?.into_iter().find(|a| a.default));
+        };
+        let all = self.accounts()?;
+        let is = |a: &&Account| a.name.eq_ignore_ascii_case(&named) || a.id.to_string() == named;
+        if let Some(found) = all.iter().find(is) {
+            return Ok(Some(found.clone()));
+        }
+        let names: Vec<_> = all.into_iter().map(|a| a.name).collect();
+        let others = match &names[..] {
+            [] => "nobody is".into(),
+            names => format!("only {}", names.join(", ")),
+        };
+        Err(format!(
+            "{named} is not signed in to Studio here, {others}. Sign in with {} --add-account",
+            installed::command()
+        ))
     }
 
     fn validate(name: &str, a: &Value, request: &Value) -> Result<&'static Value, String> {
@@ -712,6 +821,7 @@ impl Session {
                 if place.is_null() { &[] } else { &self.plugins },
                 self.own_plugins && !place.is_null(),
                 self.sign_in,
+                self.works_as.as_ref(),
                 self.left.clone(),
                 place,
                 #[cfg(windows)]
@@ -877,7 +987,7 @@ impl Session {
             return Err("timed out before Studio received the input".into());
         }
         #[cfg(windows)]
-        if !matches!(name, "status" | "adapter" | "close") {
+        if !matches!(name, "status" | "adapter" | "accounts" | "close") {
             self.rejoin(asked.at + timeout, asked.from)?;
         }
         #[cfg(target_os = "macos")]
@@ -917,6 +1027,7 @@ impl Session {
             | "skill"
             | "create_skill"
             | "edit_skill" => {
+                let named = self.account(&a["account"])?;
                 if name == "list_place" {
                     match text("source")? {
                         "group" if a["group_id"].is_null() => {
@@ -952,8 +1063,16 @@ impl Session {
                     }
                 };
                 if let Some(engine) = &mut self.engine {
+                    if !a["account"].is_null()
+                        && let Some(now) = &self.works_as
+                        && Some(now.id) != named.map(|a| a.id)
+                    {
+                        let now = &now.name;
+                        return Err(format!("this place is open as {now}; close it first"));
+                    }
                     call(engine)?
                 } else {
+                    self.works_as = named;
                     self.changes = None;
                     let mut start = self.start(&Value::Null, timeout, asked.from)?;
                     let result = call(&mut start);
@@ -1073,6 +1192,7 @@ impl Session {
                     let file = file.display();
                     return Err(format!("We could not open the place \"{file}\". {why}"));
                 }
+                self.works_as = self.account(&a["account"])?;
                 let until = Instant::now() + timeout;
                 let engine = self.start(&place, timeout, asked.from)?;
                 self.engine = Some(self.up_to_date(engine, &place, until, asked.from)?);
@@ -1241,6 +1361,7 @@ impl Session {
                 }
             }
             "adapter" => adapter::asked(timeout)?,
+            "accounts" => json!({ "accounts": self.accounts()? }),
             "input" => {
                 // JSONDecode drops nulls. Catch a missing event or coordinate before
                 // Studio can play the rest of the sequence, including a key down.
@@ -1742,6 +1863,9 @@ fn attempt(session: &mut Session, update: bool) -> Result<(), Box<dyn std::error
     session.left = dir.path().into();
     (session.trace, session.own_plugins) = (None, false);
     session.plugins.clear();
+    if !session.sign_in {
+        session.works_as = session.account(&Value::Null)?;
+    }
     // Allow the same time as on Windows for a person to finish browser sign-in.
     let seconds = if session.sign_in { 1800 } else { 120 };
     let opened = session.open_place(
@@ -1783,6 +1907,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         native_helper: None,
         own_plugins: true,
         sign_in: false,
+        account: None,
+        works_as: None,
         left: temp_dir(),
         changes: None,
         engine: None,
@@ -1797,7 +1923,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         linger: 10_000,
     };
     let (mut port, mut idle) = (None, Duration::from_secs(600));
-    let (mut version, mut trial) = (false, false);
+    let (mut version, mut trial, mut list) = (false, false, false);
     #[cfg(target_os = "macos")]
     let mut helper = None;
     let mut args = std::env::args().skip(1);
@@ -1848,6 +1974,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             session.sign_in = true;
             continue;
         }
+        if arg == "--add-account" {
+            (session.sign_in, session.works_as) = (true, Some(NEW.clone()));
+            continue;
+        }
+        if arg == "--accounts" {
+            list = true;
+            continue;
+        }
         if arg == "--no-plugins" {
             session.own_plugins = false;
             continue;
@@ -1882,6 +2016,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .map_err(|_| "--linger is too long")?;
             }
             "--trace" => session.trace = Some(value.into()),
+            "--account" => session.account = Some(value),
             "--plugin" => session.plugins.push(value.into()),
             #[cfg(target_os = "macos")]
             "--native-helper" => helper = Some(value.into()),
@@ -1920,18 +2055,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         installed::offer_command();
         return Ok(());
     }
-    if session.sign_in && (cfg!(windows) || port.is_none()) {
+    if list {
+        let all = session.accounts()?;
+        if all.is_empty() {
+            let command = Account::sign_in(None);
+            println!("Nobody is signed in to Studio here. Sign in with {command}");
+        }
+        for Account { id, name, default } in all {
+            let note = if default { "  the default" } else { "" };
+            println!("{name}  {id}{note}");
+        }
+        return Ok(());
+    }
+    if session.account.is_some() {
+        // A name that is wrong is told now, not with the first place.
+        let named = session.account(&Value::Null)?;
+        session.works_as = session.works_as.or(named);
+    }
+    if session.sign_in && (cfg!(windows) || port.is_none() || session.works_as.is_some()) {
         return sign_in(&mut session).inspect_err(|_| session.failed_open());
     }
     run_session(session, port, idle)
 }
 
 fn sign_in(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
+    let before = session.accounts()?;
+    let asked = session.works_as.clone();
     #[cfg(windows)]
-    {
+    let id = {
         let mut bundle = session.bundle.clone().map_or_else(installed::bundle, Ok)?;
         let mut tried = Vec::new();
-        let name = loop {
+        let id = loop {
             let mut engine = Engine::start(
                 &bundle,
                 session.size,
@@ -1939,13 +2093,14 @@ fn sign_in(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
                 &[],
                 false,
                 true,
+                asked.as_ref(),
                 temp_dir(),
                 &Value::Null,
                 None,
                 None,
             )?;
             match engine.sign_in() {
-                Ok(name) => break name,
+                Ok(id) => break id,
                 Err(why) if engine.unusable() == Some(installed::REFUSED) => {
                     bundle = session.another(engine, why, bundle, &mut tried)?.0;
                 }
@@ -1955,14 +2110,33 @@ fn sign_in(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
         if session.bundle.is_some() {
             session.bundle = Some(bundle);
         }
-        check_saved_session(session)?;
-        println!("{name} is signed in here.");
-    }
+        id
+    };
     #[cfg(target_os = "macos")]
-    {
+    let id = {
         attempt(session, false)?;
-        check_saved_session(session)?;
-        println!("Mac Studio is signed in.");
+        // Its Studio has ended, and keeps nothing any more.
+        accounts::signed_in(&session.home()?, asked.is_some())?
+    };
+    session.account = Some(id.to_string());
+    check_saved_session(session)?;
+    let now = session
+        .works_as
+        .take()
+        .ok_or("Studio did not keep the sign-in")?;
+    let name = &now.name;
+    println!("{name} is signed in here.");
+    let asked = asked.filter(|a| a.id != 0);
+    if let Some(Account { name: other, .. }) = asked.filter(|a| a.id != id) {
+        return Err(format!("that was {name}, not {other}. Sign in again as {other}").into());
+    }
+    let another = before.iter().any(|a| a.id != id);
+    if !now.default {
+        println!(
+            "To work as {name}: --account {name}, or \"account\": \"{name}\" when you open a place."
+        );
+    } else if !another {
+        println!("Another account can be signed in beside it with --add-account.");
     }
     Ok(())
 }
@@ -2020,12 +2194,15 @@ fn run_session(
     result
 }
 
-/// CPU time of the editor and its test together, compared with half this computer's capacity.
-fn uses_most_processors(previous: &mut Option<(Instant, f64)>) -> bool {
+fn reported_seconds() -> f64 {
     let status = engine::status().unwrap_or_default();
     let each = status["processes"].as_array().into_iter().flatten();
-    let worked: f64 = each.filter_map(|p| p["cpu_ms"].as_f64()).sum();
-    let now = (Instant::now(), worked / 1000.0);
+    each.filter_map(|p| p["cpu_ms"].as_f64()).sum::<f64>() / 1000.0
+}
+
+/// CPU time of the editor and its test together, compared with half this computer's capacity.
+fn uses_most_processors(previous: &mut Option<(Instant, f64)>, worked: f64) -> bool {
+    let now = (Instant::now(), worked);
     let before = previous.replace(now).unwrap_or(now);
     let all = std::thread::available_parallelism().map_or(1, usize::from) as f64;
     now.1 - before.1 > (now.0 - before.0).as_secs_f64() * all / 2.0

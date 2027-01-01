@@ -168,6 +168,8 @@ pub struct Fonts {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saver {
     pub recovery_queue: Option<(u32, u8)>,
+    /// Where the recovery timer asks whether a local test is running.
+    pub recovery_mode: Option<u32>,
     /// ZSTD_compress, its prologue and the range of the local file serializer.
     pub recovery_zstd: Option<[u32; 4]>,
     /// Zstd feature checks in the place compressor and the streaming compressor.
@@ -2476,6 +2478,35 @@ fn recovery_queue(image: &Image) -> Result<(u32, u8)> {
     Ok((queue, prologue(image, queue)?))
 }
 
+fn recovery_mode(image: &Image) -> Result<u32> {
+    let skipped = "[FLog::DataModelAutoSaver] Skipping auto-save because we are in playsolo";
+    let text = image.text(skipped)?;
+    let code = image.whole(image.user(skipped)?)?;
+    let at = code
+        .iter()
+        .position(|i| i.is_ip_rel_memory_operand() && i.ip_rel_memory_address() as u32 == text)
+        .context("no message for skipping recovery")?;
+    // The test mode is a single integer. Zero jumps over the message and goes on to save.
+    for [call, test, jump] in code[..at].array_windows().rev() {
+        if call.is_call_near()
+            && call.len() == 5
+            && test.code() == Code::Test_rm32_r32
+            && test.op0_register() == Register::EAX
+            && test.op1_register() == Register::EAX
+            && jump.mnemonic() == Mnemonic::Je
+            && jump.near_branch_target() > code[at].ip()
+            && let [get, padding @ .., end] = &image.decode(call.near_branch_target() as u32)?[..]
+            && (get.code(), end.code()) == (Code::Mov_r32_rm32, Code::Retnq)
+            && padding.iter().all(|i| i.mnemonic() == Mnemonic::Nop)
+            && get.op0_register() == Register::EAX
+            && get.memory_base() == Register::RCX
+        {
+            return Ok(call.ip() as u32);
+        }
+    }
+    bail!("no test mode at the recovery timer")
+}
+
 /// Both binary chunk writers select level 9 or 20, then pass the level as
 /// the fifth argument with the input size and data from the chunk.
 fn recovery_zstd(image: &Image) -> Result<[u32; 4]> {
@@ -2784,6 +2815,7 @@ fn saver(image: &Image) -> Result<Saver> {
     let recovery_zstd = without("recovery compression", recovery_zstd(image));
     Ok(Saver {
         recovery_queue: without("queued recovery copies", recovery_queue(image)),
+        recovery_mode: without("recovery during a test", recovery_mode(image)),
         recovery_zstd,
         zstd_cpu: recovery_zstd
             .and_then(|[compress, ..]| without("Zstd features", zstd_cpu(image, compress))),

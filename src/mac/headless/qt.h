@@ -48,6 +48,12 @@ struct QCoreApplication {
     static QCoreApplication *self;
     static void postEvent(QObject *, QEvent *, int);
 };
+// Studio's light grid takes one row in a Metal texture per 32 by 32
+// screen tile. A taller texture aborts the process during validation.
+inline bool fitsMetal(unsigned w, unsigned h) {
+    return ((w + 31) / 32) * ((h + 31) / 32) <= 16384;
+}
+
 // What view.mm tells screen.mm about the view while a picture waits.
 enum : unsigned { SceneLoaded = 1, SceneStill = 2, ScenePending = 4, SceneChanging = 8, SceneStalled = 16, SceneAway = 32, SceneLost = 64, SceneEndless = 128 };
 extern Array utf8(const char *, int) __asm__("__ZN7QString15fromUtf8_helperEPKci");

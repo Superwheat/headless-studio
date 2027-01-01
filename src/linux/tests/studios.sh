@@ -8,7 +8,8 @@ package() { H=$T/$1; mkdir -p "$H"/{app,lib,wine/bin,windows,fonts}; cp "$R/reni
   # Roblox's server: net/newest and net/proven name a Studio, net/VERSION says how it is (unknown: Renium does not know all of it; crash; refused)
   cat > "$H/lib/renium-setup" <<'S'
 #!/bin/bash
-case $1 in fetch) f=newest; [ "${3-}" != --proven ] || f=proven; [ -s "$NET/$f" ] || exit 2; read -r v n < "$NET/$f"
+case $1 in players) echo "$*";;
+fetch) f=newest; [ "${3-}" != --proven ] || f=proven; [ -s "$NET/$f" ] || exit 2; read -r v n < "$NET/$f"
   [ "${4-}" = "$n" ] || [ -d "$2/Versions/$v" ] || { mkdir -p "$2/Versions/$v/content/fonts" "$2/ClientSettings"; echo "$n" > "$2/Versions/$v/number"; touch "$2/ClientSettings/StudioAppSettings.json"; echo "$n" >> "$NET/loads"; }
   echo "1 2"; echo "$v $n";; *) exit 0;; esac
 S
@@ -40,6 +41,7 @@ start() { : > "$NET/starts"; "$H/rodium" "$@" < /dev/null > "$T/out" 2>&1; for i
 opened() { cat "$NET/open"; }; tried() { echo $(cat "$NET/starts"); }; loads() { grep -cx "$1" "$NET/loads"; }; have() { echo $(ls "$D/studio/Versions"); }
 
 package one 0123456789abcdef; echo "version-a 1" > "$NET/proven"; cp "$NET/proven" "$NET/newest"
+ok "the starter passes the players straight to the Linux helper" "$("$H/rodium" --players 21:7 35:9)" "players 21:7 35:9"
 start --listen "$NET/port"; ok "the cold start tells the listener what it waits for" "$(cat "$NET/port" 2>/dev/null)" "Getting Roblox Studio ready"
 ok "the first start takes the proven one" "$(opened)" 1; start; ok "and the next one too" "$(opened) $(loads 1)" "1 1"
 echo "version-b 2" > "$NET/newest"; start; ok "a newer one is made ready meanwhile" "$(opened) $(loads 2)" "1 1"; start; ok "the next start has it" "$(opened)" 2
@@ -70,6 +72,22 @@ ok "a package that somebody built keeps to itself" "$(ls "$D"/builds-headless/2/
 for i in {1..100}; do [ -e "$D/builds-headless/2/worked-headless" ] && break; sleep .05; done
 ok "a trial of a newer Renium can change Studio" "$(cat "$D/studio/current") $([ -e "$D/builds-headless/2/worked-headless" ] && echo worked)" "version-a 1 worked"
 echo 2 > "$H/app/build.txt"; start; ok "the same release, installed by hand, leaves the work to the one that is ready" "$(cat "$D/open")" "$(readlink -f "$D")/builds-headless/2"
+# A different Wine cannot be tried until the last session and its Wine services have left.
+old=$H; package data/renium-studio/builds-headless/3 3333333333333333; b=$H; H=$old
+echo "3333333333333333 other-engine" > "$b/package.txt"; echo 3 > "$b/app/build.txt"; touch "$b/ready"
+ok "asking for the version never tries an update" "$("$H/rodium" --version 2>/dev/null) $(cat "$D/prefix.made")" "Rodium 2 wine-engine"
+exec 4<> "$D/run.lock"; flock -s 4; start 4>&-
+ok "an open session keeps its Wine" "$(cat "$D/prefix.made")$([ -e "$b/tried" ] && echo ' tried')" "wine-engine"
+exec 4>&-
+for i in {1..100}; do [ -e "$b/worked-headless" ] && break; sleep .05; done
+ok "the trial completes without another launch" "$(cat "$D/prefix.made") $([ -e "$b/worked-headless" ] && echo worked)" "other-engine worked"
+# A failed preparation after the Wine switch must leave a usable installation even if nobody starts it again.
+old=$H; package data/renium-studio/builds-headless/4 4444444444444444; b=$H; H=$old
+echo "4444444444444444 broken-engine" > "$b/package.txt"; echo 4 > "$b/app/build.txt"; touch "$b/ready"
+printf '#!/bin/sh\nexit 1\n' > "$b/lib/renium-prep"; start
+for i in {1..100}; do [ -e "$b/tried" ] && break; sleep .05; done
+flock -w5 "$b/ready" true
+ok "a failed trial puts the tested Wine back" "$(cat "$D/prefix.made") $([ -e "$b/tried" ] && [ ! -e "$b/worked-headless" ] && echo failed)" "other-engine failed"
 # A program's time limit ends the starter alone: what it had begun goes on, and the next start waits for it.
 rm -r "$D"; : > "$NET/slow"; "$H/renium-headless" < /dev/null > /dev/null 2>&1 & for i in {1..100}; do [ -s "$NET/slow" ] && break; sleep .05; done; { kill -9 $!; wait $!; } 2> /dev/null; start
 ok "two starts never make the same copy of Studio side by side" "$(opened) $(echo $(head -n 4 "$NET/slow"))" "1 begun done begun done"

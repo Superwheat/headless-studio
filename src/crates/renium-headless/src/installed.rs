@@ -130,7 +130,7 @@ pub fn another(bundle: &Path, why: &str) -> Result<PathBuf, String> {
     let outside = answer.display().to_string()[2..].replace('\\', "/");
     Command::new(starter)
         .args(["--other", why, &outside, &version])
-        .args(std::env::args_os().filter(|arg| arg == "--sign-in"))
+        .args(renium_ipc::signs_in().then_some("--sign-in"))
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;

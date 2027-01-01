@@ -17,6 +17,10 @@
 //! Studio signs the user out, here and at Roblox, whenever that login fails, also when nobody
 //! answered. Here only Roblox's own refusal does: after anything else the saved sign-in stays, the
 //! shell says that it waits for the internet, and the login starts again after growing pauses.
+//!
+//! Studio keeps the sign-ins of several accounts, each under names with the user's number, and one
+//! note of who is signed in now, which it reads once at its start. An engine whose driver names an
+//! account (`RENIUM_ACCOUNT`) has a note of its own, so each can work with another account.
 use crate::trace::{self, line};
 use crate::worker::code;
 use core::ffi::c_void;
@@ -25,10 +29,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Condvar, Mutex, Once, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_NOT_FOUND, GetLastError, HANDLE, SetLastError, WAIT_ABANDONED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Credentials::{
-    CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+    CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
 };
 use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::{
@@ -78,6 +83,11 @@ struct RetryState {
     last_failure: Option<Instant>,
     pending: Option<(u64, Instant)>,
 }
+
+/// What Studio saves of a user has a name that begins like this.
+const SAVED_AS: &str = "https://www.roblox.com:RobloxStudioAuth";
+/// The account that the driver names, by its number. None is for a login that adds one.
+static ACCOUNT: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
 
 /// 1 once this engine takes its turn: rbx's check reads it from outside.
 #[unsafe(no_mangle)]
@@ -266,7 +276,7 @@ fn acquire_into_gate(prefix: &str) {
         Some(_) => PATIENT,
         None => shared,
     };
-    let (gate, outcome) = Gate::waiting(MUTEX_NAME, limit(WAIT_LIMIT), |wait| {
+    let (gate, outcome) = Gate::waiting(&turn(MUTEX_NAME), limit(WAIT_LIMIT), |wait| {
         if wait == LoginWait::Turn {
             line(format_args!(
                 "signin: {prefix}another window signs in, waiting"
@@ -288,7 +298,7 @@ fn acquire_into_gate(prefix: &str) {
         "signin: {prefix}{outcome:?} (waited {waited:.1} ms){tail}"
     ));
     let started = Instant::now();
-    let (turn, outcome) = Gate::acquire(TURN_NAME, limit(TURN_LIMIT));
+    let (turn, outcome) = Gate::acquire(&turn(TURN_NAME), limit(TURN_LIMIT));
     TURN.hold(turn);
     wait_for_renewal(started);
     line(format_args!(
@@ -300,10 +310,100 @@ fn acquire_into_gate(prefix: &str) {
     }
 }
 
+/// Accounts sign in side by side. The one that every Studio here uses takes turns with them.
+fn turn(name: &str) -> String {
+    match ACCOUNT.get().map(|own| *own.lock().unwrap()) {
+        Some(own) if own != shared_account().as_deref() => {
+            format!("{name}-{}", own.unwrap_or("new"))
+        }
+        _ => name.into(),
+    }
+}
+
+/// Who is signed in for a Studio that starts without an account of its own.
+fn shared_account() -> Option<String> {
+    saved_by(read_patiently, "userid", |_, text| text)
+}
+
+/// The engine's own note of who is signed in, when `name` asks for that.
+///
+/// # Safety
+/// `name` must end in a NUL.
+unsafe fn own_note(name: *const u16) -> Option<&'static Mutex<Option<&'static str>>> {
+    let own = ACCOUNT.get()?;
+    // SAFETY: caller contract.
+    let name = String::from_utf16_lossy(unsafe { crate::fs::wide_slice(name) });
+    (name.strip_prefix(SAVED_AS) == Some("userid")).then_some(own)
+}
+
+unsafe extern "system" fn read_saved(
+    name: *const u16,
+    kind: u32,
+    flags: u32,
+    found: *mut *mut CREDENTIALW,
+) -> i32 {
+    // SAFETY: the caller's arguments, and what was read, with a value that lives as long.
+    unsafe {
+        let Some(own) = own_note(name) else {
+            return read_patiently(name, kind, flags, found);
+        };
+        let Some(user) = *own.lock().unwrap() else {
+            SetLastError(ERROR_NOT_FOUND);
+            return 0;
+        };
+        // Studio finds nobody signed in when this account is not any more.
+        let expires = crate::c16(&format!("{SAVED_AS}expiresAtSecSinceEpoch{user}"));
+        let ok = read_patiently(expires.as_ptr(), kind, flags, found);
+        if ok != 0 {
+            (**found).CredentialBlob = user.as_ptr().cast_mut();
+            (**found).CredentialBlobSize = user.len() as u32;
+        }
+        ok
+    }
+}
+
+/// Somebody signed in to an engine with an account of its own. The others stay with theirs, unless
+/// there is none yet.
+unsafe extern "system" fn write_saved(one: *const CREDENTIALW, flags: u32) -> i32 {
+    // SAFETY: Studio's own credential, whose lengths and texts are valid.
+    unsafe {
+        if let Some(own) = own_note((*one).TargetName) {
+            let user = text(&*one);
+            let keeps = shared_account().is_some_and(|shared| shared != user);
+            line(format_args!(
+                "signin: signed in, for this engine alone: {keeps}"
+            ));
+            *own.lock().unwrap() = Some(user.leak());
+            if keeps {
+                return 1;
+            }
+        }
+        CredWriteW(one, flags)
+    }
+}
+
+/// Under `RENIUM_ISOLATE_DIR` nothing can delete the saved sign-in of this PC: there the engine's
+/// credential store also answers a delete without doing it. A refreshed sign-in is still written,
+/// because the old one is no longer valid after a refresh.
+unsafe extern "system" fn delete_saved(name: *const u16, kind: u32, flags: u32) -> i32 {
+    // SAFETY: the caller's arguments.
+    unsafe {
+        if crate::fs::isolate_dir().is_some() {
+            line(format_args!("signin: kept a saved credential"));
+            1
+        } else if let Some(own) = own_note(name) {
+            *own.lock().unwrap() = None;
+            1
+        } else {
+            CredDeleteW(name, kind, flags)
+        }
+    }
+}
+
 /// Windows can say for some milliseconds that a saved credential does not exist: to all but the first
 /// who ask after the computer was started, and while two programs save it. Studio reads whose sign-in
 /// is saved only once, at its start: after such an answer nobody is signed in for it until it ends.
-unsafe extern "system" fn read_saved(
+unsafe extern "system" fn read_patiently(
     name: *const u16,
     kind: u32,
     flags: u32,
@@ -321,7 +421,7 @@ unsafe extern "system" fn read_saved(
     if ok == 0 {
         // SAFETY: as above.
         let name = String::from_utf16_lossy(unsafe { crate::fs::wide_slice(name) });
-        let part = name.split_once("RobloxStudioAuth").map(|(_, part)| part);
+        let part = name.strip_prefix(SAVED_AS);
         let part = part.and_then(|part| PARTS.into_iter().find(|p| part.starts_with(p)));
         let mut none = NONE.lock().unwrap();
         if let Some(part) = part
@@ -346,18 +446,36 @@ unsafe extern "system" fn read_saved(
     ok
 }
 
+/// # Safety
+/// The credential's value must be as long as it says.
+unsafe fn text(one: &CREDENTIALW) -> String {
+    let size = one.CredentialBlobSize as usize;
+    // SAFETY: caller contract.
+    let text = unsafe { std::slice::from_raw_parts(one.CredentialBlob, size) };
+    String::from_utf8_lossy(text).into_owned()
+}
+
 /// Hand the value that Studio saved under `key` to `with`.
 fn saved<T>(key: &str, with: impl FnOnce(&mut CREDENTIALW, String) -> T) -> Option<T> {
-    let name = crate::c16(&format!("https://www.roblox.com:RobloxStudioAuth{key}"));
+    saved_by(read_saved, key, with)
+}
+
+type Read = unsafe extern "system" fn(*const u16, u32, u32, *mut *mut CREDENTIALW) -> i32;
+
+fn saved_by<T>(
+    read: Read,
+    key: &str,
+    with: impl FnOnce(&mut CREDENTIALW, String) -> T,
+) -> Option<T> {
+    let name = crate::c16(&format!("{SAVED_AS}{key}"));
     let mut found = std::ptr::null_mut();
     // SAFETY: a NUL-terminated name; what is found is used before it is freed.
     unsafe {
-        if read_saved(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 {
+        if read(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 {
             return None;
         }
         let one = &mut *found;
-        let text = std::slice::from_raw_parts(one.CredentialBlob, one.CredentialBlobSize as usize);
-        let text = String::from_utf8_lossy(text).into_owned();
+        let text = text(one);
         let got = with(one, text);
         CredFree(found.cast());
         Some(got)
@@ -462,13 +580,10 @@ pub fn left() {
     cancel_retry("logged out");
 }
 
-/// Under `RENIUM_ISOLATE_DIR` nothing can delete the saved sign-in of this PC: there the engine's
-/// credential store also answers a delete without doing it. A refreshed sign-in is still written,
-/// because the old one is no longer valid after a refresh.
 pub fn guard(base: usize, rules: &Rules) {
-    unsafe extern "system" fn keep(_name: *const u16, _type: u32, _flags: u32) -> i32 {
-        line(format_args!("signin: kept a saved credential"));
-        1
+    if let Some(named) = trace::env("RENIUM_ACCOUNT") {
+        let user = named.parse::<u64>().is_ok().then(|| &*named.leak());
+        let _ = ACCOUNT.set(Mutex::new(user));
     }
     if rules.forget_fn != 0 {
         let at = base + rules.forget_fn as usize;
@@ -476,21 +591,16 @@ pub fn guard(base: usize, rules: &Rules) {
         let _ = FORGET.set((at, unsafe { *(at as *const u8) }));
     }
     let stays = let_forget(false);
-    if crate::fs::isolate_dir().is_some() {
-        let guarded = stays
-            && matches!(
-                // SAFETY: `keep` has CredDeleteW's signature.
-                unsafe {
-                    crate::iat::redirect(
-                        base as _,
-                        "ADVAPI32.dll",
-                        "CredDeleteW",
-                        keep as *const () as usize,
-                    )
-                },
-                Ok(crate::iat::Redirect::Done(_))
-            );
-        if !guarded {
+    let redirect = |symbol: &str, hook: usize| {
+        // SAFETY: the three below have the signatures of what they stand in for.
+        let done = unsafe { crate::iat::redirect(base as _, "ADVAPI32.dll", symbol, hook) };
+        matches!(done, Ok(crate::iat::Redirect::Done(_)))
+    };
+    let isolated = crate::fs::isolate_dir().is_some();
+    let own = ACCOUNT.get().is_some();
+    let deletes = (isolated || own) && redirect("CredDeleteW", delete_saved as *const () as usize);
+    if isolated {
+        if !(stays && deletes) {
             trace::fault(
                 code::MANIFEST,
                 "cannot protect the saved sign-in under RENIUM_ISOLATE_DIR",
@@ -498,17 +608,13 @@ pub fn guard(base: usize, rules: &Rules) {
         }
         line(format_args!("signin: the saved sign-in cannot be deleted"));
     }
-    // SAFETY: `read_saved` has CredReadW's signature.
-    let read = unsafe {
-        crate::iat::redirect(
-            base as _,
-            "ADVAPI32.dll",
-            "CredReadW",
-            read_saved as *const () as usize,
-        )
-    };
-    if !matches!(read, Ok(crate::iat::Redirect::Done(_))) {
+    let reads = redirect("CredReadW", read_saved as *const () as usize);
+    if !reads {
         line(format_args!("signin: cannot repeat a read of the sign-in"));
+    }
+    // Else it would work with another account than it was told, or sign the others in to its own.
+    if own && !(reads && deletes && redirect("CredWriteW", write_saved as *const () as usize)) {
+        trace::fault(code::MANIFEST, "cannot use an account of its own");
     }
     RENIUM_SIGN_IN_TURN.store(1, Release);
     let _ = GUARDED.set(());

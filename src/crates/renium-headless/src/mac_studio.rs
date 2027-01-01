@@ -93,6 +93,11 @@ pub fn forward() -> std::io::Result<()> {
     Ok(())
 }
 
+/// How the messages name this program.
+pub fn command() -> String {
+    "rodium".into()
+}
+
 pub fn bundle() -> Result<PathBuf, String> {
     location(true)
 }
@@ -458,7 +463,7 @@ fn prepare(
         let why = said.trim().lines().last().unwrap_or_default();
         return Err(format!("could not prepare Mac Studio ({why})"));
     }
-    if checking.is_some() || !refused.is_empty() && !std::env::args_os().any(|a| a == "--sign-in") {
+    if checking.is_some() || !refused.is_empty() && !renium_ipc::signs_in() {
         // Try exactly this kit, with the same private home. No fallback or recursive updates.
         let try_kit = || -> std::io::Result<_> {
             fs::write(new.join(".trial"), "")?;

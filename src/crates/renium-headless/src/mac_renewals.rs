@@ -17,7 +17,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -51,10 +51,12 @@ struct Answer {
     body: Vec<u8>,
 }
 
-/// Where Studio sends the renewals of the sign-in saved in `home`.
-pub fn serve(home: &Path) -> Result<String> {
-    static URL: OnceLock<String> = OnceLock::new();
-    if let Some(url) = URL.get() {
+/// Where Studio sends the renewals of the sign-in saved in `folder`. All accounts of `home` ask in
+/// the same place where to sign in.
+pub fn serve(home: &Path, folder: &Path) -> Result<String> {
+    static URLS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+    let mut urls = URLS.lock().unwrap();
+    if let Some((_, url)) = urls.iter().find(|(of, _)| of == folder) {
         return Ok(url.clone());
     }
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -62,9 +64,9 @@ pub fn serve(home: &Path) -> Result<String> {
     let port = listener.local_addr()?.port();
     // Studio tells who asks only where the name is Roblox's. It leads here, see studio.m.
     let url = format!("http://apis.roblox.com:{port}{path}");
-    let dir = home.join("Library/HTTPStorages/renewals");
+    let dir = folder.join("renewals");
     // Asked for before Studio is there.
-    let place = dir.with_file_name("where-to-sign-in.json");
+    let place = home.join("Library/HTTPStorages/where-to-sign-in.json");
     let place = move |seconds| {
         let end = Instant::now() + Duration::from_secs(seconds);
         where_to_sign_in(&place, FIRST_QUESTIONS[TEST_QUESTION], end)
@@ -103,7 +105,8 @@ pub fn serve(home: &Path) -> Result<String> {
             });
         }
     });
-    Ok(URL.get_or_init(|| url).clone())
+    urls.push((folder.into(), url.clone()));
+    Ok(url)
 }
 
 /// The answer in `file`, which all who share this home use. It is asked for again once it is not `FRESH`,

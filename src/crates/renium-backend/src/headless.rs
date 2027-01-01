@@ -4200,6 +4200,8 @@ struct Capture {
     still: u32,
     round: Round,
     saved: u32,
+    /// When to report the next recorded frame to the driver.
+    report: Instant,
     /// Frames drawn since the first that counts, which had everything loaded or not.
     drawn: u32,
     loaded: bool,
@@ -4373,6 +4375,7 @@ pub fn capture(request: u64, c: &renium_ipc::Capture<'_>) -> Result<(), String> 
             still: 0,
             round: Round::new(u64::MAX),
             saved: 0,
+            report: now,
             drawn: 0,
             loaded: false,
             next: now,
@@ -5171,6 +5174,12 @@ impl Capture {
                     }
                     self.saved += 1;
                     self.next = (self.next + self.interval).max(now);
+                    // Report real progress even when drawing can't keep up with the
+                    // requested frame rate. A stalled recording sends nothing.
+                    if kept && self.saved < self.frames && now >= self.report && no_shell() {
+                        crate::luau::reply(self.request, renium_ipc::Message::DrawingPicture);
+                        self.report = now + Duration::from_secs(5);
+                    }
                 }
                 if self.saved == self.frames {
                     self.end(size)?;

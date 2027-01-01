@@ -40,6 +40,8 @@ int main(void) {
                 exit(puts(answer.absoluteString.UTF8String) < 0);
             }];
         session.presentationContextProvider = window;
+        // For another account the browser must not use whoever is signed in there.
+        session.prefersEphemeralWebBrowserSession = getenv("RENIUM_ADD_ACCOUNT") != NULL;
         if (![session start]) return 1;
         [NSApp run];
         return 1;

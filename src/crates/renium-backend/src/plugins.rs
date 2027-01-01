@@ -2140,7 +2140,7 @@ mod park {
     }
 
     /// Give a quick Save a chance to finish before making a recovery copy.
-    /// Studio suspends recovery during Play, so request it now if a test is starting.
+    /// Request it immediately if a test is starting.
     pub(crate) fn early_recovery(before_play: bool) {
         if !crate::headless::no_shell() || !crate::luau::dirty() {
             return;

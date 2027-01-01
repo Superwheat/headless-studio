@@ -2,7 +2,7 @@
 # bash linux/tests/driver.sh /path/to/renium-headless [--gpu]
 # Wine hides VK_* from the adapter probe. A bad choice still needs an explanation.
 set -eu
-unset VK_DRIVER_FILES VK_ICD_FILENAMES
+unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
 adapter=$("$1" --adapter)
 echo "$adapter"
 [[ ${2-} != --gpu || $adapter == *'"graphics_card":true'* ]]

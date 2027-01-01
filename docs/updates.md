@@ -53,7 +53,9 @@ Source paths below are relative to [`src`](../src).
 | Who loads and checks | `crates/renium-fetch/src/update.rs` | the same code in `renium-setup update`, `linux/launcher` | the same code |
 | What is loaded | the programs, about 12 MB | the programs and, when it changed, the rest of the package, about 53 MB | the kit, about 11 MB |
 
-On Linux a release with another Wine cannot be tried beside an open place. It is tried at the first start when nothing is open.
+On Linux a release with another Wine cannot be tried beside an open place. From 5.3.0 on, the starter waits in the background until the last
+session and its Wine have ended, and then tries it without another start. A start during that switch waits for its result. When the trial
+fails, the old Wine is put back at once. Starters before 5.3.0 try such a release at the next start with nothing open, which makes that one start slower.
 
 **The list** has an Ed25519 signature in its first line, then the newest release with the oldest Studio it works with, and name, size and
 SHA-256 of each part. It counts only when one of the keys in `crates/renium-fetch/feed.txt` signed it and every part has its size and

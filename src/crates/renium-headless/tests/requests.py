@@ -75,8 +75,9 @@ button('Tool', function() plugin:Activate(true) local mouse = plugin:GetMouse() 
 
 
 def check(good, what, *more):
-    # In one piece, as several parts run beside each other.
-    print(" ".join(map(str, ("ok  " if good else "FAIL", what, *(() if good else more)))) + "\n", end="")
+    # In one piece, as several parts run beside each other. Whose account it is stays out of the log.
+    text = " ".join(map(str, ("ok  " if good else "FAIL", what, *(() if good else more))))
+    print(re.sub(r"(['\"]account['\"]: )\{.*?\}", r"\1...", text) + "\n", end="")
     if not good: BAD.append(what)
 
 
@@ -938,7 +939,18 @@ def before_open(h, place):
     check(h.refused("open_place", studio_id=studio, file_path=str(place), place_id=1, universe_id=1), "a file and a Roblox place cannot both open")
     check("universe_id" in h.refused("list_place", studio_id=studio, source="universe_places", group_id=1)
           and "group_id" in h.refused("list_place", studio_id=studio, source="group", universe_id=1), "group and experience lists need the right id")
+    for tool, what in ("open", dict(path=str(place))), ("open_place", dict(studio_id=studio, file_path=str(place))), ("list_place", dict(studio_id=studio, source="recent")):
+        check("is not signed in to Studio here" in h.refused(tool, **what, account="nobody here"), f"{tool} works as nobody else when the account it names isn't there")
     return studio
+
+
+def worked_as(h, studio, opened):
+    """Most computers have one account. Where there are more, the open place stays with its own."""
+    me, *others = h("accounts")["accounts"]; now = [r["account"] for r in (opened, h("status"))]
+    check(me["default"] and not any(a["default"] for a in others), "the account that Studio uses comes first")
+    check(now == [{k: me[k] for k in ("id", "name")}] * 2 and h("run", code="return tostring(game:GetService('StudioService'):GetUserId())")["values"] == [str(me["id"])], "a place opens as the default account and says so")
+    for name in me["name"].upper(), me["id"], str(me["id"]): check(not h.refused("list_place", studio_id=studio, source="local", account=name), "the open place's own account can be named, by its number too")
+    for a in others: check("close it first" in h.refused("list_place", studio_id=studio, source="local", account=a["name"]), "another account needs a place of its own")
 
 
 def unsaved_place(h, studio):
@@ -965,7 +977,7 @@ def edit(h, root):
     r = h.answer(n)["result"]; s = h("status"); check({"preparing": "Roblox Studio is starting.", "headless": s["headless"]} in early and early[-1]["processes"][0]["pid"] == s["processes"][0]["pid"], "status names an engine only once it has signed in", early[0], early[-1], s)
     check(r["place"] == s["place"] == str(place) and s["play"] == "Stopped" and [p["name"] for p in s["processes"]] == ["edit"] and s["processes"][0]["private_mb"] > 50, "open and status", r, s)
     check(r["unsaved"] and s["unsaved"], "Studio adds missing services when it opens an empty file")
-    unsaved_place(h, studio)
+    worked_as(h, studio, r); unsaved_place(h, studio)
     h("save"); check(not h("status")["unsaved"], "the first save of an untouched place leaves it clean")
     saved_place(h, studio, place)
     h("capture", path=str(root / "first.png"), width=320, height=180, timeout=30, linger=1); time.sleep(1); s = h("status"); check(not s["unsaved"], "a picture changes nothing in a place without Studio's services", s)
@@ -1006,7 +1018,7 @@ return result.EnumType == Enum.VideoCaptureStartedResult""", timeout=15)
     lines = [o["text"] for o in r["output"]]
     check("[Roblox][Game] CommandBar:1: sample" in lines and 'tag\x1d\x010\x02 {[1] = "value"}' in lines, "script output keeps literal prefixes and control bytes beside tables", lines)
     r = h("run", code="return '\ud83d', '\ud83d\ude42'"); check(r["values"] == ["\ufffd", "\U0001f642"], "a request with half a character in it is answered", r)
-    e = h.refused("run", code="local x = nil return x.y"); check("attempt to index nil" in e, "run says what went wrong", e); e = [h.refused("run", code="local t = {} for i = 1, 5000 do t = {t} end return t"), h.refused("play", clients=51), h.refused("capture", width="300")]; check(all("cannot be" in x for x in e), "what cannot be told or taken is refused", e); h("run", code=SCENE); check(h("status")["unsaved"], "a change is unsaved")
+    e = h.refused("run", code="local x = nil return x.y"); check("attempt to index nil" in e, "run says what went wrong", e); e = [h.refused("run", code="local t = {} for i = 1, 5000 do t = {t} end return t"), h.refused("play", clients=101), h.refused("capture", width="300")]; check(all("cannot be" in x for x in e), "what cannot be told or taken is refused", e); h("run", code=SCENE); check(h("status")["unsaved"], "a change is unsaved")
     h("run", code="print = function(x) return x end", timeout=5)
     r = h("run", code="local n = print(17) print = nil return n", timeout=5)
     check(r["values"] == [17], "a command can replace print without losing its answer", r)
@@ -1196,6 +1208,13 @@ return result""")["values"][0]
             # At actual resolution Studio drops the scale override. The rotated phone must still set the size.
             scale = h("run", on="edit", code=f"local s = {sim} local old = s:GetScalingModeAsync() s:SetScalingModeAsync(Enum.DeviceSimulatorScalingMode.ActualResolution) return old.Name")["values"][0]
         elif len(sizes) == 2:
+            if sys.platform == "darwin":
+                h("run", code=f"local s = {sim} s:SetDeviceAsync('hd_1080') s:SetResolutionAsync(3840, 2160)")
+                h("wait", until="workspace.CurrentCamera.ViewportSize == Vector2.new(3840, 2160)", timeout=5)
+                check(True, "the camera gets the simulated 4K screen")
+                h("run", code=f"{sim}:SetResolutionAsync(4097, 4096)")
+                error = h.refused("capture", width=480, height=270)
+                check("smaller device resolution" in error, "Metal refuses an oversized screen even for a small picture", error)
             h("run", on="edit", code=f"{sim}:SetScalingModeAsync(Enum.DeviceSimulatorScalingMode.{scale})")
     lying, standing, none = sizes
     check(lying[0] == 600 > 2 * lying[1] and standing[1] == 500 > 2 * standing[0] and none == (600, 500), "a picture is the simulated phone's screen", sizes)
@@ -2025,6 +2044,19 @@ def recovery_copies(root, folder="."):
     return {(p, info.st_mtime_ns) for p in paths if p.stem.rpartition("_")[2].isdigit() and (info := p.stat()).st_size}
 
 
+def recovery_in_run(h, root, folder="."):
+    h("save")  # Nothing to copy before Run.
+    before = recovery_copies(root, folder)
+    h("run", code="""game:GetService("StudioTestService"):GetPropertyChangedSignal("EditModeActive"):Once(function()
+    workspace:SetAttribute("DuringRun", true)
+end)""")
+    h("play", mode="run")
+    end = time.monotonic() + 15
+    while not recovery_copies(root, folder) - before and time.monotonic() < end: time.sleep(.1)
+    check(recovery_copies(root, folder) - before and h("status")["unsaved"], "Studio recovers a plugin edit during Run")
+    h("stop")
+
+
 def held_copy(h, root, folder="."):
     copies = [p for p, _ in recovery_copies(root, folder)]
     held = [p.open("rb") for p in copies]  # As a virus scanner or a backup does.
@@ -2490,6 +2522,7 @@ def solo(h, root):
     check(recovery_copies(root, folder) - before or b"DuringSave" in base64.b64decode(attrs), "Save or recovery keeps the edit made during Save")
     h("stop")
     union_uploads(h, place)
+    recovery_in_run(h, root, folder)
     h("save")  # Change only an attribute after the writer has finished.
     before = recovery_copies(root, folder)
     h("run", code='workspace:SetAttribute("BeforeSolo", true)')
@@ -2843,7 +2876,10 @@ def standing(h):
         said = h.refused("play", timeout=60, **k); at = time.monotonic(); check(not said or "stands still" in said, "play says so when a test stands still before all of it runs", said)
         while not (stands := h("status").get("stands")) and time.monotonic() - at < 10: h("wait", seconds=.1)
         check(stands and stands["script"] == "ServerScriptService.Stands" and stands["line"] == (4 if error else 3) and (stands.get("error"), stands.get("on")) == ((error, "server") if error else (None, None)), f"status says where a test stands still, {k}", stands)
-        if error and takes: check(h("run", on="server", code="return 42", timeout=20)["values"] == [42], "a server that stands still takes a command")
+        if error and takes:
+            # A command can take longer than the pause check without yielding.
+            slow = "local t = os.clock() repeat until os.clock() - t > 1.2 return 42"
+            check(h("run", on="server", code=slow, timeout=20)["values"] == [42], "a server that stands still takes a command")
         at = time.monotonic(); said = h.refused("run", on="server", code="task.wait(.1) return 42", timeout=30)
         check("line 4" in said if error else "ServerScriptService.Stands, line 3" in said, f"a command says why it cannot go on, {k}", said); check(time.monotonic() - at < 15, "and soon")
         at = time.monotonic(); said = h("stop", timeout=60).get("output", []); took = time.monotonic() - at
@@ -3390,7 +3426,7 @@ return game:GetService("RunService"):IsClient(), script == nil, plugin == nil"""
     studio = before_open(h, place)
     o = h("open", path=str(place), timeout=90)
     check(o["unsaved"] and h("status")["unsaved"], "Studio adds missing services when it opens a partial place file")
-    unsaved_place(h, studio)
+    worked_as(h, studio, o); unsaved_place(h, studio)
     home, = Path(h.p.args[2]).glob(f"s-{h.p.pid:x}-*")
     check(Path(o["logs"]) == home / "Library/Logs/Roblox" and Path(o["logs"]).is_dir(), "open names this session's log folder", o.get("logs"))
     autosaves = home / "Library/Application Support/Roblox/RobloxStudio/AutoSaves"
@@ -3679,6 +3715,7 @@ workspace.CurrentCamera:GetPropertyChangedSignal('ViewportSize'):Once(function()
     h("stop")
     h("save", timeout=5)
     check(not h("status")["unsaved"], "Save completes after Studio skips an identical recovery copy")
+    recovery_in_run(h, autosaves)
     saves_in_test(h, place)
     before = restore_after_save(h, autosaves)
     h("play", mode="run")
@@ -4101,8 +4138,9 @@ def main(exe, bundle, root):
             for path in neighbors: check(path.exists() and path.read_bytes() == b"unrelated", f"kept {path.name}")
             check(h("initialize")["serverInfo"]["name"] == "rodium", "MCP identifies Rodium")
             r = h("tools/call", name="status", arguments={}); check(json.loads(r["content"][0]["text"])["play"] == "Stopped" and not r["isError"], "the same as an MCP server", r); tools = h("tools/list")["tools"]
-            clients = next(t for t in tools if t["name"] == "play")["inputSchema"]["properties"]["clients"]
-            check((clients["minimum"], clients["maximum"]) == (1, 50), "a server takes one to fifty clients", clients)
+            for name in ("play", "prepare"):
+                clients = next(t for t in tools if t["name"] == name)["inputSchema"]["properties"]["clients"]
+                check((clients["minimum"], clients["maximum"]) == (1, 100), f"{name} takes 1 to 100 clients", clients)
             sid = json.loads(h("tools/call", name="list_roblox_studios")["content"][0]["text"])["studios"][0]["id"]
             command = dict(datamodel_type="Edit", code="print('studio-output-42') return 42", timeout=15)
             for target in ("wrong", sid):

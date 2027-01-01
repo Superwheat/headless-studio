@@ -138,7 +138,11 @@ impl Starts {
 
     /// Bursts of starts filled Wine's server and Roblox began answering Studio's machine checks
     /// with 429. Let a few engines start together, then give each a turn before it asks anything.
-    pub fn stagger(&self, deadline: Option<Instant>) -> Result<(), String> {
+    pub fn stagger(
+        &self,
+        deadline: Option<Instant>,
+        pause: impl FnOnce(Duration) -> Result<(), String>,
+    ) -> Result<(), String> {
         if linux::processes().is_none() {
             return Ok(());
         }
@@ -160,8 +164,12 @@ impl Starts {
             all[own].until = until;
             Ok(ms)
         });
-        if let Some(ms @ 1..) = delay.transpose()? {
-            std::thread::sleep(Duration::from_millis(ms));
+        if let Some(ms @ 1..) = delay.transpose()?
+            && let Err(why) = pause(Duration::from_millis(ms))
+        {
+            // A cancelled open made no requests. Give its turn back.
+            self.with(|all, own| all[own].until = 0);
+            return Err(why);
         }
         Ok(())
     }
@@ -255,8 +263,11 @@ fn closing_releases_the_memory_but_still_counts_as_a_recent_start() {
             all[i].until
         });
         let short = Instant::now() + Duration::from_millis(100);
-        assert!(next.stagger(Some(short)).is_err());
+        assert!(next.stagger(Some(short), |_| unreachable!()).is_err());
         assert_eq!(next.with(|all, i| all[i].until), before);
+        let closed = Err("closed".to_owned());
+        assert_eq!(next.stagger(None, |_| closed.clone()), closed);
+        assert_eq!(next.with(|all, i| all[i].until), Some(0));
     }
 }
 
@@ -343,15 +354,17 @@ fn orphans() -> impl Iterator<Item = PathBuf> {
         .into_iter()
         .flatten();
     folders.flatten().filter_map(|folder| {
-        let name = folder.file_name().to_string_lossy().into_owned();
-        let (pid, _) = name.strip_prefix(PREFIX)?.split_once('-')?;
+        let name = folder.file_name();
+        let (pid, _) = name.to_str()?.strip_prefix(PREFIX)?.split_once('-')?;
         let pid = pid.parse().ok()?;
-        let engine = std::fs::read_to_string(folder.path().join(MARK)).ok()?;
-        (folder.file_type().is_ok_and(|t| t.is_dir())
-            && !processes::runs(pid)
-            // It can still be saving there.
-            && !engine.parse().is_ok_and(processes::runs))
-        .then(|| folder.path())
+        // Don't open a file in every live editor's folder at each start.
+        if !folder.file_type().ok()?.is_dir() || processes::runs(pid) {
+            return None;
+        }
+        // The engine can still be saving after its driver is gone.
+        let path = folder.path();
+        let engine = std::fs::read_to_string(path.join(MARK)).ok()?;
+        (!engine.parse().is_ok_and(processes::runs)).then_some(path)
     })
 }
 

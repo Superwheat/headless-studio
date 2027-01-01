@@ -104,6 +104,12 @@ up to 30 seconds from launch to accept the close request.
 Keep `home` inside the bundle folder. A link pointing outside it puts the saved sign-in beyond
 Studio's sandbox, and the launcher reports this before starting Studio.
 
+**Several accounts.** `"$bundle/rodium" --add-account` signs in another one, in a private browser window, so that the
+account you use in the browser does not get in the way. [HEADLESS.md](HEADLESS.md#several-accounts) says how to work with them. The first
+account keeps its sign-in in `home/Library/HTTPStorages`. Each further one has a folder `home/accounts/NUMBER`, and a session that
+works as this one finds it in that place (`mac_accounts.rs`). Cookies, their lock and the kept renewals are in it, so accounts
+never see each other's. A file `account.json` beside them has the name and the number.
+
 **One sign-in for many engines.** All engines of a private home share its sign-in: the sessions that
 run beside each other, and the server and clients of a test. Roblox takes a token for a renewal only
 once. macOS writes Studio's cookies to their file two seconds after a change, and a running program
@@ -120,7 +126,7 @@ saved cookies cannot be deleted there either.
 **The end of a Studio in the middle of a renewal.** Studio sends its sign-in, Roblox uses it up and answers with the
 next one. Whoever ended in that half second left all others with the used one (28 December 2026). So
 Studio sends this one request to its driver (`startRequest` in `view.mm`), and the driver starts a `curl` that goes on
-without either of them and keeps Roblox's answer in `home/Library/HTTPStorages/renewals` (`mac_renewals.rs`).
+without either of them and keeps Roblox's answer in the folder `renewals` beside the cookies (`mac_renewals.rs`).
 The driver's address has Roblox's name with a port of its own, which `getaddrinfo` in `studio.m` leads to this Mac:
 Studio adds its `Authorization` only for that name, and Roblox gets the request as Studio wrote it.
 A Studio that comes with a used sign-in gets the kept answer with its cookies, and Roblox is not asked again. The four newest stay, readable only by the
@@ -302,6 +308,11 @@ for the view to load, [as on Windows](HEADLESS.md#methods). A renderer that has 
 started took 1.2 to 1.7 s for its first complete picture of the Baseplate template.
 Later ones took about 50 ms. A change of size resizes the
 camera and renderer. After the picture the view has the size from `--size` again.
+When simulating a device at actual resolution, the camera keeps the device's size,
+even for a smaller picture. Studio's lighting needs one row of a Metal texture
+for every 32 × 32 tile of the screen, including partial tiles. Up to 16,384 tiles
+fit. For example, 5120 × 2880 fits. At 7680 × 4320 scripts can still use the
+camera, but to take a picture you must reduce the simulated resolution.
 In Solo, `on` picks the player's or the server's camera. The server's view draws on the
 player's graphics device, and only while a picture of it needs that.
 A picture beside a recording gets the size of the recording. Beside a `draw` it gets its own. A recording takes `frames` and `fps`, and `finish` can end it early.

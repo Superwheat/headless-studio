@@ -590,6 +590,7 @@ local function respond(c)
 	-- Anything that looks up NetworkClient makes it, only Team Create connects it.
 	local team = edit and not run:IsServer() and #game:GetService("NetworkClient"):GetChildren() > 0
 	local answer = { engine = version(), team = team, placeId = game.PlaceId }
+	answer.user = if edit then game:GetService("StudioService"):GetUserId() else nil
 	answer.clients = if process ~= 0 then test:GetAttribute("ReniumClients") else nil
 	answer.run = side == "server" and run:IsRunMode() or nil
 	answer.apart = c.clients and true or nil -- another request waits for commands meanwhile

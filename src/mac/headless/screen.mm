@@ -171,6 +171,16 @@ static void takeWhole(QWindow *window, int reason) {
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { decltype(&takeKeyboard) use, orig; } keyboard = { takeWhole, takeKeyboard };
 
+#ifdef RENIUM_LAZY_VIEW
+// Studio allows either side of a simulated screen to be up to four times
+// the desktop's longer side. Qt offscreen reports 800 by 600, so Studio
+// silently drops sizes above 3200. Allow the simulator's full 7680 by 4320.
+extern QSize screenSize(const QScreen *) __asm__("__ZNK7QScreen4sizeEv");
+static QSize desktopSize(const QScreen *) { return {1920, 1080}; }
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { decltype(&screenSize) use, orig; } desktop = { desktopSize, screenSize };
+#endif
+
 // The answer to a capture that has all its frames, or that gets no more.
 static std::vector<Shot>::iterator answer(std::vector<Shot>::iterator it, size_t width, size_t height, uint64_t time) {
     Shot &s = *it;
@@ -197,10 +207,19 @@ static bool panelShown(CAMetalLayer *layer) {
 }
 
 NSDictionary *screen(NSDictionary *request) {
-    bool server = [request[@"server"] boolValue];
+    bool server = [request[@"server"] boolValue], game = ![request[@"panel"] length];
+    unsigned w = [request[@"width"] unsignedIntValue], h = [request[@"height"] unsignedIntValue], usual[2];
+    sscanf(getenv("RENIUM_SIZE"), "%ux%u", usual, usual + 1);
 #ifdef RENIUM_LAZY_VIEW
     extern bool enableRenderer(bool);
     if (request[@"capture"]) {
+        extern bool pictureSize(bool, unsigned &, unsigned &);
+        if (!fitsMetal(usual[0], usual[1]))
+            return @{@"error": @"Studio cannot draw this viewport in Metal. Start with a smaller --size."};
+        if (game && !pictureSize(server, w, h))
+            return @{@"error": @"Studio cannot draw this simulated screen in Metal. Set a smaller device resolution."};
+        if (game && !fitsMetal(w ? w : usual[0], h ? h : usual[1]))
+            return @{@"error": @"Studio cannot draw a picture this large in Metal. Choose a smaller size."};
         // The one there may be about to be released.
         retainRenderer(1000);
         if (!enableRenderer(server)) return @{@"error": @"Studio could not start Metal"};
@@ -246,13 +265,6 @@ NSDictionary *screen(NSDictionary *request) {
         auto widget = QWidget::find(key.unsignedLongLongValue);
         if (!widget || ![string(widget->objectName()) isEqualToString:name]) continue;
         auto layer = (CAMetalLayer *)view.layer;
-        bool game = ![request[@"panel"] length];
-        unsigned w = [request[@"width"] unsignedIntValue], h = [request[@"height"] unsignedIntValue], usual[2];
-#ifdef RENIUM_LAZY_VIEW
-        extern void pictureSize(bool, unsigned &, unsigned &);
-        if (game && capture) pictureSize(server, w, h);
-#endif
-        sscanf(getenv("RENIUM_SIZE"), "%ux%u", usual, usual + 1);
         if (!w) w = game ? usual[0] : widget->length(1);
         if (!h) h = game ? usual[1] : widget->length(2);
         auto size = NSMakeSize(w, h), current = view.bounds.size;

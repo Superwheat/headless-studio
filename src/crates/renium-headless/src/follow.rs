@@ -360,10 +360,7 @@ fn make(job: &Prepare, made: &Path) -> Result<()> {
     if !driver.is_file() {
         driver.set_file_name("renium-headless.exe");
     }
-    if (job.low || job.instead_of.is_some())
-        && driver.is_file()
-        && !env::args_os().any(|arg| arg == "--sign-in")
-    {
+    if (job.low || job.instead_of.is_some()) && driver.is_file() && !renium_ipc::signs_in() {
         let status = Command::new(driver)
             .arg("--bundle")
             .arg(made)
