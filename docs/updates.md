@@ -226,7 +226,7 @@ and disables the schedule after 60 days without repository activity. Re-enable i
 
 ## Making a release
 
-Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Rodium 5.2.5 has tag `v5.2.5`.
+Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Rodium 5.2.6 has tag `v5.2.6`.
 Releases 1 through 5 keep their original names. To let those installations update, the signed list carries both
 `version` (the public name) and `build` (the integer in `build.txt`). All programs come from one commit.
 
@@ -254,7 +254,7 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026 and 1 January 2027. The first fourteen rows are real updates, which came from GitHub to installed copies with a place open, the last
+On 31 December 2026 and 1 January 2027. The first fifteen rows are real updates, which came from GitHub to installed copies with a place open, the last
 three of them to copies that had missed releases. The others are from releases packed and signed as above, and a server on the test machines that answers
 as GitHub does, redirects included:
 
@@ -271,6 +271,7 @@ as GitHub does, redirects included:
 | Release 5.2.2 updates itself to 5.2.3, now with Play in the trial | 23 s | 29 s | 38 s |
 | Release 5.2.3 updates itself to 5.2.4 | 23 s | 29 s | 38 s |
 | Release 5.2.4 updates itself to 5.2.5 | 24 s | 30.5 s | 38 s |
+| Release 5.2.5 updates itself to 5.2.6 | 24 s | 29.5 s | 37.5 s |
 | Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
 | Releases 1, 5.1.0 and 5.2.0 update themselves straight to 5.2.2 | 50 to 57 s, all three at once | 27 to 32 s | 33 to 36 s |
 | Releases 1 and 5.2.2 update themselves straight to 5.2.4 | 35 to 37.5 s, both at once | 30 to 35 s, both at once | to 5.2.5 in 36.5 s, from the test server |
