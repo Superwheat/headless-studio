@@ -14,7 +14,7 @@
         { "label": "Play after first capture", "ours": 768, "roblox": 1620, "studio": 3300 }
       ],
       "time_s": [
-        { "label": "Open (Roblox Studio's second launch)", "ours": null, "roblox": 4.43, "studio": 8.72 },
+        { "label": "Open (Roblox Studio's second launch)", "ours": 2.51, "roblox": 4.43, "studio": 8.72 },
         { "label": "Play to spawn (repeat starts)", "ours": 1.3, "roblox": [3.14, 3.34], "studio": [2.51, 3.55] },
         { "label": "First capture", "ours": 1.4, "roblox": 1.43, "studio": 0.49 },
         { "label": "Stop", "ours": 0.02, "roblox": [1.45, 1.54], "studio": [1.01, 1.02] },

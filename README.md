@@ -33,7 +33,7 @@ On 31 December 2026 we tested all three on one Windows 11 PC with the same place
 
 | Empty place | Rodium | Roblox Headless | Roblox Studio |
 | --- | ---: | ---: | ---: |
-| Open (Roblox Studio's second launch) | Not recorded | 4.43 s | 8.72 s |
+| Open (Roblox Studio's second launch) | **2.51 s** | 4.43 s | 8.72 s |
 | RAM in Edit (10 s after opening) | **131 MiB** | 561 MiB | 2,608 MiB |
 | Play to spawn (repeat starts) | **1.3 s** | 3.14 to 3.34 s | 2.51 to 3.55 s |
 | RAM in Play (14 s after spawn) | **350 to 366 MiB** | 1,064 to 1,126 MiB | 3,295 to 3,375 MiB |
@@ -57,7 +57,7 @@ On 31 December 2026 we tested all three on one Windows 11 PC with the same place
 
 The PC had a Ryzen 9 9950X3D, an RTX 4080 SUPER and 32 GB of RAM. Rodium 5.1.0 and Roblox Studio used Studio `0.751.0.7511608`. Roblox Headless was the early access preview.
 
-RAM is the total private memory of each program and its child processes. We waited 3 s between captures and 12 s after Stop before measuring idle CPU in Edit. Rodium's CPU readings came from a separate run on the same PC with the same settings.
+RAM is the total private memory of each program and its child processes. We waited 3 s between captures and 12 s after Stop before measuring idle CPU in Edit. Rodium's opening time for the empty place and both of its CPU readings came from a separate run on the same PC with the same settings.
 
 We started Play three times in the empty place and once in Miner's Haven. For the empty place we report how long the character took to spawn on the second and third starts.
 
