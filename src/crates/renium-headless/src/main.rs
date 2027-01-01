@@ -1,4 +1,4 @@
-//! `renium-headless [--bundle DIR]`: a place in the Studio engine with nothing drawn, driven by one
+//! `rodium [--bundle DIR]`: a place in the Studio engine with nothing drawn, driven by one
 //! JSON-RPC 2.0 request per line on stdin, answered per line on stdout. The tool names are
 //! methods of their own for scripts; `initialize`, `tools/list` and `tools/call` make the same
 //! stream an MCP server for agents. `--listen FILE` takes the same over a port, from programs that
@@ -49,6 +49,9 @@ const LEFT: &str = "the player went to another place before this was done";
 /// Releases 1–5 keep their original names. New builds use the last six digits
 /// for minor and patch so older updaters can compare them as integers.
 fn release_name(build: u32) -> String {
+    if build == 0 {
+        return "source".into();
+    }
     if build < 1_000_000 {
         return build.to_string();
     }
@@ -61,6 +64,50 @@ fn release_names_match_the_numbers_in_old_and_new_updates() {
     assert_eq!(release_name(5), "5");
     assert_eq!(release_name(5_001_000), "5.1.0");
     assert_eq!(release_name(5_010_012), "5.10.12");
+}
+
+/// Keep the running build even if the updater replaces the program on disk.
+#[derive(Clone, Default)]
+struct Release {
+    running: u32,
+    #[cfg(target_os = "macos")]
+    root: Option<PathBuf>,
+    announced: u32,
+    warned: u32,
+}
+
+impl Release {
+    fn status(&self) -> Result<Value, String> {
+        let mut now = engine::status()?;
+        now["headless"] = release_name(self.running).into();
+        if self.running != 0
+            && let Some(n) = self.newer()
+        {
+            now["headless_update"] = release_name(n).into();
+        }
+        Ok(now)
+    }
+
+    /// Polling status must not use up the notice. Remind once on a failure,
+    /// when a fix in the installed version might matter.
+    fn notice(&mut self, name: &str, failed: bool) -> Option<String> {
+        if self.running == 0 || name == "status" {
+            return None;
+        }
+        let n = self.newer()?;
+        if self.announced == n && (!failed || self.warned == n) {
+            return None;
+        }
+        self.announced = n;
+        if failed {
+            self.warned = n;
+        }
+        Some(format!(
+            "Rodium {} is installed. This session still runs {}. Restart Rodium after saving your work to use the update.",
+            release_name(n),
+            release_name(self.running)
+        ))
+    }
 }
 
 /// Keep the largest process for Windows' per-process limit. A large server
@@ -154,6 +201,7 @@ fn finish_team(next: Option<Instant>, saved: Result<(), String>) -> Result<(), S
 }
 
 struct Session {
+    release: Release,
     /// The engine that was named; none for that of the installed Renium Studio.
     bundle: Option<PathBuf>,
     size: (u32, u32),
@@ -492,7 +540,7 @@ fn tools() -> Value {
         ),
         tool(
             "status",
-            "Test state, memory and CPU time of the engine's processes, and new output.",
+            "Rodium version and any installed update, test state, memory and CPU time of the engine's processes, and new output.",
             json!({}),
             &[]
         ),
@@ -991,13 +1039,13 @@ impl Session {
                 let engine = self.start(&place, timeout, asked.from)?;
                 self.engine = Some(self.up_to_date(engine, &place, until, asked.from)?);
                 #[cfg(target_os = "macos")]
-                let about = engine::status()?;
+                let about = self.release.status()?;
                 #[cfg(windows)]
                 let about = {
                     let engine = self.engine()?;
                     let left = engine.left_before();
                     engine.mark();
-                    let mut about = engine::status()?;
+                    let mut about = self.release.status()?;
                     if !left.is_empty() {
                         about["recovered"] = left.into();
                     }
@@ -1263,9 +1311,9 @@ impl Session {
                         false => self.out_of_team(engine, &place, until, asked.from)?,
                     });
                 }
-                engine::status()?
+                self.release.status()?
             }
-            "status" => engine::status()?,
+            "status" => self.release.status()?,
             "close" | "close_place" => {
                 if name == "close_place"
                     && !self.engine()?.team
@@ -1299,12 +1347,13 @@ impl Session {
     /// The answer to a request that asked for a tool: what it returned with the time it took and
     /// what the engine printed; for a failure, only the errors.
     fn told(&mut self, asked: &Asked, result: Result<Told, String>) -> Result<Told, Failure> {
+        let (name, args) = listen::tool(&asked.request);
         let restore = asked.camera.get().map(|on| self.restore_camera(on));
         let result = result.and_then(|mut out| {
             restore.transpose()?;
-            match listen::tool(&asked.request) {
-                ("screen_capture", args) => out.about["capture_id"] = args["capture_id"].clone(),
-                ("subagent", args) if args["subagent_type"] == "screen_capture" => {
+            match name {
+                "screen_capture" => out.about["capture_id"] = args["capture_id"].clone(),
+                "subagent" if args["subagent_type"] == "screen_capture" => {
                     let path = out.about["path"].as_str().ok_or("Missing screenshot")?;
                     return self.describe_view(path, args, asked).map(Into::into);
                 }
@@ -1312,7 +1361,8 @@ impl Session {
             }
             Ok(out)
         });
-        Self::report(self.engine.as_mut(), asked.at, asked.mcp, result)
+        let notice = self.release.notice(name, result.is_err());
+        Self::report(self.engine.as_mut(), asked.at, asked.mcp, result, notice)
     }
 
     fn report(
@@ -1320,8 +1370,9 @@ impl Session {
         at: Instant,
         mcp: bool,
         result: Result<Told, String>,
+        notice: Option<String>,
     ) -> Result<Told, Failure> {
-        let result = match result {
+        let mut result = match result {
             Ok(mut out) => {
                 out.about["ms"] = json!(at.elapsed().as_millis() as u64);
                 let output = engine.map_or(Vec::new(), |e| e.output.take());
@@ -1336,6 +1387,12 @@ impl Session {
                 .fold(e, |e, o| e + "\n" + o["text"].as_str().unwrap_or_default())),
         };
         if !mcp {
+            if let Some(text) = notice {
+                match &mut result {
+                    Ok(out) => out.about["update"] = text.into(),
+                    Err(e) => *e += &format!("\n{text}"),
+                }
+            }
             return result.map_err(|e| (-32000, e));
         }
         // MCP's result for a tool, with the picture of a single capture.
@@ -1351,6 +1408,9 @@ impl Session {
             use base64::Engine as _;
             let data = base64::engine::general_purpose::STANDARD.encode(png);
             content.push(json!({ "type": "image", "mimeType": "image/png", "data": data }));
+        }
+        if let Some(text) = notice {
+            content.push(json!({ "type": "text", "text": text }));
         }
         let mut reply = json!({ "content": content, "isError": result.is_err() });
         if let Ok(mut told) = result
@@ -1369,7 +1429,7 @@ impl Session {
                 return Some(Ok(json!({
                     "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "renium-headless", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": "rodium", "version": release_name(self.release.running) },
                 })
                 .into()));
             }
@@ -1501,7 +1561,7 @@ fn main() {
         return renium_headless::renewals::run();
     }
     if let Err(e) = run() {
-        eprintln!("renium-headless: {e}");
+        eprintln!("rodium: {e}");
         std::process::exit(1);
     }
 }
@@ -1606,7 +1666,7 @@ fn watch_session() {
     }
     let (made, ready) = std::sync::mpsc::channel();
     let window = move || {
-        let name = windows_sys::w!("renium-headless");
+        let name = windows_sys::w!("rodium");
         // SAFETY: a class and a window of this thread, which lives as long as the program.
         unsafe {
             // Before the engine, which belongs to the same session.
@@ -1673,6 +1733,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     installed::forward()?;
     let mut session = Session {
+        release: Release::current(),
         bundle: shipped_bundle(),
         size: (1920, 1080),
         trace: None,
@@ -1702,7 +1763,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         #[cfg(target_os = "macos")]
         if arg == "--install" {
-            let host = installed::bundle()?.join("renium-headless");
+            let host = installed::bundle()?.join("rodium");
             println!("Installed {}", host.display());
             return Ok(());
         }
@@ -1785,7 +1846,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--native-helper" => helper = Some(value.into()),
             "--listen" => port = Some(std::path::absolute(value)?),
             "--idle" => idle = duration()?,
-            _ => return Err(format!("unknown option {arg}, see renium-headless --help").into()),
+            _ => return Err(format!("unknown option {arg}, see rodium --help").into()),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1807,13 +1868,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if version {
         match installed::number() {
-            0 => println!("Headless Studio, compiled from its source"),
-            n => println!("Headless Studio {}", release_name(n)),
+            0 => println!("Rodium, compiled from its source"),
+            n => println!("Rodium {}", release_name(n)),
         }
         return Ok(());
     }
     if trial {
-        return attempt(&mut session, true);
+        attempt(&mut session, true)?;
+        #[cfg(windows)]
+        installed::offer_command();
+        return Ok(());
     }
     #[cfg(windows)]
     if session.sign_in {
@@ -2068,15 +2132,16 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
         }
         (asked.answer)(&reply(&asked.request["id"], result))
     };
-    let status = |request: listen::Request| {
+    let status = |request: listen::Request, release: &Release| {
         let now = Session::validate("status", &request.value["params"], &request.value)
-            .and_then(|_| engine::status())
+            .and_then(|_| release.status())
             .map_err(|e| (-32000, e));
         let _ = (request.answer)(&reply(&request.value["id"], now));
     };
     if let Some(Listen { file, idle }) = port {
         listen::QUEUE.lock().unwrap().idle = *idle;
         let pending = pending.clone();
+        let release = session.release.clone();
         let take = move |request: listen::Request| {
             if request.value.get("id").is_none() {
                 return;
@@ -2089,7 +2154,7 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
                     || installed::PREPARING.lock().unwrap().is_some())
             {
                 drop(pending);
-                status(request);
+                status(request, &release);
                 return;
             }
             // An idle MCP status also collects output. While busy, leave it for
@@ -2099,9 +2164,9 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
                 let at = Instant::now();
                 let (name, args) = listen::tool(&request.value);
                 let now = Session::validate(name, args, &request.value)
-                    .and_then(|_| engine::status())
+                    .and_then(|_| release.status())
                     .map(Told::from);
-                let result = Session::report(None, at, true, now);
+                let result = Session::report(None, at, true, now, None);
                 let _ = (request.answer)(&reply(&request.value["id"], result));
             } else {
                 if interrupts(&request) {
@@ -2246,7 +2311,7 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
                             }
                             // Keep the only copy of the changes alive. Even --idle 0
                             // should give the caller time to reconnect or free space.
-                            eprintln!("renium-headless: could not save on idle, will retry: {e}");
+                            eprintln!("rodium: could not save on idle, will retry: {e}");
                             used = listen::awake() + Duration::from_secs(30).saturating_sub(*idle);
                             continue;
                         }
@@ -2277,7 +2342,7 @@ fn serve(session: &mut Session, port: Option<&Listen>) -> Result<(), Box<dyn std
                 engine.listen();
             }
             *pending.lock().unwrap() -= 1;
-            status(request);
+            status(request, &session.release);
             continue;
         }
         if let Some(engine) = &mut session.engine {

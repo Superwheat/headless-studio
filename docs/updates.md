@@ -1,7 +1,7 @@
-# How Headless Studio keeps itself up to date
+# How Rodium keeps itself up to date
 
 Roblox can stop accepting the previous Studio within hours of a release. On 30 December 2026 it began refusing
-0.751.0.7511605 about an hour after 0.751.0.7511608 came out. So Headless Studio looks for newer copies of Studio and for newer
+0.751.0.7511605 about an hour after 0.751.0.7511608 came out. So Rodium looks for newer copies of Studio and for newer
 releases of itself, on Windows, Linux and the Mac. It fetches them while a place is open, tries them, and takes them at the next start.
 
 - When you open a place and the last look is over a day old, it looks at a small signed list, `feed`, on this repository's
@@ -14,7 +14,14 @@ releases of itself, on Windows, Linux and the Mac. It fetches them while a place
 - Without a network, with a list that is not ours, or with less than 3 GB free, everything goes on as it is.
 
 Nothing runs in the background when no place is open, except for a look that has begun, which finishes.
-`renium-headless --version` says which release works. A program that you compiled yourself has no number and never looks for releases.
+`rodium --version` says which release works. A program that you compiled yourself has no number and never looks for releases.
+
+## Upgrading from 5.2.1 or earlier
+
+Open a place as usual. The previous repository address redirects to the same signed releases.
+After a successful check, the next session runs Rodium. Existing commands, agent settings and
+sign-ins still work. The installer also updates an existing copy in place. On the Mac an older
+installation may keep its files under `~/.headless-studio` with `~/.rodium` pointing there.
 
 ## How it works
 
@@ -24,7 +31,7 @@ The release you installed stays as it is, and its folder may be read-only. Newer
 |---|---|
 | Windows | `%LOCALAPPDATA%\ReniumStudio\builds-headless\N` |
 | Linux | `~/.local/share/renium-studio/builds-headless/N` |
-| Mac | `~/.headless-studio/builds-headless/N` while it is loaded, then `~/.headless-studio/studio-*` with the link `now` |
+| Mac | `~/.rodium/builds-headless/N` while it is loaded, then `~/.rodium/studio-*` with the link `now` |
 
 N is the internal build number in `build.txt` beside the programs. Files in the folder say how far a release is: `ready` when it is complete and has
 a copy of Studio, `tried` when its trial began, and `worked-headless` when it passed. Whichever release is started gives way to the
@@ -34,7 +41,7 @@ Source paths below are relative to [`src`](../src).
 
 | | Windows | Linux | Mac |
 |---|---|---|---|
-| Who looks and tries | `renium-headless`, `crates/renium-headless/src/installed.rs` | the starter outside of Wine, `linux/renium-headless.sh` | `renium-headless`, `crates/renium-headless/src/mac_studio.rs` |
+| Who looks and tries | `rodium`, `crates/renium-headless/src/installed.rs` | the starter outside of Wine, `linux/renium-headless.sh` | `rodium`, `crates/renium-headless/src/mac_studio.rs` |
 | Who loads and checks | `crates/renium-fetch/src/update.rs` | the same code in `renium-setup update`, `linux/launcher` | the same code |
 | What is loaded | the programs, about 12 MB | the programs and, when it changed, the rest of the package, about 53 MB | the kit, about 11 MB |
 
@@ -47,7 +54,7 @@ files lie can do that much, but cannot change them.
 
 ## When Roblox brings out a new Studio
 
-About once a week. Headless Studio never touches the check with which Roblox refuses an old Studio; it gets a newer Studio or a newer release of itself.
+About once a week. Rodium never touches the check with which Roblox refuses an old Studio; it gets a newer Studio or a newer release of itself.
 
 **Which Studio a start takes**, the first that this release can make a complete copy of:
 
@@ -97,12 +104,12 @@ We ran only Studio 0.751.0.7511608 on the Mac. Checks included undo and redo, lo
 dragging, text measurements, pictures, two play sessions, saving, reopening and shutdown.
 We also tested the older font path on that build. The older Studios were only prepared.
 
-On the Mac, even with Studio's normal graphics, Headless Studio still handles sign-in renewal and gives each session its own signal
+On the Mac, even with Studio's normal graphics, Rodium still handles sign-in renewal and gives each session its own signal
 to end a test when it recognizes those parts of Studio.
 
 To run scripts it needs Luau's state, a thread's identity, API functions and `require`.
 The rules found them in all nine Windows programs. The table can also supply them except for
-the identity. If both fail, Headless Studio cannot use that Studio.
+the identity. If both fail, Rodium cannot use that Studio.
 
 It also needs the 24 places around Studio's view (the first of the `SETS` in `known.rs`).
 Without them it ends and says so.
@@ -113,7 +120,7 @@ a panel that was never open cannot be opened by its name.
 
 On Windows and Linux the preparer also finds the fixes listed in `crates/renium-prep/src/luau/fixes.rs`.
 Each needs a whole group of functions, calls and fields. If they disagree, the preparer leaves
-the group out and lists it in the manifest's `missing` under `render.fixed`. Headless reports
+the group out and lists it in the manifest's `missing` under `render.fixed`. Rodium reports
 missing groups on standard error. Some prevent crashes during Play or Stop, so opening a place alone
 cannot show that a new Studio works. The backend still recognizes the two proven Studio programs
 when an older manifest lacks these locations. The preparer separately reports when it kept
@@ -154,7 +161,7 @@ the next `open` explains why it kept the old copy.
 
 [Check Roblox Studio](../.github/workflows/studio.yml) asks Roblox for the public Windows and Mac versions about every 90 minutes.
 Windows and Linux take the same offer. Each system gets a check when its Studio offer or its package in the latest
-Headless Studio release changes. If one Roblox channel is unavailable, the run fails but checks on the other continue.
+Rodium release changes. If one Roblox channel is unavailable, the run fails but checks on the other continue.
 **Run workflow** in Actions tries all three again, even if the versions have stayed the same.
 
 Each runner checks the download's SHA-256, prepares that Studio with the published tools and runs `--try` in a fresh
@@ -163,7 +170,7 @@ There is no account on the runner. Opening a place, saving and Play still need t
 Only the versions and public download details go into the small Actions artifacts that record the results.
 The next automatic run retries a failed check. After two failures, that system stays red on GitHub.
 It reports the previous failures without running Studio again until the first failure record expires
-after a day. A new Studio or Headless Studio package gets tested on the next run.
+after a day. A new Studio or Rodium package gets tested on the next run.
 
 If an automatic check fails, the workflow opens an issue and mentions the maintainer. The issue lists
 the systems and versions that failed, when available, and links to the run. If the workflow can't start
@@ -187,7 +194,7 @@ and disables the schedule after 60 days without repository activity. Re-enable i
    `renium-prep known DIR compare` lists what the table finds again there, and `layout.py STUDIO FINDER` what the Mac's lacks.
    Check any `render.fixed` gaps before updating the reference table. A new Studio does not need a new digest in the backend.
    On the Mac, unpack the [package](mac.md#installing-it) built for the previous Studio.
-   Run `bash headless-studio/prepare.sh NEW_FOLDER /path/to/RobloxStudio.app` with the new Studio, then run the
+   Run `bash rodium/prepare.sh NEW_FOLDER /path/to/RobloxStudio.app` with the new Studio, then run the
    request suite with that folder. This exercises the prebuilt adapter and `view.dat`. A source build reads `view.mm`.
 3. Change the line in `studio.txt`, and for the Mac that in `mac/headless/studio.txt`.
 4. Once everything is found, write the table anew, so that the distance to the next one stays short: `renium-prep known DIR OLDER_DIR...`,
@@ -206,7 +213,7 @@ and disables the schedule after 60 days without repository activity. Re-enable i
 
 ## Making a release
 
-Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Headless Studio 5.1.0 has tag `v5.1.0`.
+Since 5.1.0, releases use `MAJOR.MINOR.PATCH`. For example, Rodium 5.2.2 has tag `v5.2.2`.
 Releases 1 through 5 keep their original names. To let those installations update, the signed list carries both
 `version` (the public name) and `build` (the integer in `build.txt`). All programs come from one commit.
 

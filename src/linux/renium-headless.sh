@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts renium-headless on Linux. Options, stdin and stdout are those of app/renium-headless.exe (docs/HEADLESS.md).
+# Starts Rodium on Linux. Options, stdin and stdout are those of app/renium-headless.exe (docs/HEADLESS.md).
 # The first start fetches Roblox Studio from Roblox and prepares it on this machine; later starts open at once.
 # Newer builds that it fetches of itself lie in $B, each whole, as $B/N; whichever is started gives way to the newest. docs/updates.md
 set -o pipefail; SELF=$(readlink -f "$0"); H=${SELF%/*} DATA=${XDG_DATA_HOME:-$HOME/.local/share}; D=$DATA/renium-studio SETUP=$H/lib/renium-setup
@@ -21,18 +21,18 @@ unset RENIUM_PREPARING
 for arg in "$@"; do [ "$arg" != --listen ] || listener=1; done
 fail() { [ -z "$answer" ] || { echo "$1" > "$answer.part" && mv "$answer.part" "$answer"; }; printf '%s\n' "$@" >&2; exit 1; }
 room() { df -Pk "$D" | { read -r _; read -r _ _ _ free _ && [ "$free" -gt "$1" ]; }; }  # KB
-full() { fail "The disk is full. Headless Studio needs about 3 GB for Roblox Studio in $D. Make room and try again."; }
+full() { fail "The disk is full. Rodium needs about 3 GB for Roblox Studio in $D. Make room and try again."; }
 step() { [ -z "$answer" ] || echo "$1" > "$answer.progress"; echo "$1" >&2; }
 trap 'exit 130' PIPE  # so that what the trap for EXIT says still gets out
 have() { command -v "$1" > /dev/null; }
-mkdir -p "$D" && chmod 700 "$D" || fail "Headless Studio cannot write to its folder $D."; B=$(readlink -f "$D")/builds-headless; APP=$D/headless; ! fetched || APP=$H/engine
-for p in flock timeout grep; do have $p || fail "Headless Studio needs the program $p, which is not installed here."; done
+mkdir -p "$D" && chmod 700 "$D" || fail "Rodium cannot write to its folder $D."; B=$(readlink -f "$D")/builds-headless; APP=$D/headless; ! fetched || APP=$H/engine
+for p in flock timeout grep; do have $p || fail "Rodium needs the program $p, which is not installed here."; done
 # Wine opens files by Windows' rules, and keeps its sockets in /tmp whatever TMPDIR says.
-for p in "$H" "$D"; do case $p/ in *["\"*:<>?|\\"]*|*[[:cntrl:]]*|*[!/.]./*|*" /"*) fail "Headless Studio cannot use the folder $p. A name in it has a character Windows does not allow, or ends with a dot or a space.";; esac; done
-p=/tmp; [ -d "$p/.wine-$UID" ] || [ -w $p ] || fail "Headless Studio cannot write to its folder $p."
+for p in "$H" "$D"; do case $p/ in *["\"*:<>?|\\"]*|*[[:cntrl:]]*|*[!/.]./*|*" /"*) fail "Rodium cannot use the folder $p. A name in it has a character Windows does not allow, or ends with a dot or a space.";; esac; done
+p=/tmp; [ -d "$p/.wine-$UID" ] || [ -w $p ] || fail "Rodium cannot write to its folder $p."
 # Wine's folder has links in it, which exFAT and FAT cannot hold.
-[ -e "$D/prefix" ] || { ln -s . "$D/link.$$" 2> /dev/null && rm "$D/link.$$"; } || fail "Headless Studio cannot use the drive with $D, which is not made for Linux. Set XDG_DATA_HOME to a folder on another drive."
-p=$(ulimit -Hn); [ "$p" = unlimited ] || [ "$p" -ge 1024 ] || fail "Headless Studio needs more open files than the $p this system allows it. Raise the limit (ulimit -n) to 1024 or more."
+[ -e "$D/prefix" ] || { ln -s . "$D/link.$$" 2> /dev/null && rm "$D/link.$$"; } || fail "Rodium cannot use the drive with $D, which is not made for Linux. Set XDG_DATA_HOME to a folder on another drive."
+p=$(ulimit -Hn); [ "$p" = unlimited ] || [ "$p" -ge 1024 ] || fail "Rodium needs more open files than the $p this system allows it. Raise the limit (ulimit -n) to 1024 or more."
 LOG=$D/last-headless-start.txt; case $1 in --make-ready|--other) LOG=$D/last-update.txt;; esac
 # Wine needs a moment to end after the last session has: running -w5 waits that long.
 running() { ( flock ${1:--n} 8 ) 8> "$D/run.lock" && return 1 || return 0; }
@@ -59,12 +59,18 @@ try() { [ -e "$1/ready" ] && [ ! -e "$1/unfit" ] && ! works "$1" && ! lately "$1
 if [ "$1" != --other ] && ! fetched; then for n in $(builds); do b=$B/$n; [ "$n" -ge "$(number "$H")" ] && [ -x "$b/renium-headless" ] && [ ! -e "$b/unfit" ] || continue
   same_wine "$b" || { ! running && { works "$b" || try "$b"; }; } || continue; ! works "$b" || exec "$b/renium-headless" "$@"; done; fi
 
+# Give installations on PATH the new command too. The old starter follows future updates.
+bin=$HOME/.local/bin
+if fetched && [ ! -e "$bin/rodium" ] && [ "$bin/renium-headless" -ef "$DATA/headless-studio/renium-headless" ]; then
+  ln -s renium-headless "$bin/rodium" 2>/dev/null || :
+fi
+
 case $1 in
   --help|-h) cat "$H/lib/help.txt"; exit;;
   --version)
     n=$(number "$H")
     if [[ $n =~ ^[1-9][0-9]{6,9}$ ]]; then n=$((n / 1000000)).$((n / 1000 % 1000)).$((n % 1000)); fi
-    if [ "$n" = 0 ]; then echo "Headless Studio, compiled from its source"; else echo "Headless Studio $n"; fi
+    if [ "$n" = 0 ]; then echo "Rodium, compiled from its source"; else echo "Rodium $n"; fi
     exit;;
 esac
 
@@ -84,7 +90,7 @@ export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-4} MALLOC_MMAP_THRESHOLD_=${MALLOC_M
 # Work without a window: Wine shows none of its own notices, and touches no graphics card.
 quietly() { $LIMIT env -u DISPLAY -u WAYLAND_DISPLAY $NICE wine "$@" >> "$LOG" 2>&1 9>&-; }
 
-stopped() { room 300000 || full; fail "Getting Headless Studio ready stopped unexpectedly." "What happened is written in $LOG"; }
+stopped() { room 300000 || full; fail "Getting Rodium ready stopped unexpectedly." "What happened is written in $LOG"; }
 if [ "$1" = --other ]; then
   # The updater takes the setup lock too, through --make-ready. Wait for it before holding up other starts.
   answer=$3
@@ -116,14 +122,14 @@ fi
 same_wine "$H" || wine --version > /dev/null 2>> "$LOG" || {
   if [ $? = 127 ] && grep -qsx 'ID=nixos' /etc/os-release; then
     p="nix-ld (programs.nix-ld.enable = true)"
-    fail "Headless Studio needs the program $p, which is not installed here."
+    fail "Rodium needs the program $p, which is not installed here."
   fi
-  fail "Headless Studio cannot run on this Linux. It needs glibc 2.31 or newer, as in Ubuntu 20.04 and Debian 11." "What happened is written in $LOG"
+  fail "Rodium cannot run on this Linux. It needs glibc 2.31 or newer, as in Ubuntu 20.04 and Debian 11." "What happened is written in $LOG"
 }
 read -r P W < "$H/package.txt"
 # Two unpacked releases can run together. Neither may replace the other's prepared Studio.
 if [ "$APP" = "$D/headless" ]; then
-  [[ $P =~ ^[0-9a-f]{16}$ ]] || fail "Getting Headless Studio ready stopped unexpectedly." "$H/package.txt"
+  [[ $P =~ ^[0-9a-f]{16}$ ]] || fail "Getting Rodium ready stopped unexpectedly." "$H/package.txt"
   APP=$APP/$P
 fi
 
@@ -151,7 +157,7 @@ prepare() { rm -rf "$APP/$2" "$APP/$2.made"; mkdir -p "$APP"
 ahead() { [ -n "$1" ] && [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 matches() { [ -r "$1" ] && [ "$(< "$1")" = "$2" ]; }
 made() { [ -d "$APP/$2" ] && matches "$APP/$2.made" "$1 $P"; }
-# Headless Studio marks a copy whose engine ended before it opened a place, and one that has opened a place.
+# Rodium marks a copy whose engine ended before it opened a place, and one that has opened a place.
 fit() { [ -n "$2" ] && made "$1" "$2" && [ ! -e "$APP/$2/.renium-unfit" ]; }
 # What this build cannot use is not loaded again each time.
 avoid() { : > "$APP/$1/.renium-unfit"; echo "$1 $P" > "$D/studio/unfit"; }
@@ -162,7 +168,7 @@ if [ "$1" = --make-ready ]; then read -r V N < "$D/studio/current"; NICE="nice -
 other() { local V N v n; read -r V N < "$D/studio/current"
   # Another session may already have replaced the copy that failed in this one.
   if [ "$2" != "$N" ] && { [ "$1" != refused ] || ahead "$N" "$2"; }; then
-    made "$V" "$N" || prepare "$V" "$N" || { echo "this Headless Studio cannot use Studio $N"; return; }
+    made "$V" "$N" || prepare "$V" "$N" || { echo "this version of Rodium cannot use Studio $N"; return; }
     echo "ok $APP/$N"; return
   elif [ "$1" = refused ]; then
     N=$2
@@ -174,7 +180,7 @@ other() { local V N v n; read -r V N < "$D/studio/current"
     [ "$3" != --sign-in ] || trial=
     fit "$v" "$n" || prepare "$v" "$n" "" "$trial" || {
       [ $? != 2 ] && prepare "$v" "$n" "$APP/$N" "$trial"
-    } || { echo "Roblox no longer accepts Studio $N, and this Headless Studio cannot use $n"; return; }
+    } || { echo "Roblox no longer accepts Studio $N, and this version of Rodium cannot use $n"; return; }
     rm -f "$D/studio/before"
   else
     avoid "$N"; read -r v n < "$D/studio/before"
@@ -195,18 +201,18 @@ first_studio() {
   [ ! -s "$D/studio/current" ] || return 0
   SHOW=1; step "Waiting for Roblox"; fetch current --proven; e=$?; case $e in 0|3|4) ;; *) fetch current; e=$?;; esac  # Roblox may not hand it out any more
   case $e in 0) ;;
-    3) fail "Headless Studio could not reach Roblox. Check your internet connection and try again. What has arrived so far is kept." "$(tail -n 1 "$LOG")";;
+    3) fail "Rodium could not reach Roblox. Check your internet connection and try again. What has arrived so far is kept." "$(tail -n 1 "$LOG")";;
     4) full;;
-    *) fail "Getting Headless Studio ready stopped unexpectedly." "$(tail -n 1 "$LOG")";; esac; SHOW=
+    *) fail "Getting Rodium ready stopped unexpectedly." "$(tail -n 1 "$LOG")";; esac; SHOW=
 }
 [ -n "$listener" ] || first_studio
 
 # Wine's folder: made once, and brought up to date when this package's Wine or libraries change. Sign-in and settings live in it and stay.
 C=$WINEPREFIX/drive_c changed=
 if ! same_wine "$H"; then
-  ! running -w5 || fail "Another version of Headless Studio is open. Close it and start this one again."
+  ! running -w5 || fail "Another version of Rodium is open. Close it and start this one again."
   # Wine runs wineboot --init before the first program. Let that one pass also update an existing folder.
-  step "Getting Headless Studio ready"; $LIMIT wineserver -w && rm -f "$WINEPREFIX/.update-timestamp" || stopped
+  step "Getting Rodium ready"; $LIMIT wineserver -w && rm -f "$WINEPREFIX/.update-timestamp" || stopped
   WINEDEBUG=${RENIUM_WINEDEBUG:--all,err+virtual} quietly reg import "$(w "$H/windows/renium.reg")" || {
     grep -qF 'err:virtual:map_image_into_view failed to set' "$LOG" &&
       fail "Linux blocked Wine from running code. Check the drive's noexec setting and look for execmod in the SELinux audit log." "What happened is written in $LOG"
@@ -227,7 +233,7 @@ if [ -n "$changed" ]; then
   for u in "$C"/users/*; do case ${u##*/} in Public|Default*) ;; *) L=$u/AppData/Local/Roblox/ClientSettings; mkdir -p "$L"; [ -e "$L/StudioAppSettings.json" ] || cp "$D/studio/ClientSettings/StudioAppSettings.json" "$L/";; esac; done
   echo "$W" > "$D/prefix.made" || stopped
 fi
-# A newer Studio that an earlier start has fetched and prepared takes over, unless Headless Studio is open; then what is older goes. A .part is a load that was cut off; the next one goes on with it.
+# A newer Studio that an earlier start has fetched and prepared takes over, unless Rodium is open; then what is older goes. A .part is a load that was cut off; the next one goes on with it.
 # When the last session has left, its download or preparation can still be writing here.
 exec 6> "$D/update.lock"
 if ! running && flock -n 6; then
@@ -255,7 +261,7 @@ follow() { local v n bad; read -r bad v 2> /dev/null < "$D/studio/unfit"; [ "$v"
   fetch newest ${bad:+--have "$bad"} && read -r v n < "$D/studio/newest" && ahead "$n" "$N" && [ "$n" != "$bad" ] && ! made "$v" "$n" || return
   NICE="nice -n 15" prepare "$v" "$n" "" check || ! room 300000 || {
     mkdir -p "$APP/$n"; avoid "$n"
-    echo "Headless Studio could not prepare Studio $n. Continuing with $N." > "$APP/$N/.renium-update"
+    echo "Rodium could not prepare Studio $n. Continuing with $N." > "$APP/$N/.renium-update"
   }; }
 [ -n "$RENIUM_KEEP_STUDIO" ] || new || ( flock -n 9 || exit; unset answer; follow; newer ) 9> "$D/update.lock" 8>&- > /dev/null 2>&1 &
 
@@ -281,4 +287,4 @@ fi
 
 # A server without a sound card: ALSA complains there about every device it tries, between the lines that matter.
 [ -e /dev/snd ] || exec 2> >(exec grep --line-buffered -v '^ALSA lib' >&2)
-RENIUM_STARTER=$(w "$H/renium-headless") RENIUM_WINE_LOG="$LOG" exec wine "$(w "$H/app/renium-headless.exe")" "$@" 9>&-
+RENIUM_STARTER=$(w "$SELF") RENIUM_BUILDS=$(w "$B") RENIUM_WINE_LOG="$LOG" exec wine "$(w "$H/app/renium-headless.exe")" "$@" 9>&-

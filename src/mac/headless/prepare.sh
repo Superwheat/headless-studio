@@ -2,13 +2,15 @@
 # Make a local, background-only engine beside its private home. The installed app
 # keeps its signature, its file and URL associations and its sign-in.
 # Without an app named here it takes the installed one, or loads the Studio in studio.txt when the
-# adapter lacks something in the installed one. renium-headless calls it with RENIUM_REFUSED, the
+# adapter lacks something in the installed one. Rodium calls it with RENIUM_REFUSED, the
 # version that Roblox no longer accepts, and RENIUM_UNFIT, those that do not work here.
 set -eu
 umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
+host=$here/rodium
+[[ -x $host ]] || host=$here/renium-headless
 if [[ $# == 0 && -f "$here/release" ]]; then
-    exec "$here/renium-headless" --install
+    exec "$host" --install
 fi
 dst=${1:?usage: prepare.sh NEW_FOLDER [RobloxStudio.app]}
 named=${2:-}
@@ -90,7 +92,7 @@ bring() {
     done
 }
 
-# renium-headless waits as long as it hears of progress. When it has ended, so does all of this.
+# Rodium waits as long as it hears of progress. When it has ended, so does all of this.
 tell() {
     trap '' PIPE
     while sleep 5 > /dev/null 2>&1; do
@@ -156,7 +158,7 @@ if [[ $lacks != 0 ]]; then
         missing=$(awk '$1 == "missing" {print $2}' "$dst/studio.dylib.layout" 2>/dev/null | paste -sd, -)
         why="Some optimizations were left out${missing:+: $missing}."
     fi
-    echo "Headless Studio has partial support for Studio $(cat "$dst/version"). $why" > "$dst/.renium-update"
+    echo "Rodium has partial support for Studio $(cat "$dst/version"). $why" > "$dst/.renium-update"
 fi
 # Code signing requires data files in Resources. Studio looks beside its executable.
 mkdir "$out/Resources/ClientSettings"
@@ -295,8 +297,8 @@ take "$out/$builtin" "$src/$builtin"/{*Dragger,PivotEditor,UIEditor,ViewSelector
 take "$out/$standalone" "$src/$standalone"/{CancellableDialog,LoginPage,TransformDragger}.rbxm
 
 # The omitted panels still contribute settings to the Edit model.
-if [[ -x "$here/renium-headless" ]]; then
-    reader=("$here/renium-headless")
+if [[ -x $host ]]; then
+    reader=("$host")
 else
     reader=(cargo run --quiet --release --manifest-path "$here/../../crates/renium-headless/Cargo.toml" --)
 fi
@@ -362,14 +364,18 @@ if [[ -n ${RENIUM_UNFIT+set} ]]; then
     # A copy beside the first one, which has the sign-in.
     rm -rf "$dst/home"
 fi
-if [[ -x "$here/renium-headless" ]]; then
+if [[ -x $host ]]; then
     # What makes the next copy, when Roblox no longer accepts this one.
     mkdir "$dst/kit"
-    for file in "$here"/*; do [[ ! -f $file ]] || cp "$file" "$dst/kit/"; done
+    for file in "$here"/*; do [[ ! -f $file || $file -ef $host ]] || cp "$file" "$dst/kit/"; done
     for dir in python SignIn.app; do
         if [[ -d "$here/$dir" ]]; then cp -R "$here/$dir" "$dst/kit/"; fi
     done
+    # Builds and updaters replace the original host. Both names follow it.
+    cp "$host" "$dst/kit/renium-headless"
+    ln -s renium-headless "$dst/kit/rodium"
     ln "$dst/kit/renium-headless" "$dst/renium-headless"
+    ln -s renium-headless "$dst/rodium"
     # The program that started this says itself where it is in the end.
-    [[ -n ${RENIUM_REFUSED+set} ]] || echo "Installed $dst/renium-headless"
+    [[ -n ${RENIUM_REFUSED+set} ]] || echo "Installed $dst/rodium"
 fi

@@ -403,6 +403,9 @@ pub struct Rules {
     /// What gives a script the arguments of a call, and its prologue.
     #[serde(default)]
     pub push_arguments: [u32; 2],
+    /// What works through the tasks of a place, and its prologue.
+    #[serde(default)]
+    pub place_tasks: [u32; 2],
     /// The slot by which `PatchBundlerFileWatch` hears of its DataModel, and where it has that it
     /// watches.
     #[serde(default)]
@@ -1342,6 +1345,12 @@ pub fn install(base: usize, rules: &Rules) {
         // SAFETY: a function of the mapped host image and its prologue, per the manifest.
         unsafe { detour(base + push, prologue, hook, &PUSH_ARGUMENTS) };
     }
+    let [tasks, prologue] = rules.place_tasks.map(|n| n as usize);
+    if tasks != 0 {
+        let hook = place_tasks as *const () as usize;
+        // SAFETY: as above.
+        unsafe { detour(base + tasks, prologue, hook, &PLACE_TASKS) };
+    }
     let [slot, watches] = rules.file_watch.map(|n| n as usize);
     if slot != 0 {
         WATCHES.store(watches, Relaxed);
@@ -1499,6 +1508,24 @@ unsafe extern "C-unwind" fn push_arguments(list: usize, state: usize) -> i32 {
         let push: unsafe extern "C-unwind" fn(usize, usize) -> i32 =
             std::mem::transmute(PUSH_ARGUMENTS.load(Relaxed));
         push(list, state)
+    }
+}
+
+static PLACE_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+/// A task of a place tells a script what it asked to hear, for example that stored data has been read.
+/// If the script is gone by then, as after a Stop, Studio throws where nobody catches it, which ended
+/// the engine. That task is over then, and those behind it follow.
+unsafe extern "C-unwind" fn place_tasks(job: usize) {
+    extern "C" fn script_gone() -> bool {
+        crate::task::says("Script that implemented this callback has been destroyed while calling ")
+    }
+    // SAFETY: the detour's copy of the engine's function with its own argument, which takes each task
+    // out of the list before it runs it.
+    unsafe {
+        let run: unsafe extern "C-unwind" fn(usize) =
+            std::mem::transmute(PLACE_TASKS.load(Relaxed));
+        while crate::task::told_when(script_gone, || run(job)).is_err() {}
     }
 }
 

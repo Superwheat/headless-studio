@@ -895,6 +895,10 @@ pub struct Render {
     /// position-independent start.
     #[serde(default)]
     pub push_arguments: [u32; 2],
+    /// `run(job)`, which works through the tasks of a place, and the bytes of its
+    /// position-independent start.
+    #[serde(default)]
+    pub place_tasks: [u32; 2],
     /// The slot by which `PatchBundlerFileWatch` hears of its DataModel, and where it has that it
     /// watches.
     #[serde(default)]
@@ -6560,6 +6564,7 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         diagnostics_view: without("Diagnostics tree", diagnostics_view(image)).unwrap_or_default(),
         lighting_result: without("Lighting migration", lighting_result(image)).unwrap_or_default(),
         push_arguments: [0; 2],
+        place_tasks: [0; 2],
         file_watch: [0; 2],
         patch_build: [0; 3],
         move_end: [0; 3],
@@ -17573,6 +17578,14 @@ fn by_rules(image: &Image) -> Result<Rules> {
             "push_arguments = what the user of \"Script that implemented this callback has been destroyed while calling async callback\" calls and has \"Cannot create enough space in lua stack for bridging value\" -> {push:#x?}"
         ));
         render.push_arguments = push;
+    }
+    let tasks = (image.user("[FLog::DataModelJobs] Process tasks start"))
+        .and_then(|run| Ok([run, prologue(image, run)?.into()]));
+    if let Some(tasks) = without("tasks of a place", tasks) {
+        render.rules.push(format!(
+            "place_tasks = the function with \"[FLog::DataModelJobs] Process tasks start\" -> {tasks:#x?}"
+        ));
+        render.place_tasks = tasks;
     }
     if let Some(watch) = without("watch for Roblox's own files", file_watch(image)) {
         render.rules.push(format!(

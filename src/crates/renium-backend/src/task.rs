@@ -124,10 +124,13 @@ unsafe extern "system" fn cpp(about: *const EXCEPTION_POINTERS, frame: usize) ->
     // lives until it is caught.
     unsafe {
         let record = &*(*about).ExceptionRecord;
-        if record.ExceptionCode as u32 != THROW || !(*((frame + 32) as *const When))() {
+        if record.ExceptionCode as u32 != THROW {
             return 0;
         }
         SAID.set(said(record));
+        if !(*((frame + 32) as *const When))() {
+            return 0;
+        }
     }
     EXCEPTION_EXECUTE_HANDLER
 }
@@ -183,6 +186,14 @@ pub unsafe fn told_when(when: When, mut f: impl FnMut()) -> Result<(), String> {
         0 => Ok(()),
         _ => Err(SAID.take().unwrap_or_default()),
     }
+}
+
+/// Whether what the exception that a [`When`] is asked about says begins with this.
+pub fn says(text: &str) -> bool {
+    let said = SAID.take();
+    let same = said.as_ref().is_some_and(|said| said.starts_with(text));
+    SAID.set(said);
+    same
 }
 
 extern "C" fn always() -> bool {

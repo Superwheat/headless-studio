@@ -1,4 +1,4 @@
-# Headless Studio on the Mac
+# Rodium on the Mac
 
 Tested on an M1 Pro with macOS 26.5.2 and Studio 0.751.0.7511598, 0.751.0.7511605 and 0.751.0.7511608.
 On macOS 15.8.3 it was installed on a Mac of GitHub's with 3 processors, 7 GB and no Studio, in 59 seconds, and Studio
@@ -14,13 +14,13 @@ It prepares that copy beside the running one and tries opening a place before sw
 
 ## Installing it
 
-The [installer](../README.md#install) unpacks `headless-studio-macos-arm64.tar.gz` and runs the program in it with
-`--install`, which makes `~/.headless-studio`. You can do the same by hand:
+The [installer](../README.md#install) unpacks `rodium-macos-arm64.tar.gz` and runs the program in it with
+`--install`, which makes `~/.rodium`. You can do the same by hand:
 
 ```sh
-curl -fLO https://github.com/Superwheat/headless-studio/releases/latest/download/headless-studio-macos-arm64.tar.gz
-tar -xzf headless-studio-macos-arm64.tar.gz
-./headless-studio/renium-headless --install
+curl -fLO https://github.com/Superwheat/rodium/releases/latest/download/rodium-macos-arm64.tar.gz
+tar -xzf rodium-macos-arm64.tar.gz
+./rodium/rodium --install
 ```
 
 Without `--install` the first `open`, `--try` or `--sign-in` of the unpacked program does it. Two simultaneous starts
@@ -28,13 +28,13 @@ share one installation. A newer archive installs over an older one in the same w
 continue in their engine. You can delete the unpacked folder afterwards.
 
 An archive that a browser loaded is blocked by macOS, because the program has no signature from Apple. Load it with
-`curl` as above, or run `xattr -dr com.apple.quarantine headless-studio` on the unpacked folder first. Below, `$bundle` is the installed folder:
+`curl` as above, or run `xattr -dr com.apple.quarantine rodium` on the unpacked folder first. Below, `$bundle` is the installed folder:
 
 ```sh
-bundle="$HOME/.headless-studio"
+bundle="$HOME/.rodium"
 ```
 
-For a separate installation use `bash headless-studio/prepare.sh NEW_FOLDER`.
+For a separate installation use `bash rodium/prepare.sh NEW_FOLDER`.
 Choose a new directory on the same APFS volume as Studio. An optional second argument
 names another installed Studio. Without arguments the script does the same as `--install`.
 
@@ -49,9 +49,9 @@ looks for a newer one. To work from source directly,
 run these commands from [`src`](../src).
 
 ```sh
-bundle="$HOME/headless-studio-dev"
+bundle="$HOME/rodium-dev"
 bash mac/headless/prepare.sh "$bundle"
-cp target/release/renium-headless "$bundle/"
+cp target/release/renium-headless "$bundle/rodium"
 ```
 
 Keep the directory private. It contains a locally signed copy, a separate Studio home and its
@@ -66,8 +66,8 @@ Roblox prompt. The package uses [Apple's web authentication session](https://dev
 to return to the waiting process. It leaves the installed Studio's URL associations alone.
 
 ```sh
-"$bundle/renium-headless" --sign-in
-"$bundle/renium-headless" --try
+"$bundle/rodium" --sign-in
+"$bundle/rodium" --try
 ```
 
 Subsequent runs use the saved session. To supply your own browser, or for a direct
@@ -77,7 +77,7 @@ callback URL and a newline to stdout without opening Studio. Keep both lines out
 arguments and logs.
 
 The request tests in a checkout need Python 3 and Pillow. Run them with
-`python3 crates/renium-headless/tests/requests.py "$bundle/renium-headless" "$bundle"`.
+`python3 crates/renium-headless/tests/requests.py "$bundle/rodium" "$bundle"`.
 
 Before it starts Studio, the driver looks for a way to `apis.roblox.com` (`mac_way.rs`), so that Studio
 doesn't try to renew its sign-in offline. It connects to TCP port 443, or asks through the environment's proxy
@@ -135,7 +135,7 @@ nowhere, except during `--sign-in`. A Studio renews only as it starts, when its 
 stays open does not (0.751: the settings for it are there, but nothing reads them).
 
 A successful renewal does not always mean Roblox accepts the saved user. If Studio reports a rejected
-cookie and asks for a login page, `open` and `play` tell you to run `renium-headless --sign-in`.
+cookie and asks for a login page, `open` and `play` tell you to run `rodium --sign-in`.
 They also do this when Roblox refuses the renewal or nobody is signed in. Outside `--sign-in`,
 the adapter stops Studio's hidden login page from requesting quick sign-in codes.
 
@@ -144,7 +144,7 @@ sign in as they start. One that Roblox did not answer stood at Studio's sign-in 
 ran out of time, and that session could play no more. Now `play` ends these programs and says what `open` says, and
 the same session plays again as soon as Roblox answers. `stop` ends a server that never came, too.
 
-Start `"$bundle/renium-headless"` for [JSON lines and
+Start `"$bundle/rodium"` for [JSON lines and
 MCP](HEADLESS.md#use), or add `--listen FILE --idle 600` for a local port. An executable elsewhere
 can take `--bundle "$bundle"`. Use `--plugin FILE` for each local plugin. The user's
 own plugins load as in ordinary Studio, those in `~/Documents/Roblox/Plugins` or the folder that
@@ -173,7 +173,7 @@ To open a local place from a Renium project, use an `rbx` build with Mac headles
 (tested with `7bbc5b76e`, after 0.7.8). Set the program once per user.
 
 ```sh
-rbx cfg set studioHeadlessProgram "$bundle/renium-headless" --scope user
+rbx cfg set studioHeadlessProgram "$bundle/rodium" --scope user
 rbx so Try.rbxl --headless
 ```
 
@@ -579,7 +579,7 @@ to 3,101 MiB, of which the server accounted for 949 and 865 MiB.
 ## Luau pages during Play
 
 Luau asked for 129 MiB of pages for small objects in a single player in an
-empty place. It divides each page into blocks of one size. Headless now gives
+empty place. It divides each page into blocks of one size. Rodium now gives
 it 14 KiB pages in place of 16 and 32 KiB, with the same 24 bytes reserved.
 Nine fit in 128 KiB with room for the allocator's header. Large objects keep
 their own allocations. This takes no extra garbage collections.
@@ -616,7 +616,7 @@ went from 792 to 784 MiB. The server alone went from 238 to 232 MiB.
 
 Studio's profiler maps an 8 MiB event buffer for each thread it records and 16 MiB
 for its labels, and more for every snapshot, then writes zeros over all of it. macOS
-already supplies zeroed pages for such a mapping. Headless leaves those pages alone, as
+already supplies zeroed pages for such a mapping. Rodium leaves those pages alone, as
 "Large blocks that Studio clears" describes, so a page takes memory once the profiler
 uses it. The buffers keep their size and the profiler works as before.
 
@@ -728,7 +728,7 @@ hardly rose in either.
 
 On 7511605, each Solo test left six headings from the Properties panel in Qt's list
 of rows that span both columns. Their index records shared about 2 MiB of pages
-after 96 tests. Headless keeps the rows and values and skips this formatting in the
+after 96 tests. Rodium keeps the rows and values and skips this formatting in the
 hidden panel. A recording of 24 tests then found no new records from those headings.
 
 Two calls that build URLs for Studio's local settings now have autorelease pools of
@@ -743,7 +743,7 @@ tests, those from 66 of them were the only occupants of 14 pages. There are only
 such URLs, so headless keeps each one and its text and hands it out again. In a small
 program, 1,000 reads left 1,002 blocks before the change and 2 after.
 
-Headless reads the sign-in file before Studio looks for cookies. It gave the found cookies
+Rodium reads the sign-in file before Studio looks for cookies. It gave the found cookies
 back in a way that kept them until exit on a thread without a pool. Studio now takes them
 over. In the same program, each look with four matching cookies left 14.7 blocks before
 and about 2 after. Those stay even with a pool around the whole look, so they are macOS's.
@@ -840,7 +840,7 @@ that held nothing else:
   has a heap apart from the others: it goes all at once and left holes between them.
 - Up to 100 unused objects of each of ten classes, such as `Decal` or `TextLabel`, which
   Studio hands out again. When it runs out of memory, it empties these stores with a
-  function of its own. Headless calls that function at rest.
+  function of its own. Rodium calls that function at rest.
 
 Miner's Haven went on growing after that, by about 0.6 MiB a test. A recorder that also kept
 what the blocks held showed why:
@@ -913,7 +913,7 @@ Studio could end when Undo brought back a union, in ordinary Studio too: it aske
 object that was not in the place yet for its part of the physics. It now goes without.
 
 Studio decodes most sounds when it opens a place, 36 MiB in Miner's Haven and
-44 in the second game. Headless keeps the decoded samples in memory in Edit
+44 in the second game. Rodium keeps the decoded samples in memory in Edit
 and in every test. Earlier builds wrote large buffers to a temporary file.
 The footprints above were measured with that file.
 
@@ -952,7 +952,7 @@ pages in the view and the child's buffer matched the parent's VM objects
 and offsets.
 
 Studio streams long sounds from a file each, 110 MB in the second game, and writes them again for the
-server and for the client of every test, though Edit's files hold the same. Headless gives
+server and for the client of every test, though Edit's files hold the same. Rodium gives
 the file that is there a second name instead. Three tests in it wrote 798 MB to the
 disk before, opening the place included, and 181 now. As many sounds were loaded in both.
 Miner's Haven has only three such sounds, so nothing changed there.
@@ -1126,7 +1126,7 @@ without a recorder.
 
 When a player receives a new object, Studio can make a second copy of all its properties for
 Explorer. Its first request for a parent's children reads the current list from the place.
-Headless waits for that request unless something listens to the parent's children or Studio
+Rodium waits for that request unless something listens to the parent's children or Studio
 already has a copy of the child to update. This leaves the game's objects and events alone.
 
 On the M1 Pro with 7511605 and Miner's Haven, eight seconds into Solo, the physical footprint
@@ -1137,7 +1137,7 @@ averaged 535 MiB each, down from 1,060. The editor and server together took 864 
 
 Studio creates temporary viewports during Solo. The offscreen Qt event loop
 left AppKit references to closed views, and Core Animation held their Metal
-layers in a pending transaction. Headless now drains those references and
+layers in a pending transaction. Rodium now drains those references and
 flushes the transaction when a widget leaves the view table. A pending capture
 keeps its own reference to the layer.
 
@@ -1174,7 +1174,7 @@ behind, and a picture in Edit three more. Now none is left at rest.
 
 For every texture that changes, Studio also keeps a buffer of half its size to upload from.
 Its own `GraphicsMetalTransientDynamicStaging`, which Roblox has not switched on, makes one
-for each upload instead and lets it go with that frame. Headless sets it. While a small place
+for each upload instead and lets it go with that frame. Rodium sets it. While a small place
 drew in Edit or Solo, the light grids and the text had kept 18 MiB of such buffers, and four
 changing `EditableImage` objects 3 MiB more. Now there are none. In two runs each, 25 pictures
 of changing text and images matched exactly and took 95 ms as before.
@@ -1289,12 +1289,12 @@ On 7511605 the full offscreen copy again kept the installed executable code
 
 | M1 Pro, 7511605, headless footprint undercounted | Test 6 | Test 60 | Test 120 | Peak |
 |---|---:|---:|---:|---:|
-| Headless through `72e690439` | 448 MiB | 591 MiB | 665 MiB | 1,451 MiB |
+| Rodium through `72e690439` | 448 MiB | 591 MiB | 665 MiB | 1,451 MiB |
 | Full Mac Studio, offscreen | 2,582 MiB | 2,992 MiB | 3,215 MiB | 3,724 MiB |
 
 In that run, Solo queued six texture requests that started Metal even without a capture.
 At test 120, the headless process still had 88.5 MiB of dirty IOSurface pages.
-Studio installs a plain layer between rendering sessions. Headless then reused
+Studio installs a plain layer between rendering sessions. Rodium then reused
 one Metal layer per viewport when drawing resumed. Across 12 separate draws
 at 640 × 360 with zero linger, IOSurface memory held at 1,824 KiB instead of
 growing from 1,824 KiB to 21.4 MiB. Since then the layer goes with the renderer,
@@ -1360,7 +1360,7 @@ each of the six tools gave the same answers in Edit and in Solo as without it.
 
 Each test also made its own LanguageService, with the types of the whole API and a
 copy of the game's tree, because Studio's hidden script editor sends every new test
-its size limit for large files and the service keeps that number. Headless holds the
+its size limit for large files and the service keeps that number. Rodium holds the
 number until a script is opened or something else uses the service, and then hands it
 over. On the same place and build, footprint two seconds into each test fell from 737
 to 628 MiB, 513 to 407 and 749 to 643, and the peak from 827 to 679 MiB. Opening,
@@ -1368,7 +1368,7 @@ editing and closing a script during a test gave the same answers in both, and co
 70 MiB from then on in the lighter one.
 
 In Edit, Studio loads those types for its command bar as the place opens and then
-type-checks every script, keeping the result for its editor. Headless waits with
+type-checks every script, keeping the result for its editor. Rodium waits with
 both until a script is opened, a plugin registers an analysis callback or Studio's
 flag for ScriptDiagnosticsService is on. Studio's first pass also sets the place's
 type solver, the old one if a script is strict and else the new one, and headless
@@ -1437,7 +1437,7 @@ Game A. With two players, the server test in Game A went from 2,896 to 2,366 MiB
 rest of the Mac move these numbers by 10 to 50 MiB from run to run in Game A.
 
 The device simulator still sets the resolution, orientation, insets and input
-devices. Headless skips the pictures of the phone case and on-screen keyboard
+devices. Rodium skips the pictures of the phone case and on-screen keyboard
 that Qt draws outside the Metal layer. On the M1 Pro, two runs through three
 devices, five captures and one Solo test rested at 443 and 444 MiB instead of
 549 and 566 MiB. All 20 readings matched, including the plugin's mouse targets,
@@ -1445,7 +1445,7 @@ the player's safe area and typed text. Four 640 × 360 pictures matched exactly.
 In iPad portrait, 23 to 106 pixels differed by at most two channel levels out
 of 255. The two runs without the pictures also differed by that much.
 
-**Published places.** Mac Studio offers a script no way to publish to another place or to switch Team Create. Headless gives
+**Published places.** Mac Studio offers a script no way to publish to another place or to switch Team Create. Rodium gives
 the open place the numbers of the one to replace (`SetUniverseId`, `SetPlaceId`), presses Studio's own Publish button and gives
 back the numbers it had. An older version keeps the new ones, and first goes to a temporary file, because Studio sends nothing
 before that. Team Create is switched in Studio's own window for it, by the names of its Qt methods.

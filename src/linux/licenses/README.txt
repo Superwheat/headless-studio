@@ -1,7 +1,7 @@
-Headless Studio for Linux is under the GNU Affero General Public License 3.0 (LICENSE). It contains these parts of others, each under its own licence:
+Rodium for Linux is under the GNU Affero General Public License 3.0 (LICENSE). It contains these parts of others, each under its own licence:
 
 Wine 12.0-rc3 (folder wine): GNU Lesser General Public License 2.1 or later, see LGPL-2.1.txt.
-  Built from its source with few of its parts and with our changes. See the wine folder beside this file and src/linux/build.sh in https://github.com/Superwheat/headless-studio.
+  Built from its source with few of its parts and with our changes. See the wine folder beside this file and src/linux/build.sh in https://github.com/Superwheat/rodium.
   Source: https://dl.winehq.org/wine/source/12.0/wine-12.0-rc3.tar.xz
 win-libm (inside wine/lib/wine/x86_64-windows/ucrtbase.dll), changed by us: MIT licence, see win-libm.txt. Copyright 2002-2019 Advanced Micro Devices, Inc.
   Source: https://github.com/amd/win-libm (commit 6121d02aef0c775947d5dc655d7fc4ccfe2144ab). The changes are the files maths.* in the folder wine beside this file.

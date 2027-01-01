@@ -1,10 +1,10 @@
 #!/bin/bash
-# linux/tests/studios.sh: which Studio renium-headless works with when Roblox brings out new ones, with stand-ins for Wine, the engine and Roblox's server.
+# linux/tests/studios.sh: which Studio Rodium works with when Roblox brings out new ones, with stand-ins for Wine, the engine and Roblox's server.
 # Needs only bash, coreutils and util-linux; takes a few seconds.
 set -u; R=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export XDG_DATA_HOME=$T/data NET=$T/net; D=$XDG_DATA_HOME/renium-studio; mkdir -p "$NET" "$T/data"; bad=0
 ok() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, not $3"; bad=1; fi; }
 # A package; the second word of package.txt names its Wine.
-package() { H=$T/$1; mkdir -p "$H"/{app,lib,wine/bin,windows,fonts}; cp "$R/renium-headless.sh" "$H/renium-headless"; echo "$2 wine-engine" > "$H/package.txt"; touch "$H/windows/renium.reg" "$H/windows/a.dll" "$H/fonts/a.ttf" "$H/app/renium_backend.dll"
+package() { H=$T/$1; mkdir -p "$H"/{app,lib,wine/bin,windows,fonts}; cp "$R/renium-headless.sh" "$H/rodium"; ln -s rodium "$H/renium-headless"; echo "$2 wine-engine" > "$H/package.txt"; touch "$H/windows/renium.reg" "$H/windows/a.dll" "$H/fonts/a.ttf" "$H/app/renium_backend.dll"
   # Roblox's server: net/newest and net/proven name a Studio, net/VERSION says how it is (unknown: Renium does not know all of it; crash; refused)
   cat > "$H/lib/renium-setup" <<'S'
 #!/bin/bash
@@ -35,8 +35,8 @@ s=${RENIUM_STARTER#Z:}; s=${s//\\//}; for try in 1 2 3; do n=${b##*/}; how=$(cat
   [ -n "$why" ] || { touch "$b/.renium-worked"; echo "$n" > "$NET/open"; exit 0; }
   f=${b%/*}/other-$$; timeout 5 "$s" --other $why "$f" "$n" < /dev/null || exit 1; said=$(cat "$f"); rm "$f"; [[ $said = "ok "* ]] || { echo "$said" > "$NET/open"; exit 1; }; b=${said#ok }; done; echo gave up > "$NET/open"
 S
-  printf '#!/bin/bash\n' > "$H/wine/bin/wineserver"; chmod +x "$H/renium-headless" "$H"/lib/* "$H"/wine/bin/*; }
-start() { : > "$NET/starts"; "$H/renium-headless" "$@" < /dev/null > "$T/out" 2>&1; for i in {1..100}; do flock -n "$D/update.lock" true && break; sleep .05; done; sleep .1; flock "$D/update.lock" true; }
+  printf '#!/bin/bash\n' > "$H/wine/bin/wineserver"; chmod +x "$H/rodium" "$H"/lib/* "$H"/wine/bin/*; }
+start() { : > "$NET/starts"; "$H/rodium" "$@" < /dev/null > "$T/out" 2>&1; for i in {1..100}; do flock -n "$D/update.lock" true && break; sleep .05; done; sleep .1; flock "$D/update.lock" true; }
 opened() { cat "$NET/open"; }; tried() { echo $(cat "$NET/starts"); }; loads() { grep -cx "$1" "$NET/loads"; }; have() { echo $(ls "$D/studio/Versions"); }
 
 package one 0123456789abcdef; echo "version-a 1" > "$NET/proven"; cp "$NET/proven" "$NET/newest"
@@ -45,7 +45,7 @@ ok "the first start takes the proven one" "$(opened)" 1; start; ok "and the next
 echo "version-b 2" > "$NET/newest"; start; ok "a newer one is made ready meanwhile" "$(opened) $(loads 2)" "1 1"; start; ok "the next start has it" "$(opened)" 2
 start; ok "and then the older one goes" "$(opened) $(have)" "2 version-b"
 echo "version-c 3" > "$NET/newest"; echo unknown > "$NET/3"; start; start; start; ok "one that Renium does not know whole is left alone, and loaded once" "$(opened) $(loads 3) $(grep -c '^3 ' "$NET/preps")" "2 1 1"
-ok "the next open can explain why it kept 2" "$(cat "$D/headless/0123456789abcdef/2/.renium-update")" "Headless Studio could not prepare Studio 3. Continuing with 2."
+ok "the next open can explain why it kept 2" "$(cat "$D/headless/0123456789abcdef/2/.renium-update")" "Rodium could not prepare Studio 3. Continuing with 2."
 echo "version-d 4" > "$NET/newest"; echo crash > "$NET/4"; start; start; ok "one whose engine ends is tried once, and the one before goes on" "$(opened): $(tried)" "2: 4 2"
 "$H/renium-headless" --other failed "$NET/late" 4; ok "a second failure of 4 leaves 2 alone" "$(cat "$NET/late")" "ok $D/headless/0123456789abcdef/2"
 start; start; ok "and is not tried or loaded again" "$(opened): $(tried), $(loads 4)" "2: 2, 1"

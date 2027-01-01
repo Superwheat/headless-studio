@@ -38,7 +38,7 @@ for p in sorted((packages[i] for i in inside if packages[i]["source"]), key=lamb
     for f in files:
         text = "\n".join(line.rstrip() for line in f.read_text("utf-8", "replace").strip().splitlines())
         texts.setdefault(" ".join(text.split()), (text, []))[1].append(name)
-out = ["These Rust libraries are compiled into Headless Studio's programs, together with Rust's own standard library (MIT or Apache License 2.0, https://github.com/rust-lang/rust)."]
+out = ["These Rust libraries are compiled into Rodium's programs, together with Rust's own standard library (MIT or Apache License 2.0, https://github.com/rust-lang/rust)."]
 if bare:
     out.append("These name their licence and bring no text of it:\n" + "\n".join(bare))
 out += [f"{'=' * 80}\n{', '.join(dict.fromkeys(names))}\n{'=' * 80}\n{text}" for text, names in texts.values()]

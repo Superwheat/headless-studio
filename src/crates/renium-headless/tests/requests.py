@@ -962,7 +962,7 @@ def edit(h, root):
         if time.monotonic() >= end: raise TimeoutError("no process in status while opening the place")
         time.sleep(.02); early.append(h.answer(h.ask("status")).get("result", {}))
         if n in h.early and "error" in h.early[n]: raise RuntimeError(h.answer(n)["error"])
-    r = h.answer(n)["result"]; s = h("status"); check({"preparing": "Roblox Studio is starting."} in early and early[-1]["processes"][0]["pid"] == s["processes"][0]["pid"], "status names an engine only once it has signed in", early[0], early[-1], s)
+    r = h.answer(n)["result"]; s = h("status"); check({"preparing": "Roblox Studio is starting.", "headless": s["headless"]} in early and early[-1]["processes"][0]["pid"] == s["processes"][0]["pid"], "status names an engine only once it has signed in", early[0], early[-1], s)
     check(r["place"] == s["place"] == str(place) and s["play"] == "Stopped" and [p["name"] for p in s["processes"]] == ["edit"] and s["processes"][0]["private_mb"] > 50, "open and status", r, s)
     check(r["unsaved"] and s["unsaved"], "Studio adds missing services when it opens an empty file")
     unsaved_place(h, studio)
@@ -4099,7 +4099,8 @@ def main(exe, bundle, root):
             a = h("adapter"); check(a["name"] and a["graphics_card"] in (True, False), "adapter names what draws, before a place is open", a)
             for part in parts: part(h, root); told(part)
             for path in neighbors: check(path.exists() and path.read_bytes() == b"unrelated", f"kept {path.name}")
-            h("initialize"); r = h("tools/call", name="status", arguments={}); check(json.loads(r["content"][0]["text"])["play"] == "Stopped" and not r["isError"], "the same as an MCP server", r); tools = h("tools/list")["tools"]
+            check(h("initialize")["serverInfo"]["name"] == "rodium", "MCP identifies Rodium")
+            r = h("tools/call", name="status", arguments={}); check(json.loads(r["content"][0]["text"])["play"] == "Stopped" and not r["isError"], "the same as an MCP server", r); tools = h("tools/list")["tools"]
             clients = next(t for t in tools if t["name"] == "play")["inputSchema"]["properties"]["clients"]
             check((clients["minimum"], clients["maximum"]) == (1, 50), "a server takes one to fifty clients", clients)
             sid = json.loads(h("tools/call", name="list_roblox_studios")["content"][0]["text"])["studios"][0]["id"]
@@ -4139,8 +4140,9 @@ def main(exe, bundle, root):
             check(printed == ["server"], "close delivers the server's last line once", printed)
             check(h.p.returncode == 0 and not (root / "port.json").exists(), "close ends the program"); left = [p.name for p in root.glob("*") if p.suffix == ".lock" or p.name.startswith("renium-logs")] + [p.name for p in Path(bundle).glob(f"s-{h.p.pid:x}-*")] + h.leftovers(bundle); check(not left, "nothing is left behind", left)
             if mac in parts:
-                line = (root / "trace.log").read_text().splitlines()[-1]
-                check("closed Studio (exit status: 0)" in line, "Studio exits normally with a pending Edit command", line)
+                # A late reply of the network may still be written after it.
+                closed = [line for line in (root / "trace.log").read_text().splitlines() if "closed Studio (" in line]
+                check(closed and "closed Studio (exit status: 0)" in closed[-1], "Studio exits normally with a pending Edit command", *closed[-1:])
                 own_again(exe, bundle, root)
             for part in beside: part.result()
             offered = {t["name"] for t in tools} | {f"{t['name']} {p}" for t in tools for p in t["inputSchema"]["properties"]} | {f"event {p}" for t in tools if t["name"] == "input" for p in t["inputSchema"]["properties"]["events"]["items"]["properties"]}

@@ -24,7 +24,7 @@ pub static PROVEN: LazyLock<[&str; 2]> = LazyLock::new(|| {
 
 fn offline() -> &'static str {
     own!(
-        "Headless Studio could not reach Roblox. Check your internet connection and try again. What has arrived so far is kept."
+        "Rodium could not reach Roblox. Check your internet connection and try again. What has arrived so far is kept."
     )
 }
 
@@ -41,7 +41,7 @@ pub fn make(say: impl Fn(String, Option<u32>), advice: fn() -> &'static str) -> 
     fs::create_dir_all(copies()).with_context(|| {
         let folder = copies();
         own!(
-            "Headless Studio cannot write to its folder {folder}.",
+            "Rodium cannot write to its folder {folder}.",
             folder = folder.display()
         )
     })?;
@@ -111,7 +111,7 @@ pub fn make(say: impl Fn(String, Option<u32>), advice: fn() -> &'static str) -> 
     }
     let (version, e) = unfit.context("no Roblox Studio")?;
     let refused = own!(
-        "This Headless Studio cannot use Roblox Studio {version}.",
+        "This version of Rodium cannot use Roblox Studio {version}.",
         version
     );
     bail!("{refused} {}\n\n{e:#}", advice())
@@ -252,13 +252,13 @@ pub fn newer(version: &str, low: bool, say: impl Fn(String)) -> Result<Option<Pa
     let instead_of = (!low).then(|| copies().join(version));
     match copy(installed_dir, newest.clone(), link, low, instead_of) {
         Err(e) if !e.is::<follow::NoRoom>() => {
-            eprintln!("setup: this Headless Studio cannot use the newer Studio: {e:#}");
+            eprintln!("setup: this version of Rodium cannot use the newer Studio: {e:#}");
             if low {
                 follow::refuse(&copies(), &newest)?;
                 let _ = fs::write(
                     copies().join(version).join(".renium-update"),
                     own!(
-                        "This Headless Studio cannot use Roblox Studio {version}.",
+                        "This version of Rodium cannot use Roblox Studio {version}.",
                         version = newest
                     ),
                 );

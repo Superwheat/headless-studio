@@ -172,7 +172,7 @@ impl Session {
         if self.adrift.as_ref().is_some_and(answers)
             && let Err(why) = self.open_again(0)
         {
-            eprintln!("renium-headless: {why}");
+            eprintln!("rodium: {why}");
         }
     }
 

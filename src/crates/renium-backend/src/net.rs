@@ -825,7 +825,7 @@ pub(crate) unsafe fn patch_code(addr: usize, bytes: &[u8]) -> bool {
 /// (matching `fs.rs`'s unconditional `OTAPlugins` disk block), and enables upload/publish
 /// isolation when `RENIUM_ISOLATE_DIR` is set.
 pub(crate) fn install(base: usize, rules: &Rules) {
-    // renium-headless --plugin keeps the user's own files out but not the internet.
+    // rodium --plugin keeps the user's own files out but not the internet.
     let isolated =
         crate::fs::isolate_dir().is_some() && crate::trace::env("RENIUM_ONLINE").is_none();
     ISOLATED.store(isolated, Release);

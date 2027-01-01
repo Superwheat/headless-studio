@@ -47,7 +47,15 @@ fn program() -> std::io::Result<PathBuf> {
 
 /// Where the unpacked program installs itself. Sockets lie below it, whose paths have at most 103 letters.
 fn root() -> Option<PathBuf> {
-    Some(std::env::home_dir()?.join(".headless-studio"))
+    let home = std::env::home_dir()?;
+    let root = home.join(".rodium");
+    let old = home.join(".headless-studio");
+    if !root.exists() && old.join("home").is_dir() {
+        // Keep the sign-in, running engines and old archive shortcuts together.
+        let _ = symlink(&old, &root);
+        return Some(old);
+    }
+    Some(root)
 }
 
 /// Whether what is installed counts further. A kit that somebody compiled has no number and is taken.
@@ -59,6 +67,20 @@ fn newer(installed: &Path, kit: &Path) -> bool {
 pub fn forward() -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     let kit = program()?;
+    // The old updater installed only the original executable. Its first start adds
+    // the new command without replacing any file or pointing into a temporary kit.
+    if let Some(home) = std::env::home_dir() {
+        let old = home.join(".headless-studio");
+        if old.canonicalize().is_ok_and(|dir| kit.starts_with(dir)) {
+            let _ = symlink("renium-headless", old.join("rodium"));
+            let _ = symlink(".headless-studio", home.join(".rodium"));
+            let bin = home.join(".local/bin");
+            if fs::read_link(bin.join("renium-headless")).ok() == Some(old.join("renium-headless"))
+            {
+                let _ = symlink(old.join("rodium"), bin.join("rodium"));
+            }
+        }
+    }
     if kit.join("release").is_file()
         && let Some(root) = root()
         && newer(&copy(&root).folder.join("kit"), &kit)
@@ -82,7 +104,11 @@ pub fn location(prepare: bool) -> Result<PathBuf, String> {
     if dir.join("release").is_file() {
         let root = root().ok_or("no home directory")?;
         return if prepare {
-            preparing(|| install(dir, &root))
+            let installed = preparing(|| install(dir, &root))?;
+            if let Some(home) = std::env::home_dir() {
+                let _ = symlink(".rodium", home.join(".headless-studio"));
+            }
+            Ok(installed)
         } else {
             Ok(root)
         };
@@ -92,7 +118,7 @@ pub fn location(prepare: bool) -> Result<PathBuf, String> {
     }
     if dir.join(NOW).symlink_metadata().is_ok() {
         return Err(format!(
-            "Studio is missing in {}. Please install Headless Studio once more.",
+            "Studio is missing in {}. Please install Rodium once more.",
             dir.display()
         ));
     }
@@ -147,10 +173,7 @@ fn install(kit: &Path, bundle: &Path) -> Result<PathBuf, String> {
         && !current.join("studio").is_file()
         && bundle.join(NOW).symlink_metadata().is_err()
     {
-        return Err(format!(
-            "{} is not a folder of Headless Studio",
-            bundle.display()
-        ));
+        return Err(format!("{} is not a folder of Rodium", bundle.display()));
     }
     eprintln!("Preparing Mac Studio in {}", bundle.display());
     prepare(bundle, kit, "", "", None)
@@ -177,6 +200,30 @@ pub fn copy(bundle: &Path) -> Studio {
     Studio {
         bundle: bundle.into(),
         folder,
+    }
+}
+
+impl crate::Release {
+    pub fn current() -> Self {
+        // The archive has its own build.txt. The installed host is a hard link
+        // into the kit that was current when this process started.
+        let root = location(false).ok();
+        let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+        let running = match exe.as_deref().and_then(Path::parent) {
+            Some(dir) if dir.join("release").is_file() => build(dir),
+            Some(dir) => build(&copy(dir).folder.join("kit")),
+            None => 0,
+        };
+        Self {
+            running,
+            root,
+            ..Self::default()
+        }
+    }
+
+    pub fn newer(&self) -> Option<u32> {
+        let n = build(&copy(self.root.as_ref()?).folder.join("kit"));
+        (n > self.running).then_some(n)
     }
 }
 
@@ -248,7 +295,7 @@ fn replace(studio: &Studio, why: &str) -> Result<PathBuf, String> {
     }
     let mut refused = String::new();
     if why == REFUSED {
-        refused = version(was).ok_or("prepare it again with a newer Headless Studio")?;
+        refused = version(was).ok_or("prepare it again with a newer version of Rodium")?;
     } else {
         let _ = fs::write(was.join(UNFIT), "");
         let fine = |copy: &PathBuf| copy.join(WORKED).exists() && !copy.join(UNFIT).exists();
@@ -327,7 +374,7 @@ pub fn update(expected: &str) -> anyhow::Result<()> {
                     let _ = fs::write(
                         current.join(".renium-update"),
                         format!(
-                            "Headless Studio {} was not installed because {why}.",
+                            "Rodium {} was not installed because {why}.",
                             crate::release_name(n)
                         ),
                     );
@@ -395,7 +442,7 @@ fn prepare(
         {
             let _ = fs::write(old.join(".skipped"), &partial);
             return Err(format!(
-                "Headless Studio has only partial support for Studio {partial}"
+                "Rodium has only partial support for Studio {partial}"
             ));
         }
     }
@@ -453,6 +500,7 @@ fn lead_to(bundle: &Path, copy: &Path) -> Result<PathBuf, String> {
     symlink(to, &new)
         .and_then(|()| fs::rename(new, now))
         .map_err(|e| e.to_string())?;
+    // Older updaters switch this file too. Both names must follow the same switch.
     let host = copy.join("kit/renium-headless");
     if host.is_file() {
         let next = bundle.join(".headless");
@@ -460,6 +508,9 @@ fn lead_to(bundle: &Path, copy: &Path) -> Result<PathBuf, String> {
         fs::hard_link(host, &next)
             .and_then(|()| fs::rename(next, bundle.join("renium-headless")))
             .map_err(|e| e.to_string())?;
+        if !bundle.join("rodium").exists() {
+            symlink("renium-headless", bundle.join("rodium")).map_err(|e| e.to_string())?;
+        }
     }
     Ok(bundle.into())
 }
@@ -484,6 +535,12 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
     install(kit, &root).unwrap();
     assert!(!killed.exists());
     let first = copy(&root);
+    let mut session = crate::Release {
+        running: 1,
+        root: Some(root.clone()),
+        ..Default::default()
+    };
+    assert!(session.notice("run", false).is_none());
     let _used = hold(&first.folder).unwrap();
     fs::write(root.join("home/kept"), "").unwrap();
     install(kit, &root).unwrap();
@@ -521,6 +578,7 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
     let second = copy(&root);
     worked(&second, false);
     assert!(root.join("home/kept").exists() && first.folder.join("Studio.app").is_dir());
+    assert_eq!(fs::read_to_string(root.join("rodium")).unwrap(), "two");
     let host = root.join("renium-headless");
     assert_eq!(fs::read_to_string(&host).unwrap(), "two");
     // Installing again helps when somebody deleted the copy.
@@ -546,6 +604,12 @@ fn a_package_upgrade_keeps_the_home_and_the_running_engine() {
     fs::write(kit.join("build.txt"), "1").unwrap();
     install(kit, &root).unwrap();
     assert_eq!(copy(&root).folder, second.folder);
+
+    assert!(session.notice("status", false).is_none());
+    assert!(session.notice("run", false).is_some());
+    assert!(session.notice("run", false).is_none());
+    assert!(session.notice("run", true).is_some());
+    assert!(session.notice("run", true).is_none());
 }
 
 #[test]

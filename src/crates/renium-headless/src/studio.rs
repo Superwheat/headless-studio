@@ -33,7 +33,7 @@ impl Studio {
     }
 
     fn describe(&self, open: bool) -> Result<Value, String> {
-        let mut info = json!({"id":self.id, "name":"Headless Studio", "mode":"Unavailable",
+        let mut info = json!({"id":self.id, "name":"Rodium", "mode":"Unavailable",
             "state":"Place is not open", "datamodel_types":[]});
         if open {
             let now = engine::status()?;

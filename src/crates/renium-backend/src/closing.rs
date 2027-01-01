@@ -130,6 +130,7 @@ static GONE: Mutex<Option<Instant>> = Mutex::new(None);
 const HEARING: Duration = Duration::from_secs(10);
 /// The start that waits for the end of the last test.
 struct Waiting {
+    asking: Asking,
     controller: usize,
     request: Vec<usize>,
     script: bool,
@@ -137,19 +138,15 @@ struct Waiting {
 }
 static WAITS: Mutex<Option<Waiting>> = Mutex::new(None);
 
-/// Between taking a plugin request and Studio putting the test in its controller, a stop
-/// on the main thread must still see it. Don't hold WAITS across a call into Studio.
+/// Studio replaces the caller's callbacks before marking its controller busy. Keep the
+/// first request's turn even while it waits. A competing refusal can outlast the wait.
 static ASKING: AtomicUsize = AtomicUsize::new(0);
+struct Asking(usize);
 
-fn asking() -> impl Drop {
-    struct Asking;
-    impl Drop for Asking {
-        fn drop(&mut self) {
-            ASKING.fetch_sub(1, Release);
-        }
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let _ = ASKING.compare_exchange(self.0, 0, Release, Relaxed);
     }
-    ASKING.fetch_add(1, AcqRel);
-    Asking
 }
 
 /// The test with a server that a script asked for, until Studio starts the server: it writes the place
@@ -626,37 +623,38 @@ unsafe extern "C-unwind" fn post(to: usize, request: usize) -> usize {
 }
 
 unsafe extern "C-unwind" fn ask(controller: usize, request: usize) {
-    let _asking = asking();
-    // Take over the request before retiring the message. Retries never post another message.
-    let _ = POSTED.try_update(Release, Relaxed, |n| n.checked_sub(1));
     // SAFETY: Studio supplied the controller and the request.
     unsafe {
         let mut calls = CALLS.lock().unwrap();
         let at = calls.iter().position(|c| c.0 == call(request));
         let script = at.map(|at| calls.swap_remove(at));
         drop(calls);
-        if script.is_some_and(|(_, late)| late) {
-            // Nothing else of the driver's test can show in the controller yet.
+        // Claim the turn before retiring the message, so a Stop can always see the start.
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let id = NEXT.fetch_add(1, Relaxed);
+        let taken = !script.is_some_and(|(_, late)| late)
+            && ASKING.compare_exchange(0, id, AcqRel, Relaxed).is_ok();
+        let _ = POSTED.try_update(Release, Relaxed, |n| n.checked_sub(1));
+        if !taken {
+            // Nothing of the first start may show in the controller yet.
             let ask = std::mem::transmute::<usize, Ask>(ASK.load(Relaxed));
             return ask(TAKEN.as_ptr() as usize, request);
         }
-        take(controller, request, script.is_some(), None)
+        take(controller, request, script.is_some(), None, Asking(id))
     }
 }
 
 /// `script`: not the driver's own.
-unsafe fn take(controller: usize, request: usize, script: bool, retry: Option<Instant>) {
+unsafe fn take(
+    controller: usize,
+    request: usize,
+    script: bool,
+    retry: Option<Instant>,
+    asking: Asking,
+) {
     // SAFETY: the engine's own function and arguments. It only looks whether there is a test.
     unsafe {
         let ask = std::mem::transmute::<usize, Ask>(ASK.load(Relaxed));
-        // Studio dispatches starts on different fibers. It replaces the result
-        // callbacks before marking the controller busy, so a second start can
-        // strand the first caller. Use Studio's own refusal during that gap.
-        static TAKING: AtomicBool = AtomicBool::new(false);
-        if TAKING.swap(true, Acquire) {
-            return ask(TAKEN.as_ptr() as usize, request);
-        }
-        let taking = luau::Defer(|| TAKING.store(false, Release));
         let [test, kind] = ASKED.each_ref().map(|a| a.load(Relaxed));
         let test = (controller + test) as *const usize;
         let local = match *((request + kind) as *const u32) {
@@ -665,22 +663,19 @@ unsafe fn take(controller: usize, request: usize, script: bool, retry: Option<In
             _ => None,
         };
         // Studio would keep that test and never start it.
-        if local.is_some() && edit_runs() {
+        if local.is_some() && edit_runs() || *test != 0 {
+            drop(asking);
             return ask(TAKEN.as_ptr() as usize, request);
         }
         // A server started ahead for this request still needs Studio's command,
         // even if Stop has already arrived.
-        if *test != 0 {
-            return ask(controller, request);
-        }
         if local.is_none() && !script && crate::launch::saving_server() {
             HAS_SERVER.store(false, Release);
             return ask(controller, request);
         }
         let end = retry.unwrap_or_else(|| Instant::now() + crate::worker::AFTER_ANOTHER);
-        let mut waits = WAITS.lock().unwrap();
-        if waits.is_some() || Instant::now() >= end {
-            drop(waits);
+        if Instant::now() >= end {
+            drop(asking);
             ask(TAKEN.as_ptr() as usize, request);
         } else if busy()
             || local.is_some()
@@ -695,16 +690,15 @@ unsafe fn take(controller: usize, request: usize, script: bool, retry: Option<In
             ));
             // The kind and one more number are the last in it.
             let words = std::slice::from_raw_parts(request as *const usize, kind / 8 + 1);
-            *waits = Some(Waiting {
+            *WAITS.lock().unwrap() = Some(Waiting {
+                asking,
                 controller,
                 request: words.to_vec(),
                 script,
                 end,
             });
-            drop(taking);
             ask_again(end);
         } else {
-            drop(waits);
             HAS_SERVER.store(false, Release);
             let Some((action, mode)) = local else {
                 if script && LEAVE[0].load(Relaxed) != 0 {
@@ -735,15 +729,16 @@ unsafe fn take(controller: usize, request: usize, script: bool, retry: Option<In
             TEST.store(test as usize, Release);
             // Studio may refuse, or interrupt the task.
             let none = luau::Defer(|| {
-                if *test == 0 {
+                if ASKING.load(Acquire) == asking.0 && *test == 0 {
                     TEST.store(0, Release);
                 }
             });
             ask(controller, request);
             drop(none);
-            if *test == 0 {
+            if ASKING.load(Acquire) != asking.0 || *test == 0 {
                 return;
             }
+            drop(asking);
             crate::worker::follow_start(action);
         }
     }
@@ -792,10 +787,7 @@ fn resume(end: Instant) {
 /// A plugin's start can be queued, on its way to Studio, or accepted but without a
 /// running test yet. The driver thread cannot inspect the controller itself.
 pub(crate) fn waits() -> bool {
-    // A request can move between ASKING and this queue in either direction.
-    let waits = WAITS.lock().unwrap();
-    waits.is_some()
-        || POSTED.load(Acquire) != 0
+    POSTED.load(Acquire) != 0
         || ASKING.load(Acquire) != 0
         || SERVER_TEST.load(Acquire) != 0
         || TEST.load(Acquire) != 0 && !BEGAN.load(Acquire)
@@ -838,7 +830,12 @@ unsafe extern "C-unwind" fn end_test(test: usize, value: *const usize) {
 }
 
 pub(crate) fn on_test_running() {
-    BEGAN.store(true, Release);
+    // The test can even finish before the fiber that started it returns.
+    // Studio itself now knows it has a test and can refuse a second one.
+    let id = ASKING.load(Acquire);
+    if !BEGAN.swap(true, AcqRel) && TEST.load(Acquire) != 0 {
+        let _ = ASKING.compare_exchange(id, 0, Release, Relaxed);
+    }
 }
 
 /// Studio still has the test a plugin asked for.
@@ -1077,11 +1074,10 @@ unsafe extern "C-unwind" fn task(to: *mut usize, from: *mut usize) -> *mut usize
                         frame::local_server_destroyed();
                     }
                 } else {
-                    let _asking = asking();
                     let waits = WAITS.lock().unwrap().take();
                     if let Some(mut w) = waits {
                         let request = w.request.as_mut_ptr() as usize;
-                        take(w.controller, request, w.script, Some(w.end));
+                        take(w.controller, request, w.script, Some(w.end), w.asking);
                     }
                 }
             });

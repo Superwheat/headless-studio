@@ -17,9 +17,9 @@ for _, group in a.pixels do
 	local row = regions[item]
 	if not row then
 		local label = if item == camera then "background" else item:GetFullName()
-		if item:IsA("Part") then label ..= " " .. item.Shape.Name end
+		if item:IsA("Part") then label ..= ", shape: " .. item.Shape.Name end
 		if item:IsA("TextLabel") or item:IsA("TextBox") or item:IsA("TextButton") then
-			label ..= " text: " .. item.Text
+			label ..= ", text: " .. item.Text
 		end
 		row = {name=label, count=0, x=0, y=0, rgb=Vector3.zero}
 		regions[item] = row

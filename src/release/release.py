@@ -46,7 +46,7 @@ def tarred(files):
     out = io.BytesIO()
     with gzip.GzipFile("", "wb", 9, out, 0) as packed, tarfile.open(fileobj=packed, mode="w") as t:
         for name, path in sorted(files.items()):
-            info = tarfile.TarInfo(f"headless-studio/{name}")
+            info = tarfile.TarInfo(f"rodium/{name}")
             if path.is_symlink():
                 info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777; t.addfile(info)
             else:
@@ -98,14 +98,20 @@ def pack(a):
         for path in windows.values():
             if not path.is_file() or path.is_symlink() or not path.stat().st_size:
                 sys.exit(f"missing or invalid Windows file: {path}")
+        # Keep the names that installed copies use to fetch and try updates.
+        # The Mac's prepare.sh creates the old links before that trial.
+        windows["rodium.exe"] = windows.pop("renium-headless.exe")
+        for kit in (linux, apple):
+            kit["rodium"] = kit.pop("renium-headless")
         a.out.mkdir(parents=True)
-        put("headless-studio-windows-x64.zip", zipped(windows, note))
-        put("headless-studio-linux-x64.tar.gz", tarred(linux))
-        put("headless-studio-macos-arm64.tar.gz", tarred(apple))
+        put("rodium-windows-x64.zip", zipped(windows, note))
+        put("rodium-linux-x64.tar.gz", tarred(linux))
+        put("rodium-macos-arm64.tar.gz", tarred(apple))
         for name in ("install.sh", "install.ps1"): put(name, (HERE / name).read_bytes())
         put("programs", zipped({f: a.windows / f for f in PROGRAMS}, note), update=True)
         # Linux gets its programs as that part too. The first of the two sums in package.txt is of everything, here of the rest.
         rest = {name: p for name, p in linux.items() if name != "package.txt" and not name.startswith("app/")}
+        rest["renium-headless"] = rest["rodium"]
         # Append to the archive we hashed instead of compressing Wine twice.
         archive = io.BytesIO(zipped(rest))
         identifier = hashlib.sha256(archive.getbuffer()).hexdigest()[:16]

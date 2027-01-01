@@ -1,4 +1,4 @@
-# Using Headless Studio
+# Using Rodium
 
 Open a place in the real engine, run Edit and Play at normal speed with nothing drawn, and draw a
 frame only when one is asked for. Engine: 0.751.0.7511608.
@@ -11,7 +11,7 @@ Installation, automatic updates and audio recording differ on Windows and Linux.
 
 ## Use
 
-    renium-headless [--sign-in] [--bundle DIR] [--size WxH] [--linger SECONDS] [--trace FILE] [--plugin FILE]... [--no-plugins] [--listen FILE [--idle SECONDS]]
+    rodium [--sign-in] [--bundle DIR] [--size WxH] [--linger SECONDS] [--trace FILE] [--plugin FILE]... [--no-plugins] [--listen FILE [--idle SECONDS]]
 
 It takes one JSON-RPC 2.0 request per line on stdin and answers on stdout (`"jsonrpc":"2.0"` may be left
 out). The same stream is an MCP server, so a script and an agent use one interface. Closing stdin ends
@@ -20,7 +20,7 @@ seconds, it exits with an error. The requested operation may already have finish
 
 The viewport has 1920×1080 pixels, and so has a picture of it, unless `--size` names another size.
 
-Point an MCP client at `renium-headless`. Roblox's separate `StudioMCP.exe` is omitted from the bundle.
+Use `rodium` as the MCP server name and command. Roblox's separate `StudioMCP.exe` is omitted from the bundle.
 With Studio 0.751.0.7511605 on Windows, that program answered `initialize` but listed no tools while a
 headless place was open in a fresh profile.
 
@@ -90,10 +90,10 @@ includes clothing, and `modesty` creates a body to dress separately. This can ta
 more than ten minutes. With `"async":true`, the wait response includes `progress`
 from zero to one when Studio reports it.
 
-Headless Studio enables [animation generation](https://devforum.roblox.com/t/studio-beta-generate-r15-animations-from-a-prompt-plus-optional-r6-motion-rebuilder/4977709)
+Rodium enables [animation generation](https://devforum.roblox.com/t/studio-beta-generate-r15-animations-from-a-prompt-plus-optional-r6-motion-rebuilder/4977709)
 in its prepared engine without changing the desktop Studio profile.
 When the [Prompt-to-Avatar](https://devforum.roblox.com/t/studio-beta-generate-game-characters-with-prompt-to-avatar/4964945)
-beta is off or returns `STAGE_FAILED` or `INTERNAL_ERROR`, Headless Studio uses
+beta is off or returns `STAGE_FAILED` or `INTERNAL_ERROR`, Rodium uses
 Roblox mesh generation and Studio's Avatar Setup.
 This uses mesh generation quota, uploads a private character model and returns
 `"autoSetup":true`. For a reference image, use a single front-facing character with
@@ -156,7 +156,7 @@ Use `area` for an exact area or `query` to rank by matching words.
 `list_roblox_skills` and `get_roblox_skill` (also `list_skills` and `skill`)
 list and read the full guides from Studio's Assistant package and enabled personal
 skills, even before a place opens. Updating from 5.1.0 prepares the full guides
-automatically. If Studio's package has no guides, Headless Studio supplies
+automatically. If Studio's package has no guides, Rodium supplies
 shorter ones. `create_skill` publishes a personal Assistant
 skill with `skill_name`, `skill_description` and a Markdown `skill_body`. To edit
 one, pass its current `skill_name` and any of `new_name`, `new_description` and
@@ -165,12 +165,13 @@ one, pass its current `skill_name` and any of `new_name`, `new_description` and
 through Studio. Keep personal data, credentials and project code out of it.
 
 `subagent` takes `subagent_type`, `description`, `task` and optional `context`.
-It sends the task and selected observations, including relevant script excerpts,
-to Roblox TextGenerator. During a test, `explore` and `playtest` first send
-the task alone to decide whether to read Studio's error log, inspect the
-project or use player input. Only `playtest` can send input. Roblox's quotas
-apply. The model can misunderstand a request. Check the answers and test
-cases. It has up to twelve steps and cannot publish or call another agent.
+It sends the task, description, any context and selected observations,
+including relevant script excerpts, to Roblox TextGenerator. During a test,
+`explore` and `playtest` first use the request to choose between Studio's
+error log, project inspection and player input. If the choice is invalid,
+they ask once more. Only `playtest` can send input. Roblox's quotas apply.
+The model can misunderstand a request. Check the answers and test cases.
+It has up to twelve steps and cannot publish or call another agent.
 
 * `explore` searches instances, properties, attributes and source in the open place.
 * `playtest` can walk, click, type, hold a key for up to ten seconds and
@@ -189,25 +190,32 @@ cases. It has up to twelve steps and cannot publish or call another agent.
   can have side effects. The report includes the results and how to rerun them.
   Only use this in places whose code you trust.
 
-**Where it is.** After the [installation](../README.md#install) the command `renium-headless` works in every new terminal.
+**Where it is.** After the [installation](../README.md#install) the command `rodium` works in every new terminal.
 
 | | Program | Studio, settings and logs |
 |---|---|---|
-| Windows | `%LOCALAPPDATA%\Programs\Headless Studio` | `%LOCALAPPDATA%\ReniumStudio`, and `%LOCALAPPDATA%\Roblox` as for ordinary Studio |
-| Linux | `~/.local/share/headless-studio` | `~/.local/share/renium-studio` |
-| Mac | `~/.headless-studio` | the same folder |
+| Windows | `%LOCALAPPDATA%\Programs\Rodium` | `%LOCALAPPDATA%\ReniumStudio`, and `%LOCALAPPDATA%\Roblox` as for ordinary Studio |
+| Linux | `~/.local/share/rodium` | `~/.local/share/renium-studio` |
+| Mac | `~/.rodium` | the same folder |
 
-An unpacked archive also works where it lies. On Windows keep `renium-headless.exe`, `renium-prep.exe` and
+An unpacked archive also works where it lies. On Windows keep `rodium.exe`, `renium-prep.exe` and
 `renium_backend.dll` together. On the Mac its first start installs it in the folder above.
 
-**First run.** `renium-headless --sign-in` signs you in to Roblox, once ([how](#signing-in-from-a-terminal)). On Windows
-that is the sign-in of ordinary Studio: whoever is signed in there can leave this out. `renium-headless --try` opens a
+**First run.** `rodium --sign-in` signs you in to Roblox, once ([how](#signing-in-from-a-terminal)). On Windows
+that is the sign-in of ordinary Studio: whoever is signed in there can leave this out. `rodium --try` opens a
 temporary empty place and exits, which shows whether everything works. Then try the [example](#an-example).
 The first start prepares a copy of Studio. On Windows and the Mac it takes the installed one if that fits, otherwise,
 and on Linux always, it loads about 600 MB from Roblox.
 
-**Removing it.** End all sessions, delete the folders of the table except `Roblox`, and on Linux and the Mac also the link
-`~/.local/bin/renium-headless`. On Windows the sign-in belongs to ordinary Studio and stays.
+**Earlier installations.** You can keep your scripts and MCP settings. The previous command
+`renium-headless` and the old program paths still work. Running the installer again reuses your
+installation, including your sign-in and Studio files.
+
+**Removing it.** Close all sessions and remove the program and data folders above, except `Roblox`.
+The previous program folder (`%LOCALAPPDATA%\Programs\Headless Studio`, `~/.local/share/headless-studio`
+or `~/.headless-studio`) and the new one can point to the same files. Remove both paths. On Linux and the
+Mac also remove `~/.local/bin/rodium` and `~/.local/bin/renium-headless`. On Windows the sign-in belongs
+to ordinary Studio and stays.
 
 **A new profile each time.** Studio reads Roblox's experiment settings only when it starts, from the
 file its last session left, `AppData/Local/Roblox/ClientSettings/StudioIxpSettings.json` in the
@@ -221,12 +229,18 @@ It prepares its copy of Studio on first use and after updates. That takes about
 a minute, longer when Studio has to be fetched first: `open` waits for it, and its `timeout` counts from
 then on. Meanwhile `status` answers `{"preparing":"…"}` with a sentence that says how far it is, which also
 goes to stderr. It answers with such a sentence until the engine has signed in, too (on the Mac until the place is there or
-Studio waits for a sign-in): before that a fresh one can take its place, and `processes` names only the engine that stays. Headless Studio also [updates itself](updates.md). The newest build that has opened a place
+Studio waits for a sign-in): before that a fresh one can take its place, and `processes` names only the engine that stays. Rodium also [updates itself](updates.md). The newest build that has opened a place
 goes on in place of the one that was started, with the same options, stdin, stdout and exit code; the one that
 was started waits for its end. A newer Studio is made ready in the background while a place is open, for the
 next start. If preparation failed, the next `open` reports a warning in `output`. If support is partial,
 `open` reports it there too and Windows and Linux list the `missing` rules in `status`.
 When Roblox refuses the copy, `open` gets a newer one first, also on the Mac, and that can take minutes.
+
+`status.headless` and MCP's `serverInfo.version` give the running Rodium release, or `source`
+for an unnumbered build. `status.engine` is the Roblox Studio version. If a newer version of Rodium is
+installed, `status.headless_update` gives its version. The next tool reply other than `status` mentions
+the update once, with one reminder on the first failure. Look for `update` in the result, a note in
+the error message or a separate text block in MCP. Save your work before restarting Rodium.
 
 `--bundle DIR` names a prepared engine instead, whose `WebView2Loader.dll` must be the matching
 `renium_backend.dll`. In a test release, the program in `bin` picks the highest four-part version
@@ -254,8 +268,8 @@ start a test with two clients, read the ball's height on the server and a client
 
 In that folder run the first of these commands in Windows PowerShell, or the second in cmd, on Linux and on the Mac:
 
-    Get-Content example.jsonl | renium-headless
-    renium-headless < example.jsonl
+    Get-Content example.jsonl | rodium
+    rodium < example.jsonl
 
 Request 5 returns the player count and the ball’s height on the server. The ball can still
 be falling on the second client. Request 6 waits for it there before request 7 reads the
@@ -287,7 +301,7 @@ player’s name and the height. These replies came from a Linux run with paths s
 | `wait` | Some `seconds`, or `until` a Luau expression is true. |
 | `capture` | A PNG of the viewport at any size, up to 16384 pixels on a side, once Studio has finished loading the view. Check `loaded` before using the picture. While a device is simulated (`StudioDeviceSimulatorService`), it is that device's screen, in its own size, or smaller to fit into the one asked for. Several can run at once, also beside a `draw`: they share its frames, so all have the size of the first, which the answer names. `frames` and `fps` make a recording, `NAME-00000.png` and so on; with `"sound":true` also `NAME.wav`, what this process played from the first picture to the last. The answer names it as `sound`. A file has its name only when it is whole, and its time is when its frame was drawn; that of the sound is when it begins. For another view in Edit set the `Focus` of the camera with its `CFrame`: with the `CFrame` alone Studio turns it back. `linger` is how many seconds to keep the renderer afterwards. It defaults to `--linger`. When a separate server starts, Edit releases its idle renderer. The next picture of Edit starts it again. When a test ends, its renderer stays at most ten more seconds. The first picture of a big game can take seconds. For quick pictures during a test, take one at the start with a `linger` long enough to reach the next one. |
 | `draw` | Draws every frame, as for a person, and keeps none: until everything on view is loaded and then for `seconds` (0 if not given), or until `finish`. The answer has `frames`, how many were drawn after it was loaded, and `loaded`. For measuring what a game costs to draw. `linger` as in a `capture`. |
-| `adapter` | Says what the engine draws with: `{"name":"NVIDIA GeForce RTX 3060","graphics_card":true}`; `graphics_card` is false where the processor draws, as with llvmpipe or Windows' own. Takes no picture and needs no open place. The query accepts a `timeout` in seconds and defaults to 60. `renium-headless --adapter` prints the same. |
+| `adapter` | Says what the engine draws with: `{"name":"NVIDIA GeForce RTX 3060","graphics_card":true}`; `graphics_card` is false where the processor draws, as with llvmpipe or Windows' own. Takes no picture and needs no open place. The query accepts a `timeout` in seconds and defaults to 60. `rodium --adapter` prints the same. |
 | `finish` | Ends a recording or a `draw` with one more frame; its own answer then says how many there are. That of a side of a test also ends with the test, and is an error if no picture was taken by then. `on` as in the `capture`, or none for all; `"of":"draw"` or `"of":"capture"` ends only those. |
 | `input` | Keys, text, mouse, touch, a gamepad, Studio's simulated controllers and the hands and head of its simulated headset, for the test's client, or for `on`. The first mouse event brings up the game's pointer. After touch, moving the mouse brings it back. With `panel` the events go to a plugin's panel, and with `on` `edit` to the edited place's 3D view, as for a plugin's tool. Studio's panels know no touch, so a finger there is the left mouse button, one at a time. |
 | `look` | What a plugin's `panel` shows, or without one the 3D view: what plugins show over it, and in a test the player's screen. `{"shows":[{"class":"TextButton","name":"Go","text":"Connect","at":[331,344],"size":[97,34]}]}` has every text, button and text box in view, with the pixel in its middle; an empty text box has its `placeholder`. Of a letter that a script cut in two there is `�`. What lies on a part or over one in the world is not in it. |
@@ -510,8 +524,8 @@ closed script even with that option.
 ### Signing in from a terminal
 
 When nobody is signed in, `open` fails and says so. If Roblox rejects a saved sign-in, run
-`renium-headless --sign-in` and reopen the place. Studio can renew a sign-in successfully and still
-get a 401 when it checks who is signed in. If Studio then needs a new login, Headless reports the
+`rodium --sign-in` and reopen the place. Studio can renew a sign-in successfully and still
+get a 401 when it checks who is signed in. If Studio then needs a new login, Rodium reports the
 rejection without restarting Studio. A 401 for a particular place or version alone does not mean this.
 
 Roblox can end the Studio sign-ins on an account's other computers when somebody signs in on a new one.
@@ -525,7 +539,7 @@ within its `timeout` ([without a connection](#without-a-connection-on-a-bad-one-
 An open that times out can leave a starting engine running briefly. It waits up to 46 seconds for an in-flight sign-in to finish before exiting.
 Forcing it to quit meanwhile loses nothing, see [below](#beside-other-studios-and-when-it-is-killed).
 
-`renium-headless --sign-in` opens a local empty place in a second Studio process
+`rodium --sign-in` opens a local empty place in a second Studio process
 to check that the saved session works before it reports success.
 On the [Mac](mac.md), follow the Roblox prompt in your browser.
 On Windows and Linux it offers two ways to sign in and ends with your name. No password is typed in the terminal.
@@ -534,7 +548,7 @@ On Windows and Linux it offers two ways to sign in and ends with your name. No p
   in a browser at <https://www.roblox.com/crossdevicelogin/ConfirmCode>. A new one is printed when the old one is
   used up. Roblox takes it only from a device nearby. Studio itself has a code on some computers only; on the
   others it comes from Roblox's own page, which needs Microsoft's WebView2 (part of Windows 11, not of our Wine) and
-  opens without a window. Headless Studio presses the page's button for the code and reads the code, nothing else.
+  opens without a window. Rodium presses the page's button for the code and reads the code, nothing else.
 - **From anywhere else: an address.** For a rented computer, for example. Open a new tab in any browser, press F12 and
   choose Network, then open the address there and sign in. If the browser asks to open Roblox Studio, cancel. The last
   request named `authorizations` has a response with a link for Studio, `roblox-studio-auth:/?code=…`. Copy it, or the
@@ -654,7 +668,7 @@ A plugin compared 73 operations in Edit and on both sides of a test with ordinar
 The window's size and scale and some timings differed. The Solo server creates `PluginManagementService` at startup, so a plugin using
 `FindService` can see it earlier than in ordinary Studio.
 
-Headless keeps Studio's view selector so plugins can find `ViewSelectorScreenGui` in `CoreGui` and replace its controls.
+Rodium keeps Studio's view selector so plugins can find `ViewSelectorScreenGui` in `CoreGui` and replace its controls.
 Some other Studio panels are left out. In Edit the comparison found about 20 fewer `FoundationLocalization…` tables
 and 20 fewer `FoundationStyleSheets…` folders in `CoreGui`. `ImageLoader`, `LightGuides` and some panel tags in
 `CollectionService:GetAllTags()` were absent. A plugin's own objects, its settings and what it finds in the place were the same.
@@ -664,7 +678,7 @@ and 20 fewer `FoundationStyleSheets…` folders in `CoreGui`. `ImageLoader`, `Li
 With `--listen FILE` the requests come over a port of this computer instead of stdin, from programs that
 come and go, several at once if they like. This is the contract with `rbx`:
 
-    renium-headless --listen C:\path\to\port.json --idle 600 --plugin C:\path\to\Renium.rbxm
+    rodium --listen C:\path\to\port.json --idle 600 --plugin C:\path\to\Renium.rbxm
 
 - On Linux the launcher starts the listener before the first Studio download. Call `status` for progress.
   As soon as the port is ready, `FILE` holds `{"port":…,"token":"…","pid":…}` and only the user
@@ -725,7 +739,7 @@ engines on one Windows with 60 processors and nothing else to do, 28 December:
 | The pictures of these 30 tests | half within 5.3 s, the last after 8.3 s |
 
 Editors opening together also waited for each other while Qt asked Windows about themes and letter widths.
-Headless uses Qt's built-in style (`QT_STYLE_OVERRIDE=Fusion`) for hidden Windows controls. It keeps Windows'
+Rodium uses Qt's built-in style (`QT_STYLE_OVERRIDE=Fusion`) for hidden Windows controls. It keeps Windows'
 font measurements, which affect the size of floating panels. Of the first 1,500 requests for a glyph's width,
 1,465 repeated a previous one. Qt can now reuse an answer for the same glyph, font and device context within
 one clock tick (`fonts`). Studio draws the panels and viewport itself.
@@ -738,7 +752,7 @@ In a headless multiplayer test, the server and players let hidden Qt widgets inh
 application style. This saves formatting the command bar at startup. Its script document stays available.
 Set `RENIUM_ENGINE_OFF=player-styles` to compare.
 
-Headless gives the viewport a native window and leaves its parents as Qt widgets. In 38 openings
+Rodium gives the viewport a native window and leaves its parents as Qt widgets. In 38 openings
 each way on Windows Server this cut calls to `CreateWindowExW` from 40 to 30 per editor.
 Set `RENIUM_ENGINE_OFF=child-windows` to compare.
 
@@ -753,7 +767,7 @@ each look, each window message and each packet between a test's client and its s
 tests filled it, and then every engine waited. Requests to it, one player, a web request open, Studio's way with
 `RENIUM_ENGINE_OFF=web-wait,loopback,debug-text,in-front,registry-keys` and headless as it is, the same build on 28 December:
 
-| | Studio's way | Headless |
+| | Studio's way | Rodium |
 |---|---|---|
 | Open a small place, in all | 60,950 | 35,800 |
 | Start a test, in all | 52,100 | 9,600 |
@@ -928,10 +942,10 @@ on their way and one takes longer than two seconds, they come over up to 32. Wit
 come after three minutes. A single big file still has one connection. To compare, set
 `RENIUM_ENGINE_OFF=file-connections` on Windows or Linux.
 
-**A proxy.** Headless uses the one in `HTTPS_PROXY` or `ALL_PROXY`, `http://` or `socks5h://`, with
+**A proxy.** Rodium uses the one in `HTTPS_PROXY` or `ALL_PROXY`, `http://` or `socks5h://`, with
 `NO_PROXY` for the exceptions, and `NAME:PASSWORD@` before its address when it asks for them (Basic). On Windows
 and the Mac it also takes the one from the system's settings, with a setup script (PAC) too, when Roblox cannot
-be reached without it. On Windows that can be one that only the network announces (WPAD). Headless looks for it once
+be reached without it. On Windows that can be one that only the network announces (WPAD). Rodium looks for it once
 Roblox does not answer, unless the settings forbid it, and starts Studio again with it.
 Ordinary Studio knows only the variables, and no password. When the proxy refuses, `open` says what it
 answered. The way is chosen when an engine starts, so after switching a proxy on or off open the place again.
@@ -1091,7 +1105,7 @@ Switching Team Create off opens the last version too, so what changed is saved f
 start of the last session waits for the rest of them.
 Roblox can switch it off without ending a session that has only just begun, and ordinary Studio then stays in that
 session. On Windows and Linux headless notices this after some 8 s and opens the place again itself.
-Headless compares the version that a new session began with to the version history. If the session lacks
+Rodium compares the version that a new session began with to the version history. If the session lacks
 the newest one, and only you can edit the place, it leaves the session, restores that version, waits and joins again. That takes
 about 40 s, and the output tells of it; the published version stays the same. If this cannot work within the time that
 `open` has, the error names the version to restore. In a place of a group, or one that somebody else has the right to
@@ -1158,7 +1172,7 @@ Without this rule 10 GB were given in 30 seconds, nothing stayed free, and the e
 
 **The disk.** A script that prints 300 lines in every frame writes 5 GB an hour into the engine's log. An engine whose log is
 larger than what is left on that disk, or than 10 GB, ends in the same way (from 1 GB on). The log goes with the engine; when
-`renium-headless` itself was killed, the next one that starts takes it away.
+`rodium` itself was killed, the next one that starts takes it away.
 
 **The processors.** A game can keep all of them busy without end. While an engine and its test take more than half of the
 processors, looked at every ten seconds, they run at a lower priority, and other programs come first. Measured on Windows 10 with
@@ -1187,7 +1201,7 @@ their own place, with their own client. Two things are shared, and both are take
 
 - The saved sign-in. It lasts 15 minutes, and renewing it ends the one before. While it has more than two minutes
   left, every start and every engine of a test takes it as it is, all at the same time. With less, they take turns
-  through a named mutex that all engines of Headless Studio share: the first renews it, and the others go on at once.
+  through a named mutex that all engines of Rodium share: the first renews it, and the others go on at once.
   Roblox takes one renewal per account at a time. When another computer with the same account renews in that moment,
   headless is refused and tries again some seconds later.
   An engine that ends in the middle of a renewal loses nothing either, on Windows and Linux.
@@ -1218,11 +1232,11 @@ opened places it kept two processors busy without a pause and no program could o
 made in the other station left nothing behind. Where Windows refuses that station, the desktop is made as before.
 
 **Beside a normal Studio.** Read in the engine's code, not run. While both run, they renew the sign-in under a
-mutex of Studio's own; the one that has to wait takes the new one from the other. Headless can not sign
+mutex of Studio's own; the one that has to wait takes the new one from the other. Rodium can not sign
 anybody out: its sign-out does nothing, and the saved sign-in can not be deleted by it. A normal Studio in which rbx
 works takes the same turns as headless.
-When another Studio renews at the same time, Headless can retry a refused renewal once.
-If Roblox rejects the saved user and Studio asks for a new sign-in, Headless reports it right away.
+When another Studio renews at the same time, Rodium can retry a refused renewal once.
+If Roblox rejects the saved user and Studio asks for a new sign-in, Rodium reports it right away.
 
 **Losing the connection.** The open place stays usable, see
 [without a connection](#without-a-connection-on-a-bad-one-and-behind-a-proxy). Keep a local copy, since nothing can be
@@ -1246,7 +1260,7 @@ when the settings of its crash reporter (`logs\crashes\settings.dat`) are held; 
 Tests with a server and two players started one after the other all the time, and no engine ended.
 
 **No space during a save.** On Windows, Wine and the Mac we made the write fail with a disk-full error after
-4 KiB. The old file was unchanged. Headless removed the incomplete new file and could save elsewhere.
+4 KiB. The old file was unchanged. Rodium removed the incomplete new file and could save elsewhere.
 We also filled a Windows NTFS volume to zero free bytes. Save and Save As reported the lack of
 space, the original was unchanged and `unsaved` stayed true. Keep the session open and retry
 `save` after freeing space or give it a `path` on another drive.
@@ -1271,7 +1285,7 @@ and 581 models. The headless editor now saves each copy in full by default
 Saving an existing file in full preserves any duplicates already in the scene.
 
 **A package version that Roblox does not give out.** Ordinary Studio 0.751 ends when
-`PackageUIService:SetPackageVersion` asks for one, as `rbx pu` does. Headless goes on, and the caller gets the failure and Studio's reason, such as `Set package version error: Request Failed`.
+`PackageUIService:SetPackageVersion` asks for one, as `rbx pu` does. Rodium goes on, and the caller gets the failure and Studio's reason, such as `Set package version error: Request Failed`.
 Roblox's own words for it are a warning in the output just before.
 
 **Closing a place just after opening it.** Studio checks whether the place needs a Lighting update.
@@ -1295,12 +1309,16 @@ renew their lists, and 48 such rounds in Run and Solo went through.
 still ran after the object it was for had been deleted. The second request to end could then crash a server at the
 very end of a test. On Windows and Linux such a late task is dropped.
 
+**A Stop before a script hears what it asked for.** A script can ask to be told when stored data has been read, and
+Studio tells it in a later task. If a Stop had destroyed the script by then, Studio 0.751 ended, together with the
+place in Edit. Now only that task ends, and those after it still run.
+
 **A `SoundService.DistanceFactor` that is far too large.** Studio works out how a sound's pitch changes with its
 movement from the speed of sound in studs, and that overflows from about 1e36 up. The mixer then read far outside the
 sound and Studio ended, in Solo together with the place in Edit. On Windows and Linux the sound keeps its pitch
 instead.
 
-**If `renium-headless` is ended from outside.** On Windows and Wine, what was not saved of a place is then
+**If `rodium` is ended from outside.** On Windows and Wine, what was not saved of a place is then
 told by the next `open` of the same place: its answer has `"recovered":[{"copy":…,"age":…}]`, with one entry
 for each session that was ended, the path of the copy, and how many seconds ago it was made. The copy lies
 beside the port's `FILE`, or in the temporary folder without `--listen`. It is told once.
@@ -1349,7 +1367,7 @@ A copy is called after its place. A name of more than 100 characters is shortene
 With `--listen FILE`, open the `copy` named in `FILE.recovered` and check its contents before saving.
 The `age` is in seconds. When Studio crashes, edits since the last complete copy can be lost.
 
-**When only `renium-headless` is killed,** the editor still saves every edit that was not saved, writes
+**When only `rodium` is killed,** the editor still saves every edit that was not saved, writes
 `FILE.recovered` itself and ends. A small place takes a few tenths of a second, one of 60,000 parts one to three. The copy
 is in `%TEMP%\renium-headless-<driver PID>-*\AutoSaves` (Wine's Windows temporary folder on Linux), and beside the
 place as `NAME.recovered.rbxl` if that disk is full. On the Mac it is `Renium_0.rbxl` in
@@ -1389,7 +1407,7 @@ view's size, runs PreRender, RenderStepped, BindToRenderStep and the camera, the
 `renderPerform`. Without any view it returns before the render step, so the step needs a view, but not
 a renderer.
 
-- Studio makes its view in one function. Headless, it returns a stand-in with the view's 69 virtual
+- Studio makes its view in one function. Rodium, it returns a stand-in with the view's 69 virtual
   methods that draws nothing. The stand-in writes what `renderPrepare` leaves for scripts to read:
   the viewport size, the UI root's size and insets and `NearPlaneZ`. In Edit the size is there from the
   moment the stand-in gets its DataModel, so a plugin's first line reads it. In a test it comes with the first
@@ -1405,7 +1423,7 @@ a renderer.
   second, and an answer from far away takes longer. Even with the files on disk, a large place
   can need thousands of asset locations for the first picture. On Windows and Linux the headless
   editor asks for three batches at a time. `RENIUM_ENGINE_OFF=asset-batches` leaves Studio's default in place.
-- Headless leaves the MaterialVariant alpha mode beta up to the user's settings. Studio 0.751
+- Rodium leaves the MaterialVariant alpha mode beta up to the user's settings. Studio 0.751
   also enables it at random in 5% of engines. That changes how Overlay looks and makes Studio
   rebuild saved texture packs. On Windows and Linux, `RENIUM_ENGINE_OFF=material-packs` restores
   that random choice.
@@ -1416,7 +1434,7 @@ a renderer.
   angle and crash it while drawing. When the property change signal arrives, headless restores
   the last finite angle it saw, or 70 degrees if the camera was already invalid when selected.
 - A style rule for a class and a tag, such as `Frame >> .a`, within a rule for a pseudo element, such as `::UICorner`,
-  ends ordinary Studio as soon as an interface uses the sheet. Headless passes over that inner rule, which can match
+  ends ordinary Studio as soon as an interface uses the sheet. Rodium passes over that inner rule, which can match
   nothing (`headless.rs`, `style_parts`; on the Mac `view.mm`, `nextPart`).
 - On Windows and Linux, the engine fills each run of identical terrain cells in one pass and checks
   rows of 32 cells in groups of four. It copies a contiguous grid in one pass and enters the
@@ -1754,7 +1772,7 @@ a renderer.
   table now doubles, and that step takes 13 to 18. What is left grows with the number of pairs: about 12 µs and 5 to
   7 KB for each, which is the engine's own work (`pools.rs`, `RENIUM_ENGINE_OFF=pairs`).
 - On Windows and Linux, a server watches seven mouse and drag events per GUI object and six more per button,
-  even in storage. Headless now lets Studio install each watcher as the first listener connects. A listener
+  even in storage. Rodium now lets Studio install each watcher as the first listener connects. A listener
   already present when the object enters the game takes the usual path. In Game A on Linux, live signal
   allocations fell from 68.2 to 41.4 MiB in Solo and from 62.4 to 23.3 MiB on the server with two players.
   Separate clients are unchanged (`gui_events.rs`, `RENIUM_ENGINE_OFF=gui-events`).
@@ -1830,7 +1848,7 @@ a renderer.
   All twenty readings with the trim were 518 to 540 MiB. Drawing still peaked at 1,448 MiB.
 - Studio drops a mouse button's press within 16 ms of its last, in any window or test of the process, which its
   releases don't show. A script that clicked once a frame lost a third of them, and of 80 clicks in one frame one
-  was left. Headless takes them all. The setting is `FIntCLI20390_2`.
+  was left. Rodium takes them all. The setting is `FIntCLI20390_2`.
 - After touch, `VirtualInputManager` moves the cursor but leaves the game in touch mode. A move in the
   game goes through `VirtualInput:SendMousePosition` instead. For targets where Studio refuses that call,
   `VirtualInputManager` still moves the cursor. The first mouse event turns off `HideCursorForNonMouseUsers`.
@@ -1853,23 +1871,23 @@ a renderer.
 - Studio checks scripts for a plugin that calls `ScriptEditorService:RegisterScriptAnalysisCallback`,
   including unopened scripts in Edit. Only the DataModel with a listener needs those checks. After the
   last callback is deregistered, headless skips them again.
-- `renium-headless` and its test processes set `RENIUM_NO_SHELL`. They leave the game's tree alone
+- `rodium` and its test processes set `RENIUM_NO_SHELL`. They leave the game's tree alone
   instead of following each change for Explorer and Properties. Edit still tracks unsaved changes and
   sounds. In a solo test under Wine, creating 36,000 IntValues on the client, changing each four times,
   reparenting and destroying them took 0.52 and 0.54 s of engine CPU, down from 1.05 and 1.07 s.
-- Headless Studio skips building sample instances for the Insert Object menu. Scripts and
+- Rodium skips building sample instances for the Insert Object menu. Scripts and
   plugins can still create those classes. On an empty place under Wine this saved 3.1 MiB of private
   memory in Edit (three starts each with and without `RENIUM_ENGINE_OFF=insert-object-menu`).
 - Studio also leaves the Insert Service dialog empty when the DataModel changes. This avoids walking
   the class tree and looking up metadata for the list at each Play and Stop. Set
   `RENIUM_ENGINE_OFF=insert-service-dialog` to restore the list for comparison.
 - Each solo test connects two click handlers to Studio's hidden Team Create status button. The button
-  outlives each test. Headless releases those handlers and their weak queue references immediately
+  outlives each test. Rodium releases those handlers and their weak queue references immediately
   (`RENIUM_ENGINE_OFF=connection-indicator` restores them).
-- Headless releases the typesetter's shaping buffer and both glyph arrays when its last owner goes
+- Rodium releases the typesetter's shaping buffer and both glyph arrays when its last owner goes
   away. An empty test left 3,416 bytes of these allocations behind. Longer text grows both arrays.
   Set `RENIUM_ENGINE_OFF=typesetter` to compare.
-- When a label uses `TextScaled`, Studio tries several sizes of the same text. Headless reuses the font
+- When a label uses `TextScaled`, Studio tries several sizes of the same text. Rodium reuses the font
   it found for a single character while fitting that label. It can also reuse a single
   font run that covers the whole label with one grapheme per code point. Studio still shapes each
   size. The next layout looks up fonts afresh, including any that have just arrived. Compare with
@@ -1973,13 +1991,13 @@ These are engine totals from one run per system, ten seconds after the last Open
 | Three tests with two players each | 6,812 | 5,383 | 6,677 |
 
 Studio can clear a 240 MiB texture for local shadows and never draw to it or read it. On software renderers,
-Headless keeps the clear color until the first draw or read, then creates the full texture. The scene
+Rodium keeps the clear color until the first draw or read, then creates the full texture. The scene
 still draws and reports its triangle and draw call counts. The table measures this change alone. Before
 it, the last row took 7,220 MiB of private memory on Windows and 7,143 MiB proportional on Linux. Asset
 downloads varied between runs.
 
 With only Game D open, Linux proportional memory at ten seconds fell from 1,519 to 1,258 MiB in Solo
-and from 3,027 to 2,561 MiB with two players, averaged over two runs per build. Headless also defers a
+and from 3,027 to 2,561 MiB with two players, averaged over two runs per build. Rodium also defers a
 33 MiB texture used with the atlas. In two more comparisons, one in each order, this reduced the shared
 memory portion of Linux PSS by a further 36 MiB in Solo and 65 MiB with two players.
 
@@ -2007,9 +2025,9 @@ memory in MB. The normal app's own window adds about 97 / 104 / 55 to its row.
 |---|---|---|
 | Normal Studio | 2,710 / 1,945 / 524 | 3,372 / 2,510 / 568 |
 | Normal app, engine process | 731 / 546 / 155 | 1,673 / 1,172 / 450 |
-| Headless | 302 / 363 / 0 | 904 / 946 / 0 |
-| Headless, renderer in use | 1,055 / 776 / 159 | 1,457 / 1,171 / 236 |
-| Headless, renderer released again | 592 / 618 / 11 | |
+| Rodium | 302 / 363 / 0 | 904 / 946 / 0 |
+| Rodium, renderer in use | 1,055 / 776 / 159 | 1,457 / 1,171 / 236 |
+| Rodium, renderer released again | 592 / 618 / 11 | |
 
 The last rows above are from before the script analysis went. What each saving brings by itself, in a place with
 300 parts, terrain, water, a walking figure and an interface, on Linux under Wine without a graphics card: the engine's own memory
@@ -2115,7 +2133,7 @@ steps. Masses, centres of mass, inertias and materials are the same everywhere.
 **Stages with more than one result.** With equal frames seven stages come out in one of a few ways, in normal Studio
 too. Several of them change together from one run to the next, so one thing decides, set anew at each start; probably
 the order in which the engine takes its bodies. It is not the release step nor the lengths of the frames. The app does
-the same: on a second machine the rarer results came in 3 of its 6 recordings and in 1 of 9 of headless. Headless has
+the same: on a second machine the rarer results came in 3 of its 6 recordings and in 1 of 9 of headless. Rodium has
 given Studio's own result in every one of them but `hills`; the others it gave did not show in Studio's two recordings.
 
 | Stage | Parts from step | How far apart | Seen |
@@ -2133,7 +2151,7 @@ either: the characters, `Motor`, `Motor6D`, `ControllerManager`, `wall and ball`
 `massless and root priority`, was a real difference and is none any more: when two welded parts are let go one after the
 other, their rotation differed in the last digit (0.00000003 rad). Studio's renderer reads the place of a part it shows at
 that moment, and the engine then works the place out from the part joined to it; without a renderer it did so later.
-Headless now reads it at the same moments, for the same parts; the parts of characters are not among them, the renderer
+Rodium now reads it at the same moments, for the same parts; the parts of characters are not among them, the renderer
 reads those later. 59 such pairs in Run (shapes, materials, meshes, inside characters, new ones and old ones) are the same
 to the last bit with Studio's renderer drawing and without it, and so are 27 of them in a Solo test, on its server while the
 client is on view and on the client. Without this 21 of those 27 differ in Run.
@@ -2270,5 +2288,5 @@ as well. Own memory in MB; processor in percent of one core, with the threads th
 
 | | Edit | Play | After Stop | Steps a second in Play |
 |---|---|---|---|---|
-| Headless | 196; 0 / 0 | 663; 0 / 20 to 35 | 283; 0 / 3 | 60 |
+| Rodium | 196; 0 / 0 | 663; 0 / 20 to 35 | 283; 0 / 3 | 60 |
 | Normal Studio | 2,388; 459 / 82 | 3,064; 611 / 91 | 2,741; 660 / 79 | 30 |

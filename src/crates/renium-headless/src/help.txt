@@ -1,4 +1,4 @@
-renium-headless [OPTION]...
+rodium [OPTION]...
 
 Opens places in Roblox Studio's own engine, without a window. It takes one JSON-RPC request per line
 on stdin and answers on stdout. The same stream is an MCP server.
@@ -17,4 +17,4 @@ on stdin and answers on stdout. The same stream is an MCP server.
   --version          say which release this is
   --help             this text
 
-All requests: https://github.com/Superwheat/headless-studio/blob/main/docs/HEADLESS.md
+All requests: https://github.com/Superwheat/rodium/blob/main/docs/HEADLESS.md

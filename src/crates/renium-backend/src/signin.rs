@@ -221,7 +221,7 @@ impl Gate {
         } else if crate::fs::isolate_dir().is_some() {
             trace::fault(
                 code::START,
-                "Headless Studio could not use the shared sign-in. Try again.",
+                "Rodium could not use the shared sign-in. Try again.",
             );
         }
     }

@@ -197,7 +197,7 @@ impl Session {
         if manuals.is_empty() {
             for (id, body) in fallback {
                 let desc = body.lines().next().unwrap_or(id);
-                available.insert(id.into(), ("Headless Studio", desc, Some(body)));
+                available.insert(id.into(), ("Rodium", desc, Some(body)));
             }
         }
         if let Some(assets) = profile["assets"].as_object() {

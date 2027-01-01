@@ -99,7 +99,7 @@ setup() { rm -rf $R/b/src; into src "$H"/../{Cargo.toml,Cargo.lock,studio.txt,cr
 package() { E=$R/b/renium-engine; rm -rf $E; mkdir -p $E/{app,lib,windows,licenses/wine}
   cp -r $WORK/wine-root/b/out/wine $E/wine; chown -R 0:0 $E/wine
   tar xzf $WORK/dl/dxvk.tar.gz -C $E/windows --strip-components=2 --wildcards '*/x64/*.dll'; cp $R/b/out/{d3d11,dxgi,dcomp,icuuc,encoders}.dll $E/windows/; cp "$H/windows.reg" $E/windows/renium.reg; cp -r $R/b/out/fonts $E/fonts
-  cp "$APP"/{renium-headless.exe,renium_backend.dll} $E/app/; for f in build.txt libraries.txt; do [ ! -e "$APP/$f" ] || cp "$APP/$f" $E/app/; done; cp "$H/../crates/renium-headless/src/help.txt" $E/lib/; cp "$H/../../LICENSE" $E/; install -m 755 "$H/renium-headless.sh" $E/renium-headless
+  cp "$APP"/{renium-headless.exe,renium_backend.dll} $E/app/; for f in build.txt libraries.txt; do [ ! -e "$APP/$f" ] || cp "$APP/$f" $E/app/; done; cp "$H/../crates/renium-headless/src/help.txt" $E/lib/; cp "$H/../../LICENSE" $E/; install -m 755 "$H/renium-headless.sh" $E/renium-headless; ln -s renium-headless $E/rodium
   cp $R/b/out/{renium-setup,renium-prep} $E/lib/; cp $R/b/out/lavapipe-headless.so $E/lib/lavapipe.so; echo '{"file_format_version": "1.0.0", "ICD": {"library_path": "./lavapipe.so", "api_version": "1.4.0"}}' > $E/lib/lavapipe.json
   cp "$H"/licenses/* $R/usr/share/common-licenses/Apache-2.0 $R/b/out/{rust,driver}-libraries.txt $E/licenses/; cp $R/b/mesa/docs/license.rst $E/licenses/Mesa.txt; cp "$H"/patches/wine/*.patch "$H"/wine/{parts.txt,maths.{sh,c,py},host.c,engine.sh} $WORK/wine-root/b/out/FTL.TXT $E/licenses/wine/; chmod -R a+rX $E
   into parts "$H/wine/parts.py"

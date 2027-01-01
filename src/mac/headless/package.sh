@@ -17,7 +17,7 @@ cargo build --release --locked -p renium-headless
 release=$(cd "${CARGO_TARGET_DIR:-target}/release" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/renium-headless.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-kit="$work/renium-headless-mac"
+kit="$work/rodium"
 mkdir -p "$kit/python/bin" "$kit/python/lib/python3.13/lib-dynload"
 
 # Only the standalone interpreter and the standard library used during preparation.
@@ -38,6 +38,7 @@ cp "$p"/lib-dynload/{_blake2,_csv,_json,_posixsubprocess,_struct,fcntl,grp,math,
 
 cd "$here"
 cp prepare.sh studio studio.sb layout.py layout.txt studio.txt pages.py fixups.py texts.py "$release/renium-headless" "$kit/"
+ln -s renium-headless "$kit/rodium"
 chmod +x "$kit"/{prepare.sh,studio}
 cp ../../../LICENSE "$kit/"
 (cd ../.. && python3 release/libraries.py aarch64-apple-darwin renium-headless) > "$kit/libraries.txt"
@@ -50,7 +51,7 @@ cat > "$login/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
     <key>CFBundleExecutable</key><string>SignIn</string>
     <key>CFBundleIdentifier</key><string>studio.renium.signin</string>
-    <key>CFBundleName</key><string>Headless Studio</string>
+    <key>CFBundleName</key><string>Rodium</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSUIElement</key><true/>
 </dict></plist>
@@ -60,5 +61,5 @@ codesign --force --sign - "$kit/SignIn.app"
 uuidgen > "$kit/release"
 [[ -z ${BUILD:-} ]] || echo "$BUILD" > "$kit/build.txt"
 archive=renium-headless-mac-arm64.tar.gz
-COPYFILE_DISABLE=1 tar -czf "$work/$archive" -C "$work" renium-headless-mac
+COPYFILE_DISABLE=1 tar -czf "$work/$archive" -C "$work" rodium
 mv "$work/$archive" "$release/$archive"

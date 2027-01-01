@@ -290,7 +290,7 @@ pub fn asset(job: &Value, on: &str) -> Result<(Value, String), String> {
         _ => {
             let kind = if kind.is_empty() { "something" } else { kind };
             return Err(format!(
-                "a plugin wants to put {kind} on Roblox that Headless Studio cannot upload yet; nothing was saved"
+                "a plugin wants to put {kind} on Roblox that Rodium cannot upload yet; nothing was saved"
             ));
         }
     };

@@ -683,9 +683,9 @@ enum LoginFailure {
 impl LoginFailure {
     fn message(self, test: bool) -> &'static str {
         match self {
-            Self::SignedOut => "Mac Studio is signed out. Run renium-headless --sign-in.",
+            Self::SignedOut => "Mac Studio is signed out. Run rodium --sign-in.",
             Self::Rejected => {
-                "Mac Studio is signed out. Roblox rejected the saved sign-in. Run renium-headless --sign-in."
+                "Mac Studio is signed out. Roblox rejected the saved sign-in. Run rodium --sign-in."
             }
             Self::Unanswered if test => NO_TEST,
             Self::Unanswered => {
@@ -1529,7 +1529,7 @@ service:SetAttribute("ReniumClosed", nil)
                         let _ = tx.send(Ok(Ready::Place));
                     } else if s == "ReniumAdapted" {
                         let _ = tx.send(Ok(Ready::Adapted));
-                    } else if s.contains("Headless Studio could not reach its local process") {
+                    } else if s.contains("Rodium could not reach its local process") {
                         let _ = tx.send(Err("Studio could not connect to the local headless port"));
                     } else if !signing_in && let Some(failure) = login.observe(&s) {
                         *unsigned.lock().unwrap() = Some(failure);
@@ -1547,7 +1547,7 @@ service:SetAttribute("ReniumClosed", nil)
                         let _ = tx.send(Ok(Ready::BrowserWaiting(false)));
                     } else if signing_in && s == "ReniumBrowserFailed" {
                         let _ = tx.send(Err("Studio's browser helper returned no sign-in link. \
-                            Check RENIUM_BROWSER and run renium-headless --sign-in again."));
+                            Check RENIUM_BROWSER and run rodium --sign-in again."));
                     }
                 }
             });
@@ -2321,6 +2321,11 @@ service:SetAttribute("ReniumClosed", nil)
     /// for the server in between ends up at the client, so whoever asks for either waits.
     pub fn await_client(&mut self, on: Option<&str>, timeout: Duration) -> Result<(), String> {
         let end = Instant::now() + timeout;
+        // A script can return before EditModeActive changes. When the caller
+        // names a test side, ask Studio whether its first poll is still to come.
+        while self.playing.is_none() && on.is_some() && self.testing(end)? {
+            self.step_for(end, 20)?;
+        }
         while self.playing == Some(PlayMode::Run) && self.client_comes {
             self.step(end)
                 .map_err(|why| format!("{why} while the client was starting"))?;
@@ -2750,14 +2755,17 @@ reply:Fire(told, out)"#
             && usage(pid as u32).is_some_and(|r| r.ri_proc_start_abstime.to_string() == started)
     }
 
+    fn testing(&mut self, end: Instant) -> Result<bool, String> {
+        Ok(self.editor(json!({"testing":true}), end)?["testing"] == true)
+    }
+
     /// A script's server test shows here only once its server speaks. Studio writes the place and
     /// starts the server before that. True when this ended the test without one.
     fn await_asked(&mut self, end: Instant) -> Result<bool, String> {
         let mut ended = false;
         while self.playing.is_none() {
             let soon = end.min(Instant::now() + Duration::from_secs(2));
-            let asked = self.editor(json!({"testing":true}), soon);
-            if !asked.is_ok_and(|answer| answer["testing"] == true) {
+            if !self.testing(soon).unwrap_or(false) {
                 return Ok(ended);
             }
             // No server comes while somebody changes its copy. Without this folder Studio refuses the start.
@@ -3939,6 +3947,7 @@ reply:Fire(told, out)"#
             };
         if let Some(mut child) = self.process.take() {
             self.trace(format_args!("closing Studio pid={}", child.id()));
+            let mut late_polls = Vec::new();
             if closing {
                 let end = Instant::now() + Duration::from_secs(10);
                 while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
@@ -3948,12 +3957,14 @@ reply:Fire(told, out)"#
                         && let Ok((stream, _)) = self.listener.accept()
                         && let Some((message, ..)) = incoming(&stream, &self.token)
                     {
-                        let reply = if message["side"] == "close" {
-                            json!({"close":true})
+                        if message["side"] == "close" {
+                            let _ = send(&stream, &json!({"close":true}));
                         } else {
-                            Value::Null
-                        };
-                        let _ = send(&stream, &reply);
+                            // Edit can poll again just after Close. As with the polls
+                            // in pending, neither reply nor disconnect while Studio
+                            // unloads the plugin that would receive the callback.
+                            late_polls.push(stream);
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -3978,7 +3989,7 @@ impl Drop for Engine {
         if self.process.is_some()
             && let Err(e) = self.shutdown()
         {
-            eprintln!("renium-headless: {e}");
+            eprintln!("rodium: {e}");
         }
         if let Some(mut browser) = self.browser.take() {
             let _ = renium_headless::terminate(&mut browser);

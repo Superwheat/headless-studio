@@ -1572,6 +1572,17 @@ void trackComes(void *track, void *from, void *to) {
     }
 }
 
+// As in frame.rs. A task of a place tells a script what it asked to hear. If a Stop has taken the script
+// by then, Studio throws where nobody catches it, which ended Studio. The tasks behind that one follow.
+extern "C" void placeTasks(void *job) {
+    static constexpr char gone[] = "Script that implemented this callback has been destroyed while calling ";
+    for (;;) try {
+        return ((decltype(&placeTasks))(base + 0x4977be4))(job);
+    } catch (const std::runtime_error &error) {
+        if (strncmp(error.what(), gone, sizeof gone - 1)) throw;
+    }
+}
+
 // WorldRoot:StepPhysics notes which parts move and has a later task tell them, also those that a
 // script has destroyed by then. The world says that they leave, but nothing here listened to it.
 void partLeaves(char *steps, char *part, const void *, bool comes) {
@@ -8752,7 +8763,9 @@ static void allowTouch(double seconds) {
 static struct tm *touchDate(const time_t *time, struct tm *out) {
     if (*time < 1ll << 60) return gmtime_r(time, out);
     if (*time == (1ll << 61) + 1024) {
-        if (lastScripts == Last::Before || lastScripts == Last::Joined) lastScripts = Last::Join;
+        // A teleport starts a new server without a new Play. Its first
+        // snapshot replaces the old server's, even after its last save.
+        lastScripts = Last::Join;
         return nullptr;
     }
     if (*time == 1ll << 61 || *time == (1ll << 61) + 512) {
@@ -8978,6 +8991,9 @@ uintptr_t worldListed = base + 0x37afc4;
 uintptr_t worldLeft = base + 0x37b03c;
 uintptr_t spawnLeft = base + 0x3614c8;
 uintptr_t documentMade = base + 0x81c41f0;
+uintptr_t tasksFlushed = base + 0x4976454;
+uintptr_t tasksOfPlace = base + 0x50fdcf8;
+uintptr_t tasksOfNone = base + 0x50fdd20;
 uintptr_t playerProfiled = base + 0x4848474;
 uintptr_t terrainQueued = base + 0x69eb288;
 uintptr_t terrainResumed = base + 0x69ebc08;
@@ -9506,6 +9522,9 @@ __attribute__((naked)) static void studioCall() {
             FROM(pictureRetried, 220)
             FROM(terrainPrepared, 140)
             FROM(documentMade, 144)
+            FROM(tasksFlushed, 544)
+            FROM(tasksOfPlace, 544)
+            FROM(tasksOfNone, 544)
             FROM(airAsked, 145)
             FROM(airAskedLater, 145)
             FROM(flagsCounted, 190)
@@ -10046,6 +10065,7 @@ __attribute__((naked)) static void studioCall() {
             "143: mov x30, x9\nldr x0, [x0, #40]\nb _noteModelAnew\n"
             "84: mov x3, x21\nb _readSource\n"  // the string being filled
             "191: b _scriptKey\n"
+            "544: b _placeTasks\n"
             // x19 is the request.
             "79: mov x1, x19\nb _refuseVersion\n"
             "30: mov w0, #3\nret\n"  // the DataModel before any place

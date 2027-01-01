@@ -1,4 +1,4 @@
-# Building Headless Studio
+# Building Rodium
 
 From the repository root, enter the [source directory](../src) before running any build or test command.
 
@@ -14,7 +14,7 @@ On Windows 10 or 11, 64-bit, with [Rust](https://rustup.rs) 1.100 or newer and t
 `target\release` then holds `renium-prep.exe` (makes the changed copy of Roblox Studio), `renium-headless.exe` (what people start) and
 `renium_backend.dll` (our part inside the engine). They can be compiled on Linux, too, with clang-cl, lld-link and the headers and
 libraries of the Windows SDK. Keep the three together. Started like this, without `build.txt` beside them, they never look for
-a newer release of Headless Studio.
+a newer release of Rodium.
 
 Linux runs the same Windows programs in a Wine of our own: [linux.md](linux.md#building-the-package).
 

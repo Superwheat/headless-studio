@@ -54,7 +54,7 @@ pub struct NoRoom(pub PathBuf);
 impl std::fmt::Display for NoRoom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&own!(
-            "The disk is full. Headless Studio needs about 3 GB for Roblox Studio in {folder}. Make room and try again.",
+            "The disk is full. Rodium needs about 3 GB for Roblox Studio in {folder}. Make room and try again.",
             folder = self.0.display()
         ))
     }
@@ -238,7 +238,7 @@ pub fn tools() -> Result<(PathBuf, PathBuf)> {
         ensure!(
             file.is_file(),
             own!(
-                "{file} is missing. Unpack the whole download of Headless Studio into a folder and start it there. If you did, a virus scanner may have taken the file away.",
+                "{file} is missing. Unpack the whole download of Rodium into a folder and start it there. If you did, a virus scanner may have taken the file away.",
                 file = file.display()
             )
         );
@@ -361,7 +361,11 @@ fn make(job: &Prepare, made: &Path) -> Result<()> {
     );
     // Test the staged copy before the rename makes it visible to other starts.
     // A first sign-in cannot open a test place until the browser has finished.
-    let driver = job.prep.with_file_name("renium-headless.exe");
+    // Older launchers still need their original filename in an automatic update.
+    let mut driver = job.prep.with_file_name("rodium.exe");
+    if !driver.is_file() {
+        driver.set_file_name("renium-headless.exe");
+    }
     if (job.low || job.instead_of.is_some())
         && driver.is_file()
         && !env::args_os().any(|arg| arg == "--sign-in")
@@ -372,7 +376,7 @@ fn make(job: &Prepare, made: &Path) -> Result<()> {
             .arg("--try")
             .creation_flags(CREATE_NO_WINDOW | if job.low { BELOW_NORMAL } else { 0 })
             .status()?;
-        ensure!(status.success(), "renium-headless --try: {status}");
+        ensure!(status.success(), "rodium --try: {status}");
     }
     Ok(())
 }

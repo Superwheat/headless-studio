@@ -67,7 +67,7 @@ Our MCP server also takes Roblox's tool names, among them those for sessions, pl
 
 ## Install
 
-No prompts, no admin/root rights, checks `SHA256SUMS`, puts `renium-headless` on `PATH` (run again to update):
+No prompts, no admin/root rights, checks `SHA256SUMS`, puts `rodium` on `PATH` (run again to update):
 
 **Windows (64-bit):**
 
@@ -81,16 +81,18 @@ irm https://github.com/Superwheat/rodium/releases/latest/download/install.ps1 | 
 curl -fsSL https://github.com/Superwheat/rodium/releases/latest/download/install.sh | sh
 ```
 
-In 5.2.1 the command is still named `renium-headless`. `rbx` 0.8.1 and newer finds it by itself. On first use it fetches and prepares Roblox Studio (`0.751.0.7511608`) by itself on all three systems and keeps itself and Studio up to date.
+On first use Rodium fetches and prepares Roblox Studio (`0.751.0.7511608`). It keeps both programs up to date. `rbx` 0.8.1 and newer find Rodium automatically.
+
+Already installed? Your copy updates automatically. Your sign-in, scripts and MCP settings keep working. You can also run the installer again to update now.
 
 <details>
 <summary>Manual downloads</summary>
 
 <br/>
 
-- [`headless-studio-windows-x64.zip`](https://github.com/Superwheat/rodium/releases/latest/download/headless-studio-windows-x64.zip)
-- [`headless-studio-linux-x64.tar.gz`](https://github.com/Superwheat/rodium/releases/latest/download/headless-studio-linux-x64.tar.gz)
-- [`headless-studio-macos-arm64.tar.gz`](https://github.com/Superwheat/rodium/releases/latest/download/headless-studio-macos-arm64.tar.gz) (macOS blocks it when a browser loaded it. [What to do](docs/mac.md#installing-it))
+- [`rodium-windows-x64.zip`](https://github.com/Superwheat/rodium/releases/latest/download/rodium-windows-x64.zip)
+- [`rodium-linux-x64.tar.gz`](https://github.com/Superwheat/rodium/releases/latest/download/rodium-linux-x64.tar.gz)
+- [`rodium-macos-arm64.tar.gz`](https://github.com/Superwheat/rodium/releases/latest/download/rodium-macos-arm64.tar.gz) (macOS blocks it when a browser loaded it. [What to do](docs/mac.md#installing-it))
 - [`SHA256SUMS`](https://github.com/Superwheat/rodium/releases/latest/download/SHA256SUMS)
 
 </details>
@@ -102,8 +104,8 @@ In 5.2.1 the command is still named `renium-headless`. `rbx` 0.8.1 and newer fin
 Sign in to Roblox once, then check that an empty place opens:
 
 ```sh
-renium-headless --sign-in
-renium-headless --try
+rodium --sign-in
+rodium --try
 ```
 
 Save `<roblox version="4"></roblox>` as `place.rbxlx` and save these requests as `example.jsonl` beside it:
@@ -116,15 +118,15 @@ Save `<roblox version="4"></roblox>` as `place.rbxlx` and save these requests as
 {"id":5,"method":"close"}
 ```
 
-Run it (`Get-Content example.jsonl | renium-headless` in PowerShell):
+Run it (`Get-Content example.jsonl | rodium` in PowerShell):
 
 ```sh
-renium-headless < example.jsonl
+rodium < example.jsonl
 ```
 
-- **MCP server:** point any MCP client at `renium-headless` (same stdin/stdout stream; single-frame `capture` returns the PNG inline).
-- **Local port (`rbx` / multiple clients):** `renium-headless --listen port.json`.
-- **Options:** `renium-headless --help`.
+- **MCP server:** use `rodium` as both the server name and the command. It uses stdin and stdout. A single-frame `capture` returns the PNG inline.
+- **Local port (`rbx` / multiple clients):** `rodium --listen port.json`.
+- **Options:** `rodium --help`.
 
 ---
 

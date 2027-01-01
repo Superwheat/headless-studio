@@ -89,8 +89,7 @@ fn words(e: &io::Error) -> String {
 }
 
 fn ask(host: &str, port: u16, secure: bool, path: &str, from: u64) -> io::Result<(u16, Body)> {
-    let session =
-        super::proxy::session("Headless Studio", host, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY);
+    let session = super::proxy::session("Rodium", host, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY);
     // SAFETY: terminated strings and numbers that live through each call; each handle is checked.
     unsafe {
         let session = handle(session)?;

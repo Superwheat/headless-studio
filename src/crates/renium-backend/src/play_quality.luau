@@ -26,7 +26,7 @@ local function keepLevel()
 	local moved = if native then user.SavedQualityLevel.Value ~= step else user.GraphicsQualityLevel ~= slider
 	if (expires and os.clock() >= expires) or moved or (now ~= level and now.Value ~= rounded) then
 		watch:Disconnect()
-		if before then before:Disconnect() end
+		before:Disconnect()
 	elseif now.Value == rounded then
 		rendering.QualityLevel = level
 	end
@@ -34,4 +34,5 @@ end
 watch = run.Heartbeat:Connect(keepLevel)
 -- The client also copies the slider after rendering. A script resuming
 -- from task.wait() can read that copy before Heartbeat listeners run.
-if native then keepLevel() else before = run.PreAnimation:Connect(keepLevel) end
+before = run.PreAnimation:Connect(keepLevel)
+if native then keepLevel() end

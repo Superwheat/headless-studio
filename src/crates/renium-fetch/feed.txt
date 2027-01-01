@@ -1,6 +1,6 @@
-# Where Headless Studio looks for its own newer builds: the address of the folder with the file
+# Where Rodium looks for its own newer builds: the address of the folder with the file
 # "feed", then the public keys that may sign that file, a line each. Without an address it never
 # looks. docs/updates.md says how both are made.
-https://github.com/Superwheat/headless-studio/releases/latest/download/
+https://github.com/Superwheat/rodium/releases/latest/download/
 05194c97290e5ad09df6e85871f86b44b7586233b3caa29f9dfe77e464937ecf
 6b1820116de2a0b00895df3be367a106c5c05a99ae419b5b71859db03b9db8e9

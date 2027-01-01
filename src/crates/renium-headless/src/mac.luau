@@ -18,7 +18,14 @@ if side == "server" and not run:IsRunMode() then
 	beforeLeave = function()
 		if not left and game.GameId ~= 0 then os.date("!", 2 ^ 61 + 1024) end
 	end
-	players.PlayerAdded:Connect(beforeLeave)
+	local function joined(player)
+		beforeLeave()
+		-- A game can start long-lived tasks and teleport on its own,
+		-- without another command or a Stop to refresh the snapshot.
+		if process == 0 then player.OnTeleport:Connect(beforeLeave) end
+	end
+	players.PlayerAdded:Connect(joined)
+	for _, player in players:GetPlayers() do joined(player) end
 	players.PlayerRemoving:Connect(function()
 		if not left then tracked = os.date("!", 2 ^ 61) end
 		left = os.clock()
@@ -52,7 +59,7 @@ for _, names in {
 	end
 end
 local news, flush = {}
-local offline = "Headless Studio could not reach its local process"
+local offline = "Rodium could not reach its local process"
 
 local prefix = if edit then "edit_" elseif side == "client" then "play_" else "pserv_"
 -- The common input script handles hit testing, panel coordinates and timing.

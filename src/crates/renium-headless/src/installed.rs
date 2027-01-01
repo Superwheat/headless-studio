@@ -13,13 +13,12 @@ use windows_sys::Win32::System::Threading::*;
 /// How far the copy of Studio is, while it is being made.
 pub static PREPARING: Mutex<Option<String>> = Mutex::new(None);
 
-/// What a person enters to start this program, which is on nobody's PATH.
+/// A command that works even if the program is not on PATH.
 pub fn command() -> String {
     let program = std::env::current_exe().unwrap_or_default();
-    let script = program
-        .ancestors()
-        .nth(2)
-        .map(|dir| dir.join("renium-headless"));
+    let script = program.ancestors().nth(2).map(|dir| dir.join("rodium"));
+    let rodium = program.with_file_name("rodium.exe");
+    let program = if rodium.is_file() { rodium } else { program };
     match script.filter(|script| script.exists()) {
         // On Linux a script over the program starts it, and the whole tree is Wine's drive Z.
         Some(script) => format!("'{}'", script.display().to_string()[2..].replace('\\', "/")),
@@ -33,17 +32,48 @@ pub fn number() -> u32 {
     copies::number()
 }
 
+/// Add the new command to the directory already on PATH, only after the trial passes.
+/// A hard link survives retirement of the download. The original starter stays intact.
+pub fn offer_command() {
+    if copies::fetched() {
+        let old = copies::cache_dir().with_file_name(r"Programs\Headless Studio");
+        if old.join("renium-headless.exe").is_file()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let _ = fs::hard_link(exe, old.join("rodium.exe"));
+        }
+    }
+}
+
 /// This program in the newest build that has opened a place here, when that is a newer one.
 pub fn newer() -> Option<PathBuf> {
-    let own = copies::number();
-    let (_, dir) = copies::all().into_iter().find(|(n, dir)| {
+    newest(copies::number(), "renium-headless.exe").map(|(_, exe)| exe)
+}
+
+fn newest(own: u32, program: &str) -> Option<(u32, PathBuf)> {
+    let (n, dir) = copies::all().into_iter().find(|(n, dir)| {
         let has = |name| dir.join(name).exists();
-        *n > own
-            && (has("worked") || has("worked-headless"))
-            && !has("unfit")
-            && has("renium-headless.exe")
+        *n > own && (has("worked") || has("worked-headless")) && !has("unfit") && has(program)
     })?;
-    Some(dir.join("renium-headless.exe"))
+    Some((n, dir.join(program)))
+}
+
+impl crate::Release {
+    pub fn current() -> Self {
+        Self {
+            running: copies::number(),
+            ..Self::default()
+        }
+    }
+
+    pub fn newer(&self) -> Option<u32> {
+        let program = if starter().is_some() {
+            "renium-headless"
+        } else {
+            "renium-headless.exe"
+        };
+        newest(self.running, program).map(|(n, _)| n)
+    }
 }
 
 /// Roblox no longer accepts the copy of Studio.
@@ -85,7 +115,7 @@ pub fn another(bundle: &Path, why: &str) -> Result<PathBuf, String> {
         return preparing(|| {
             if why == REFUSED {
                 setup::newer(&version, false, say)?.context(
-                    "Roblox no longer accepts this version of Studio, and this Headless Studio cannot use the newer one.",
+                    "Roblox no longer accepts this version of Studio, and this version of Rodium cannot use the newer one.",
                 )
             } else {
                 follow::other(bundle).map_or_else(|| setup::proven(bundle, say), Ok)
@@ -158,7 +188,12 @@ pub fn bundle() -> Result<PathBuf, String> {
     if let Some(ready) = copies::newest_ready(&setup::copies()) {
         return Ok(ready);
     }
-    preparing(|| setup::make(|text, _| say(text), || "Look for a newer Headless Studio."))
+    preparing(|| {
+        setup::make(
+            |text, _| say(text),
+            || "Look for a newer version of Rodium.",
+        )
+    })
 }
 
 fn say(text: String) {
@@ -236,7 +271,7 @@ pub fn update(version: &str) -> anyhow::Result<()> {
                 .status();
             if !status.is_ok_and(|s| s.success()) {
                 let why = format!(
-                    "Headless Studio {} failed its trial. Continuing with the current build.",
+                    "Rodium {} failed its trial. Continuing with the current build.",
                     crate::release_name(build)
                 );
                 fs::write(bundle.join(".renium-update"), &why)?;

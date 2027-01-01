@@ -95,7 +95,7 @@ function studioTools.submit_feedback(a)
 		backends = {Enum.TelemetryBackend.EventIngest, Enum.TelemetryBackend.Points},
 		lastUpdated = {26, 11, 5}, throttlingPercentage = 10000,
 	}, {
-		customFields = {feedback = feedback, feedbackCharacters = #feedback, clientName = "Headless Studio",
+		customFields = {feedback = feedback, feedbackCharacters = #feedback, clientName = "Rodium",
 			timestampMilliseconds = DateTime.now().UnixTimestampMillis},
 		standardizedFields = {field.AddPlaceId, field.AddUniverseId, field.AddPlaceInstanceId, field.AddSessionInfo},
 	})

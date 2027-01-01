@@ -1,4 +1,4 @@
-"""Check the published Headless Studio against Roblox's public Studio channels."""
+"""Check the published Rodium against Roblox's public Studio channels."""
 import hashlib
 import json
 import os
@@ -41,7 +41,7 @@ def offers():
             errors.append(f"{channel}: {error}")
             continue
         for system, suffix in systems.items():
-            asset = assets.get("headless-studio-" + suffix)
+            asset = assets.get("rodium-" + suffix)
             if not asset or not asset.get("digest"):
                 errors.append(f"No checked download for {system} in {release['tag_name']}")
                 continue
@@ -84,17 +84,17 @@ def check():
     Path("checked.txt").write_text(json.dumps(job, indent=2))
     work = Path(os.environ["RUNNER_TEMP"])
     os.chdir(work)
-    kit = work / "headless-studio"
+    kit = work / "rodium"
     unpack(job, kit)
     bundle = work / version
     source = work / "studio"
-    signed_out = "renium-headless: nobody is signed in to Studio here:"
+    signed_out = "rodium: nobody is signed in to Studio here:"
     if sys.platform == "win32":
         prep = kit / "renium-prep.exe"
         run(prep, "fetch", source, "--only", folder, version)
         log = run(prep, "prepare", source / "Versions" / folder, bundle,
                   "--backend", kit / "renium_backend.dll", "--link")
-        answer = run(kit / "renium-headless.exe", "--bundle", bundle, "--try", expected=1)
+        answer = run(kit / "rodium.exe", "--bundle", bundle, "--try", expected=1)
     elif sys.platform == "darwin":
         script = kit / "prepare.sh"
         run("bash", script, source, "--fetch", folder, version)
@@ -103,8 +103,8 @@ def check():
         if (bundle / "version").read_text().strip() != version or "Keeping the pointer tables" in log:
             sys.exit(f"Incomplete preparation of Mac Studio {version}\n{log}")
         (bundle / ".trial").touch()
-        answer = run(kit / "renium-headless", "--bundle", bundle, "--try", expected=1)
-        signed_out = "renium-headless: Mac Studio is signed out."
+        answer = run(kit / "rodium", "--bundle", bundle, "--try", expected=1)
+        signed_out = "rodium: Mac Studio is signed out."
     else:
         data = work / "renium-studio"
         source = data / "studio"
@@ -114,7 +114,7 @@ def check():
             sys.exit(f"Roblox offered {fetched} during the check")
         current = source / "current"
         current.write_text(fetched + "\n")
-        answer = run(kit / "renium-headless", "--try", expected=1, XDG_DATA_HOME=str(work), RENIUM_KEEP_STUDIO="1")
+        answer = run(kit / "rodium", "--try", expected=1, XDG_DATA_HOME=str(work), RENIUM_KEEP_STUDIO="1")
         log = (data / "last-headless-start.txt").read_text(errors="replace")
         if current.read_text().strip() != fetched:
             sys.exit(f"Linux switched Studio during the check\n{log}")

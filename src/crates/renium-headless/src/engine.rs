@@ -749,7 +749,7 @@ impl Engine {
         };
         if !engine.missing.is_empty() {
             let text = format!(
-                "Headless Studio has partial support for Studio {}. The missing rules are {}. Check for a newer Headless Studio.",
+                "Rodium has partial support for Studio {}. The missing rules are {}. Check for a newer version of Rodium.",
                 engine.version,
                 engine.missing.join(", ")
             );
@@ -4127,7 +4127,7 @@ impl Drop for Engine {
         if !self.job.is_null()
             && let Err(e) = self.shutdown()
         {
-            eprintln!("renium-headless: {e}");
+            eprintln!("rodium: {e}");
         }
     }
 }
