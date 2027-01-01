@@ -3,7 +3,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo/rodium-white.svg">
-    <img src=".github/assets/logo/rodium-black.svg" width="420" alt="Rodium">
+    <img src=".github/assets/logo/rodium-black.svg" width="220" alt="Rodium">
   </picture>
 </h1>
 
