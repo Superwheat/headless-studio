@@ -241,8 +241,8 @@ installed copy can be updated any more.
 
 ## What was tested
 
-On 31 December 2026. The first eight rows are real updates, which came from GitHub to installed copies with a place open, the last of them to a
-copy that had missed a release. The others are from releases packed and signed as above, and a server on the test machines that answers
+On 31 December 2026 and 1 January 2027. The first ten rows are real updates, which came from GitHub to installed copies with a place open, the last
+two of them to copies that had missed releases. The others are from releases packed and signed as above, and a server on the test machines that answers
 as GitHub does, redirects included:
 
 | | Windows | Linux | Mac |
@@ -254,7 +254,9 @@ as GitHub does, redirects included:
 | Release 5 updates itself to 5.1.0 | 27 s | 33.5 s | 48 s |
 | Release 5.1.0 updates itself to 5.2.0 | 28 s | 31 s | 36.5 s |
 | Release 5.2.0 updates itself to 5.2.1 | 24 s | 34.5 s | 35.5 s |
+| Release 5.2.1 updates itself to 5.2.2 | 24 s | 26.5 s | 37 s |
 | Release 1 updates itself straight to 3 | 19 s | 28.5 s | 35 s |
+| Releases 1, 5.1.0 and 5.2.0 update themselves straight to 5.2.2 | 50 to 57 s, all three at once | 27 to 32 s | 33 to 36 s |
 | The installer on a system that has never had it | 4 s, then 35 s to load and prepare Studio | 2 s, then 35 s to load and prepare Studio | 112 s with Studio |
 | A newer release while a place is open | found, loaded, prepared and tried in 20 s, the load cut off once on the way. The open place answered within 40 ms all the time | found, loaded, prepared and tried in 28 s. The open place answered within 22 ms all the time | the same in 37 s. The open place answered within 0.43 s |
 | The next start | the new release, with what the old one had saved, after 2 s | the new release, with what the old one had saved, after 2 s | the same, after 5 s |
