@@ -289,12 +289,19 @@ pub fn capture<'a>(params: &'a Value, path: &'a str, size: [u32; 2]) -> Capture<
         given.map_or(default, |n| n.min(u32::MAX.into()) as u32)
     };
     let panel = params["panel"].as_str().unwrap_or_default();
+    let fps = seconds("fps", 30.0).clamp(0.01, 1000.0);
     Capture {
         path,
         width: number("width", size[0]),
         height: number("height", size[1]),
         frames: number("frames", 1).max(1),
-        interval_ms: (1000.0 / seconds("fps", 30.0).clamp(0.01, 1000.0)) as u32,
+        // At Studio's full rate take consecutive frames. Two can finish less
+        // than 16 ms apart even when their game steps are exactly on time.
+        interval_ms: if fps >= 60.0 && panel.is_empty() {
+            0
+        } else {
+            (1000.0 / fps) as u32
+        },
         timeout_ms: (seconds("timeout", 8.0).clamp(0.0, 86_400.0) * 1000.0) as u32,
         wait_for_progress: params["timeout"].is_null() && panel.is_empty(),
         linger_ms: 0,
@@ -358,6 +365,14 @@ pub fn captured(path: &str, c: &Captured) -> Value {
             .into();
     }
     answer
+}
+
+#[test]
+fn full_rate_capture_takes_consecutive_frames() {
+    let interval =
+        |fps| capture(&json!({"frames": 2, "fps": fps}), "run.png", [320, 180]).interval_ms;
+    assert_eq!(interval(60), 0);
+    assert_ne!(interval(59), 0);
 }
 
 #[test]

@@ -1626,6 +1626,15 @@ static SHARPENS: AtomicU32 = AtomicU32::new(0);
 /// Whether everything on `views`, Studio's own, is loaded, and what is to come. Asked between two
 /// frames: once the game has moved a step on, something that moves has its light to be made again.
 fn wait_for(captures: &mut [Capture], views: &[usize]) {
+    let full_rate =
+        |c: &Capture| c.numbered && !c.path.as_os_str().is_empty() && c.interval.is_zero();
+    // SAFETY: these are the live renderers of the view that will supply the pictures.
+    let model = if on() && captures.iter().any(full_rate) {
+        views.first().map_or(0, |&v| unsafe { shown_by(v) })
+    } else {
+        0
+    };
+    FULL_RATE.store(model, Relaxed);
     let mut eager = 0;
     let mut terrain = 0;
     let mut unseen = 0;
@@ -1829,7 +1838,9 @@ unsafe extern "C-unwind" fn real_viewport(view: usize, width: u32, height: u32) 
     }
     // SAFETY: the engine's own view, on the thread and at the time it calls this itself.
     unsafe {
-        if on() {
+        // A full-rate film hands over the last picture in drawn() on every frame.
+        // Reading it back here as well can delay the camera by several milliseconds.
+        if on() && FULL_RATE.load(Relaxed) == 0 {
             hand_over_finished();
         }
         match on() {
@@ -4310,6 +4321,8 @@ fn no_picture() -> &'static str {
 
 /// They share the frames of the view.
 static CAPTURES: Mutex<Vec<Capture>> = Mutex::new(Vec::new());
+/// The DataModel whose viewport is being recorded on every frame.
+pub(crate) static FULL_RATE: AtomicUsize = AtomicUsize::new(0);
 
 /// A capture copies the view, or this panel, of an engine that has its windows on.
 pub fn films(panel: &str) -> bool {
@@ -5209,7 +5222,12 @@ impl Capture {
         if let Some(at) = self.heard.take()
             && let Some(tape) = crate::sound::take(self.request)
         {
-            let _ = self.answer.sound.set((tape, at.elapsed() + self.interval));
+            let last = if self.interval.is_zero() {
+                Duration::from_millis(1000 / 60)
+            } else {
+                self.interval
+            };
+            let _ = self.answer.sound.set((tape, at.elapsed() + last));
         }
         let kept = !self.path.as_os_str().is_empty();
         let _ = self.answer.captured.set(renium_ipc::Captured {

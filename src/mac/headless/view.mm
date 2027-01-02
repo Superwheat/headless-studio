@@ -220,6 +220,7 @@ extern bool preparingCapture(bool screenshot);
 extern bool fixedViewport(bool server, unsigned &w, unsigned &h);
 extern bool loadingCapture();
 extern bool stillCapture();
+extern std::atomic<bool> fullRate;
 extern "C" void dropLayers(void);
 extern std::atomic<unsigned> scenes[2], picturesAsked;
 
@@ -2513,6 +2514,8 @@ struct View {
     std::atomic<uint64_t> capturesUntil{0}; // how long these may wait for what is on view, or zero without any
     std::atomic<uint64_t> size{0}, usual{0}; // the second one stays through a picture of another size
     uint64_t lastSize = 0;
+    double physicsCarry = 0, renderCarry = 0;
+    uint64_t nextRender = 0;
     void setSize(unsigned w, unsigned h, bool picture = false) {
         size = w | (uint64_t)h << 32;
         if (!picture) usual = size.load();
@@ -6315,6 +6318,16 @@ extern "C" bool lightStep() {
     return false;
 }
 
+// A little scheduling jitter across a physics tick boundary can turn two
+// equal frames into a short and a long one. Keep the fraction for the next
+// step. A missed frame or the end of the film settles it in real time.
+static double frameSeconds(double dt, double &carry) {
+    auto elapsed = dt + carry;
+    auto step = fullRate && std::abs(elapsed - 1. / 60) < 1. / 120 ? 1. / 60 : std::max(elapsed, 0.);
+    carry = elapsed - step;
+    return step;
+}
+
 extern "C" void reniumPreRender(char *model, float dt) {
     if (model == editModel) reportedEdit = false;
     if (steps.model == model) dt = wholeStep(0, dt);
@@ -6324,6 +6337,13 @@ extern "C" void reniumPreRender(char *model, float dt) {
     if (v && v->model == model) {
         auto size = v->size.load();
         if (std::exchange(v->lastSize, size) != size || !v->real) tellInterfaces(v.get());
+        if (fullRate) {
+            auto now = clockNow();
+            auto due = std::min<uint64_t>(std::max(v->nextRender, now), now + NSEC_PER_SEC / 480);
+            v->nextRender = due + NSEC_PER_SEC / 60;
+            if (due > now) usleep((due - now) / 1000);
+        }
+        dt = frameSeconds(dt, v->renderCarry);
     }
     ((void (*)(void *, float))(base + 0x5452ec0))(model, dt);
     if (v && !v->real && v->model == model) tellCamera(v.get());
@@ -6395,6 +6415,11 @@ static void stepFonts(char *model) {
     if (auto t = ((void *(*)(void *))(base + 0x536fe0))(fonts))
         std::call_once(first, loadEditorFonts, fonts, t);
     loadQueuedFonts(fonts);
+}
+extern "C" double recordedPhysics(char *model, double dt, double duty) {
+    auto v = currentView();
+    if (v && v->model == model) dt = frameSeconds(dt, v->physicsCarry);
+    return ((double (*)(void *, double, double))(base + 0x26a148))(model, dt, duty);
 }
 static void tidyHistory();
 extern "C" void reniumHeartbeat(char *service, char *model, double dt) {
@@ -9001,6 +9026,7 @@ uintptr_t actionRenamed = base + 0x854fc10;
 uintptr_t chatArguments = base + 0x46e3934;
 uintptr_t firstMovedPart = base + 0xd34b48;
 uintptr_t heartbeat = base + 0x518d84c;
+uintptr_t physicsStepped = base + 0x518d034;
 uintptr_t viewStepped = base + 0x8598a7c;
 uintptr_t worldListed = base + 0x37afc4;
 uintptr_t worldLeft = base + 0x37b03c;
@@ -9518,6 +9544,7 @@ __attribute__((naked)) static void studioCall() {
             FROM(chatArguments, 16)
             FROM(firstMovedPart, 18)
             FROM(heartbeat, 20)
+            FROM(physicsStepped, 260)
             FROM(viewStepped, 40)
             FROM(playerProfiled, 135)
             FROM(terrainQueued, 192)
@@ -9853,6 +9880,7 @@ __attribute__((naked)) static void studioCall() {
             "18: cbz x8, 19f\nldr x0, [x8]\nret\n"
             "19: mov x0, #0\nret\n"
             "20: mov x1, x20\nb _reniumHeartbeat\n"
+            "260: b _recordedPhysics\n"
             "40: b _reniumPreRender\n"
             "41: b _ownRights\n"
             "155: mov x30, x9\nb _updateHits\n"

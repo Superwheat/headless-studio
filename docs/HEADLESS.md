@@ -311,6 +311,11 @@ player’s name and the height. These replies came from a Linux run with paths s
 | `complete` | In Edit, asks the active script's editor for suggestions, including those from plugins. Takes an optional `timeout` in seconds. |
 | `status` | The place and whether it has unsaved changes, the engine's version, the test, and each process with its number, memory and processor time. Under Wine it also gives its number in Linux, `unix_pid`. `logs` is the folder with Studio's own logs, which goes away with the engine. `reconnects` says that a place with Team Create waits until Roblox answers and it can open again. `ended` says why the last test was ended, when that was for its memory (below). `"stands":{"script":"ServerScriptService.Turns","line":4,"error":"…","on":"server"}` is there while a script of a test stands still, without `error` at a breakpoint and without `on` in a test in one process. |
 
+At `"fps":60` or higher, a viewport recording keeps consecutive Studio frames.
+For the recorded view, Rodium carries small timing differences between physics
+steps and between render callbacks. If the machine falls behind, the game
+still follows elapsed time. The PNG timestamps give the actual drawing times.
+
 To try different scripts in one test, give `prepare` a `testCopy` with the absolute path
 of a new empty directory. For ordinary Play, also pass `"mode":"solo"` and wait for
 `"soloTestCopy":true` in the result. This selects the next test in the editor's process.
@@ -1269,6 +1274,12 @@ the processors already available to the test. On machines with at least four log
 leaves a fifth (at most 16) free of clients so that the server can keep up. It leaves the server
 unrestricted within the original set and skips threads that already have a different assignment.
 This changes no process priorities. Other programs can still use all their processors.
+
+On Windows the driver distributes clients only when there are more than eight and they
+outnumber the available logical processors. It leaves the first fifth free of clients and
+assigns each client one of the others. While taking pictures a client can use the whole
+client pool. The driver skips machines with multiple processor groups, tests with fewer
+than four available processors and clients with a different affinity mask.
 
 ## Beside other Studios, and when it is killed
 
@@ -2302,6 +2313,12 @@ about 57 server heartbeats a second, and 56 while recording one player. Server p
 The median event delay was about 30 ms. The slowest event took 100 ms without recording and 380 ms
 while recording. All 100 players moved and received all 100 events and 100 attribute updates in order.
 Fewer processors can mean slower clients.
+
+On Windows Server 2025 with 64 logical processors, all 100 players moved and received 180
+events and 180 attribute updates each in order. In a warm run, median
+event delay was 38 to 40 ms per round. The slowest event took 248 ms without recording and
+549 ms while recording. After rebooting the same guest with its disk served over the network,
+one event took 10.3 seconds during the first recording. Four replies arrived after that round's check.
 
 **Starting a server with clients.** On Windows and Wine the server starts while Edit saves the test place.
 It waits for Studio's command before connecting plugins to Edit and opening the copy. If preparation

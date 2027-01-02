@@ -77,12 +77,65 @@ fn told(i: usize, seconds: f64) -> f64 {
     }
 }
 
+/// Time the camera and physics separately, and only for the view being recorded.
+pub(crate) fn frame_seconds(dm: usize, dt: f64, render: bool) -> f64 {
+    use std::sync::Mutex;
+    static CARRY: [Mutex<(usize, f64)>; 2] = [const { Mutex::new((0, 0.)) }; 2];
+    let recording = dm != 0 && headless::FULL_RATE.load(Relaxed) == dm;
+    // Cameras can follow os.clock(). Let an early callback wait for its slot,
+    // at most two milliseconds. A late one never waits.
+    if render && recording {
+        static NEXT_RENDER: AtomicU64 = AtomicU64::new(0);
+        let now = clock();
+        let due = NEXT_RENDER.load(Relaxed).clamp(now, now + STEP / 8);
+        NEXT_RENDER.store(due + STEP, Relaxed);
+        if due > now {
+            std::thread::sleep(std::time::Duration::from_micros(due - now));
+        }
+    }
+    let mut carry = CARRY[usize::from(render)].lock().unwrap();
+    if carry.0 != dm {
+        if !recording {
+            return dt;
+        }
+        *carry = (dm, 0.);
+    }
+    recorded_step(dt, &mut carry.1, recording)
+}
+
+/// Scheduling jitter across a physics tick boundary can turn two equal frames into
+/// a short and a long one. Carry the difference to the next step. A missed frame
+/// or the end of the film settles it in real time.
+fn recorded_step(dt: f64, carry: &mut f64, recording: bool) -> f64 {
+    let elapsed = dt + *carry;
+    let step = if recording && (elapsed - 1. / 60.).abs() < 1. / 120. {
+        1. / 60.
+    } else {
+        elapsed.max(0.)
+    };
+    *carry = elapsed - step;
+    step
+}
+
+#[test]
+fn recording_preserves_elapsed_time() {
+    let mut carry = 0.;
+    for (dt, recording) in [(0.04, true), (0.016, false)] {
+        let frame = recorded_step(0.015, &mut carry, true);
+        assert_eq!(frame, 1. / 60.);
+        let next = recorded_step(dt, &mut carry, recording);
+        assert!((frame + next - 0.015 - dt).abs() < 1e-12);
+        assert_eq!(carry, 0.);
+    }
+}
+
 unsafe extern "C-unwind" fn pre_render(dm: usize, seconds: f32) {
     let seconds = if dm == luau::open_place() {
-        told(0, seconds.into()) as f32
+        told(0, seconds.into())
     } else {
-        seconds
+        seconds.into()
     };
+    let seconds = frame_seconds(dm, seconds, true) as f32;
     // SAFETY: the engine's own function with its own arguments.
     unsafe { std::mem::transmute::<usize, Raise>(RAISE.load(Relaxed))(dm, seconds) }
 }

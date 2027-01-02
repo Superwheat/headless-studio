@@ -96,10 +96,10 @@ fn texs() -> Option<MutexGuard<'static, Vec<Tex>>> {
 /// D3D11_QUERY_SO_OVERFLOW_PREDICATE_STREAM3, which nothing uses, stands for them.
 const NO_TIMER: u32 = 15;
 
-unsafe fn left_out(query: Raw) -> bool {
+unsafe fn query_type(query: Raw) -> u32 {
     let mut desc = [0u32; 2];
     unsafe { com!(slot(query, 8), (Raw, *mut [u32; 2]) -> (), query, &mut desc) };
-    desc[0] == NO_TIMER
+    desc[0]
 }
 
 unsafe extern "system" fn create_query(dev: Raw, desc: *const [u32; 2], out: *mut Raw) -> HRESULT {
@@ -114,7 +114,7 @@ unsafe extern "system" fn create_query(dev: Raw, desc: *const [u32; 2], out: *mu
 /// `Begin` and `End`.
 unsafe extern "system" fn unless_timer<const AT: usize>(ctx: Raw, query: Raw) {
     unsafe {
-        if !left_out(query) {
+        if query_type(query) != NO_TIMER {
             com!(original(ctx, AT), (Raw, Raw) -> (), ctx, query);
         }
     }
@@ -135,8 +135,9 @@ unsafe extern "system" fn get_data(
     flags: u32,
 ) -> HRESULT {
     const S_FALSE: HRESULT = 1;
+    const D3D11_QUERY_EVENT: u32 = 0;
     const DXGI_ERROR_INVALID_CALL: HRESULT = 0x887a_0001_u32 as HRESULT;
-    if size != 0 && unsafe { left_out(query) } {
+    if size != 0 && unsafe { query_type(query) } == NO_TIMER {
         // The engine goes on without its own when they are not there yet, the profiler would wait.
         return if flags == 0 {
             DXGI_ERROR_INVALID_CALL
@@ -144,13 +145,26 @@ unsafe extern "system" fn get_data(
             S_FALSE
         };
     }
-    let hr = unsafe {
+    let poll = || unsafe {
         com!(original(ctx, 29), (Raw, Raw, Raw, u32, u32) -> HRESULT, ctx, query, data, size, flags)
     };
-    // Studio polls the previous frame until the device finishes it. On a software
-    // device those draws need the very same processors as the waiting thread.
-    if hr == S_FALSE && size == 0 && flags == 0 && UNSEEN.load(Relaxed) != 0 {
-        std::thread::sleep(Duration::from_millis(1));
+    let mut hr = poll();
+    // Studio stops polling the previous frame after two seconds and then reuses
+    // instance buffers the device may still need for the color pass. Finish
+    // that wait here, giving the processors time to draw on a software device.
+    if size == 0
+        && flags == 0
+        && crate::headless::on()
+        && unsafe { query_type(query) } == D3D11_QUERY_EVENT
+    {
+        while hr == S_FALSE {
+            if LEAVES_OUT.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            } else {
+                std::thread::yield_now();
+            }
+            hr = poll();
+        }
     }
     // Nothing else of the engine asks for eight bytes and may be made to wait.
     if size != 8 || flags != 0 {

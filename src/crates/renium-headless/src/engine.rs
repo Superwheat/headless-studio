@@ -153,6 +153,8 @@ struct Peer {
     to: SyncSender<Vec<u8>>,
     process: HANDLE,
     pid: u32,
+    /// On crowded Windows tests, this player's processor and the pool it can draw on.
+    placement: Option<(usize, usize)>,
     /// Its main thread, of the edited place's process.
     main: HANDLE,
     /// Keep the Linux counter open while this process is in the test.
@@ -413,6 +415,24 @@ impl Drop for Turn {
 }
 
 impl Peer {
+    fn move_to(&self, from: usize, to: usize) -> bool {
+        let (mut mask, mut system) = (0, 0);
+        // SAFETY: the peer owns its query handle. Open a separate handle to set
+        // affinity only if nobody else changed the mask.
+        unsafe {
+            if GetProcessAffinityMask(self.process, &mut mask, &mut system) == 0 || mask != from {
+                return false;
+            }
+            let process = OpenProcess(PROCESS_SET_INFORMATION, 0, self.pid);
+            if process.is_null() {
+                return false;
+            }
+            let changed = SetProcessAffinityMask(process, to);
+            CloseHandle(process);
+            changed != 0
+        }
+    }
+
     /// CPU time, Linux process number and its start time. An open stat file stays with that
     /// process even if Linux gives its number to another player.
     fn sample(&mut self) -> Option<(Duration, u32, u64)> {
@@ -942,6 +962,7 @@ impl Engine {
             process,
             // SAFETY: this peer owns the handle. Avoid asking Wine for every ID on every join.
             pid: unsafe { GetProcessId(process) },
+            placement: None,
             main,
             stat: None,
             opened: false,
@@ -2863,6 +2884,11 @@ impl Engine {
                 (e.clients >= usize::from(clients) || !matches!(e.play, PlayState::Running(_)))
                     .then(|| Ok(Vec::new()))
             })?;
+            if matches!(self.play, PlayState::Running(_))
+                && renium_ipc::linux::processes().is_none()
+            {
+                self.place_players();
+            }
         }
         // The first frame can precede both the command bar and the plugin link to a busy
         // Edit. Look for Studio's services without creating them early.
@@ -3012,6 +3038,41 @@ impl Engine {
                 .spawn();
         }
         Ok(self.play == PlayState::Stopped)
+    }
+
+    /// Keep client workers from competing with the server on every processor
+    /// while it connects the players and starts sending them the place.
+    fn place_players(&mut self) {
+        // A Windows affinity mask describes just one processor group. Respect
+        // the caller's mask and leave smaller tests free to use every processor.
+        let (mut allowed, mut system) = (0, 0);
+        // SAFETY: the current process and two writable masks.
+        unsafe {
+            if GetActiveProcessorGroupCount() != 1
+                || GetProcessAffinityMask(GetCurrentProcess(), &mut allowed, &mut system) == 0
+            {
+                return;
+            }
+        }
+        let cpus: Vec<_> = (0..usize::BITS)
+            .map(|i| 1usize << i)
+            .filter(|cpu| allowed & cpu != 0)
+            .collect();
+        if cpus.len() < 4 || self.clients <= cpus.len() {
+            return;
+        }
+        // As in the Linux starter, spare the first fifth for the server.
+        let pool = &cpus[cpus.len().div_ceil(5)..];
+        let shared = pool.iter().sum();
+        let players = self
+            .peers
+            .iter_mut()
+            .filter(|p| p.name.starts_with("client"));
+        for (player, &cpu) in players.zip(pool.iter().cycle()) {
+            if player.move_to(allowed, cpu) {
+                player.placement = Some((cpu, shared));
+            }
+        }
     }
 
     pub fn stop_with_scripts(&mut self, timeout: Duration, keep: bool) -> Result<(), String> {
@@ -3970,6 +4031,10 @@ reply({id}, text) end)"#
         } else {
             let late = now + renium_headless::late(&c);
             self.send_as(id, peer, Message::Capture(c))?;
+            // Let the software renderer use more than the player's single processor.
+            if let Some((cpu, shared)) = self.peers[peer].placement {
+                self.peers[peer].move_to(cpu, shared);
+            }
             (None, late)
         };
         self.shots.push(Shot {
@@ -4136,6 +4201,12 @@ reply({id}, text) end)"#
                 continue;
             }
             let s = self.shots.remove(at);
+            if let Ok(p) = peer
+                && let Some((cpu, shared)) = self.peers[p].placement
+                && !self.shots.iter().any(|other| other.pipe == s.pipe)
+            {
+                self.peers[p].move_to(shared, cpu);
+            }
             let result = s.result.unwrap_or_else(|| {
                 // A renderer that recovers must not keep recording an expired request.
                 if let Ok(peer) = peer {

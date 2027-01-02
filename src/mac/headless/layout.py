@@ -74,6 +74,7 @@ VIEW = {
 PACK_REPLIES = {0x449f404: 0x170, 0x449f474: 0x170, 0x449fc58: 0x188, 0x449fcc8: 0x170}
 # Calls that come to view.mm instead, and what they call. One too far away goes `via` another place.
 CALLS = {
+    0x518d030: 0x26a148,
     **dict.fromkeys(PACK_REPLIES, 0x6dec),
     0x53b4794: 0x53b47ac, 0x55f5280: 0x55efdd4,  # answer for a texture and request for the original
     0x640dc: 0x70fe8, 0x6415c: 0x6ac88, 0x5471c64: 0x642dc,  # a file is counted and asked for, and whether all have come

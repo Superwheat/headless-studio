@@ -242,6 +242,9 @@ pub struct Rules {
     /// The slots of `step(job, stats)` of the jobs that raise `Heartbeat` and `PreRender`.
     #[serde(default)]
     pub job_steps: [u32; 3],
+    /// The same slot of PhysicsJob and the offset of its DataModel.
+    #[serde(default)]
+    pub physics_job: [u32; 2],
     /// RVA of the vtable slot of a `WorldModel`'s `step(world, seconds: f32, parts: shared_ptr, all)`,
     /// and of the function that finds an object's DataModel.
     #[serde(default)]
@@ -1799,7 +1802,8 @@ fn install_plugin_buttons(base: usize, rules: &Rules) {
     }
 }
 
-static JOB_STEPS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static JOB_STEPS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static PHYSICS_MODEL: AtomicUsize = AtomicUsize::new(0);
 /// When the engine last woke from a rest, on the bridge's clock.
 static WOKE: AtomicU64 = AtomicU64::new(0);
 /// It rests only between two steps for listeners.
@@ -1809,10 +1813,13 @@ static LISTENS: AtomicBool = AtomicBool::new(false);
 /// start with all of it, and what a plugin moves with `Heartbeat` would jump. But listeners that
 /// run in every step are told of it.
 unsafe extern "C-unwind" fn job_step<const N: usize>(job: usize, stats: *mut [f64; 2]) -> u32 {
-    let awake = clock().saturating_sub(WOKE.load(Relaxed)) as f64 / 1000.;
     // SAFETY: the engine's own call, with the seconds since the job's last step in its second field.
     unsafe {
-        if !LISTENS.load(Relaxed) {
+        if N == 3 {
+            let dm = *((job + PHYSICS_MODEL.load(Relaxed)) as *const usize);
+            (*stats)[1] = crate::beat::frame_seconds(dm, (*stats)[1], false);
+        } else if !LISTENS.load(Relaxed) {
+            let awake = clock().saturating_sub(WOKE.load(Relaxed)) as f64 / 1000.;
             (*stats)[1] = (*stats)[1].min(awake + 1. / 60.);
         }
         if N == 0 {
@@ -1836,8 +1843,11 @@ pub(crate) unsafe fn heartbeat(job: usize, seconds: f64) {
 
 fn install_job_steps(base: usize, rules: &Rules) {
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
-    let steps = [job_step::<0>, job_step::<1>, job_step::<2>];
-    for ((&slot, step), real) in rules.job_steps.iter().zip(steps).zip(&JOB_STEPS) {
+    let steps = [job_step::<0>, job_step::<1>, job_step::<2>, job_step::<3>];
+    let [physics, model] = rules.physics_job;
+    PHYSICS_MODEL.store(model as usize, Relaxed);
+    let slots = rules.job_steps.into_iter().chain([physics]);
+    for ((slot, step), real) in slots.zip(steps).zip(&JOB_STEPS) {
         if slot == 0 {
             continue;
         }

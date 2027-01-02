@@ -657,6 +657,9 @@ pub struct Render {
     /// `PreRender`. The seconds since the job's last step are the second `f64` of `stats`.
     #[serde(default)]
     pub job_steps: [u32; 3],
+    /// The same slot of PhysicsJob and the offset of its DataModel.
+    #[serde(default)]
+    pub physics_job: [u32; 2],
     /// See `world_step`.
     #[serde(default)]
     pub world_step: [u32; 2],
@@ -6387,6 +6390,11 @@ fn render(image: &Image, new: u32) -> Result<Render> {
             "job_steps = the ninth virtual functions of HeartbeatTask, PreRenderJob and RenderJob -> {slots:#x?}"
         ));
     }
+    let physics_job = without(
+        "physics job",
+        timed_job(image, ".?AVPhysicsJob@RBX@@")
+            .and_then(|(slot, step)| Ok([slot, job_model(image, step)?])),
+    );
     let world_step = without("steps of a WorldModel that is gone", world_step(image));
     if let Some(rule) = &world_step {
         rules.push(format!(
@@ -6489,6 +6497,7 @@ fn render(image: &Image, new: u32) -> Result<Render> {
         plugin_button: plugin_button.unwrap_or_default(),
         beat: beat.unwrap_or_default(),
         job_steps: job_steps.unwrap_or_default(),
+        physics_job: physics_job.unwrap_or_default(),
         world_step: world_step.unwrap_or_default(),
         profiler: Profiler::default(),
         style_parts: without("style selector parts", style_parts(image)).unwrap_or_default(),
@@ -10400,6 +10409,18 @@ fn noted_models(image: &Image) -> Result<[u32; 5]> {
     Ok([slots, older, first?.into(), newer, second?.into()])
 }
 
+fn timed_job(image: &Image, job: &str) -> Result<(u32, u32)> {
+    let slot = image.class(job)? + 8 * 8;
+    let step = (*image.pe.derva::<u64>(slot)? - image.base) as u32;
+    ensure!(
+        (image.whole(step)?.iter()).any(|i| i.code() == Code::Movsd_xmm_xmmm64
+            && i.op1_kind() == OpKind::Memory
+            && i.memory_displacement64() == 8),
+        "the step {step:#x} takes no time"
+    );
+    Ok((slot, step))
+}
+
 fn job_steps(image: &Image) -> Result<[u32; 3]> {
     let mut slots = [0; 3];
     let jobs = [
@@ -10408,14 +10429,7 @@ fn job_steps(image: &Image) -> Result<[u32; 3]> {
         ".?AVRenderJob@SurfaceController@@",
     ];
     for (slot, job) in slots.iter_mut().zip(jobs) {
-        *slot = image.class(job)? + 8 * 8;
-        let step = (*image.pe.derva::<u64>(*slot)? - image.base) as u32;
-        ensure!(
-            (image.whole(step)?.iter()).any(|i| i.code() == Code::Movsd_xmm_xmmm64
-                && i.op1_kind() == OpKind::Memory
-                && i.memory_displacement64() == 8),
-            "the step {step:#x} takes no time"
-        );
+        *slot = timed_job(image, job)?.0;
     }
     Ok(slots)
 }

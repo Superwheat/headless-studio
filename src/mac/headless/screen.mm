@@ -57,12 +57,17 @@ static std::atomic<uint64_t> restoreUntil;
 enum Phase { Idle, Preparing, Recording };
 static std::atomic<Phase> recording;
 static std::atomic<bool> loading, still;
+static std::atomic<const void *> serverLayer;
+std::atomic<bool> fullRate;
 std::atomic<unsigned> picturesAsked; // how many pictures so far
 // The game's own screenshot is a picture too, but not one of these.
 bool preparingCapture(bool screenshot) { return recording == Preparing || (screenshot && recording == Idle); }
 bool loadingCapture() { return loading; }
 bool stillCapture() { return still; }
 static void updateRecording() {
+    fullRate = std::any_of(shots.begin(), shots.end(), [](const Shot &s) {
+        return !s.draw && s.frames > 1 && !s.interval && s.layer != serverLayer;
+    });
     still = !shots.empty() && std::all_of(shots.begin(), shots.end(), [](const Shot &s) { return !s.draw && s.frames < 2; });
     loading = std::any_of(shots.begin(), shots.end(), [](const Shot &s) { return !s.first; });
     // Studio may finish the lighting at once for a waiting picture, but not in the middle of a film.
@@ -75,7 +80,6 @@ static uint64_t now() { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / NSEC_PER
 // the Solo server's. Without the adapter the host has already asked for the
 // content queue.
 std::atomic<unsigned> scenes[2]{{SceneLoaded}, {SceneLoaded}};
-static std::atomic<const void *> serverLayer;
 // As in headless.rs, the default allows a minute without a change in the queue.
 static bool due(const Shot &s, unsigned scene, uint64_t time) {
     bool loading = s.progress && (scene & (SceneChanging | ScenePending)) &&
@@ -184,7 +188,8 @@ static const struct { decltype(&screenSize) use, orig; } desktop = { desktopSize
 // The answer to a capture that has all its frames, or that gets no more.
 static std::vector<Shot>::iterator answer(std::vector<Shot>::iterator it, size_t width, size_t height, uint64_t time) {
     Shot &s = *it;
-    bool sound = s.sound && endSound(s.id, s.count ? time - s.first + s.interval : 0);
+    auto last = s.interval ? s.interval : 1000u / 60;
+    bool sound = s.sound && endSound(s.id, s.count ? time - s.first + last : 0);
     retainRenderer(s.linger);
     dispatch_group_wait(s.writes->group, DISPATCH_TIME_FOREVER);
     NSString *error = s.writes->failed ? @"could not write the captured frame"
