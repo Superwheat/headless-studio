@@ -1,7 +1,7 @@
 //! One hidden engine and the server and clients of its test: start, messages, end.
 use crate::installed;
 use crate::output::{Output, closing_error};
-use crate::page::{Page, Shown};
+use crate::page::{LINK, Page, Shown};
 use crate::room::{self, Room, Starts};
 use crate::{Account, NEW, PLAIN};
 use renium_headless::plugins::{self, Plugins, Press, button, item, panel, plain, question, there};
@@ -20,8 +20,9 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use windows_sys::Win32::Foundation::*;
@@ -48,8 +49,6 @@ const RECENT: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(12);
 const MUTE: &str = "runs no code: it still loads, its physics has too much to work out, or one of its scripts never yields";
 
-/// Starts the link that Roblox's sign-in page ends in.
-const LINK: &str = "roblox-studio-auth:";
 /// The code of a fault in the engine, whose text says where.
 const FAULT: u32 = 0xE0B1_001A;
 const STUCK: u32 = 0xE0B1_0019;
@@ -153,6 +152,8 @@ struct Peer {
     to: SyncSender<Vec<u8>>,
     process: HANDLE,
     pid: u32,
+    /// Only undo a priority change our worker made for this process.
+    lowered: Arc<AtomicBool>,
     /// On crowded Windows tests, this player's processor and the pool it can draw on.
     placement: Option<(usize, usize)>,
     /// Its main thread, of the edited place's process.
@@ -299,8 +300,17 @@ pub struct Engine {
     /// and Roblox's page when it has none.
     sign_in: bool,
     account: Option<Account>,
+    /// Somebody sits here and signs in on Roblox's page.
+    pub here: bool,
     coded: Option<bool>,
     page: Option<Page>,
+    /// The address for that page until it opens, and who hears of a code.
+    address: Option<(String, SyncSender<()>)>,
+    /// When to ask Studio for its code again, and how long it got for the last one.
+    again: Option<Instant>,
+    code_wait: Duration,
+    /// It is on screen that Roblox gives no more codes for the moment.
+    limited: bool,
     pub output: Output,
     saving: Option<Saving>,
     /// Where the last `save` went.
@@ -778,8 +788,13 @@ impl Engine {
             switching: None,
             arrives: false,
             sign_in,
+            here: false,
             account: account.cloned(),
             coded: None,
+            address: None,
+            again: None,
+            code_wait: Duration::from_secs(5),
+            limited: false,
             page: None,
             output: Output::default(),
             saving: None,
@@ -962,6 +977,7 @@ impl Engine {
             process,
             // SAFETY: this peer owns the handle. Avoid asking Wine for every ID on every join.
             pid: unsafe { GetProcessId(process) },
+            lowered: Arc::default(),
             placement: None,
             main,
             stat: None,
@@ -1061,6 +1077,13 @@ impl Engine {
             let now = Instant::now();
             if now >= deadline {
                 return Err("timed out".into());
+            }
+            if self.again.take_if(|at| *at <= now).is_some() {
+                // No answer yet, or a failed one some seconds ago.
+                match self.coded.is_none() && crate::page::available() {
+                    true => self.no_code(),
+                    false => self.ask_code()?,
+                }
             }
             let wait = until.saturating_duration_since(now);
             let look = match begins {
@@ -1444,23 +1467,69 @@ impl Engine {
                     return Err(why);
                 }
                 println!("{}{}.", why[..1].to_uppercase(), &why[1..]);
-                self.send(0, Message::QuickSignIn(true))?;
+                // The address needs no connection. A code can take a while or get lost.
+                if self.coded.is_none() && self.again.is_none() && self.page.is_none() {
+                    self.send(0, Message::LoginPage(LoginAction::Page))?;
+                }
+                if !self.here {
+                    self.ask_code()?;
+                }
             }
             Message::CloudResponse { body, .. } if self.sign_in => {
                 let told: Value = serde_json::from_slice(body).unwrap_or_default();
                 let told = &told["loginDevice"];
-                let none = told["none"] == true || told["failed"] == true;
-                if let Some(code) = told["code"].as_str() {
+                if told["nowhere"] == true {
+                    println!("\nThe page could not open here.");
+                    self.here = false;
+                    self.ask_code()?;
+                } else if told["limit"] == true {
+                    if !std::mem::replace(&mut self.limited, true) {
+                        println!(
+                            "\nRoblox gives one internet address 10 codes a minute, and they are used up. Rodium waits for the next one."
+                        );
+                    }
+                } else if let Some(code) = told["code"].as_str() {
+                    self.again = None;
+                    self.limited = false;
+                    self.coded.get_or_insert(true);
+                    if let Some((_, ready)) = &self.address {
+                        let _ = ready.try_send(());
+                    }
                     println!(
                         "\nNear this computer: on a device where you are signed in to Roblox, go to More > Quick sign in and enter {code}\nIn a browser that is https://www.roblox.com/crossdevicelogin/ConfirmCode\nIt can sign Studio out on your other computers."
                     );
-                } else if none && self.coded == Some(true) {
-                    return Err("the sign-in broke off: start it again".into());
+                } else if told["none"] == true
+                    || told["failed"] == true && self.coded.is_none() && crate::page::available()
+                {
+                    self.no_code();
+                } else if told["failed"] == true && self.coded != Some(false) {
+                    // Roblox gives an address 10 codes a minute.
+                    self.again = Some(Instant::now() + Duration::from_secs(7));
                 }
-                if self.coded.is_none() && (none || told["code"].is_string()) {
-                    self.coded = Some(!none);
-                    self.send(0, Message::LoginPage(LoginAction::Page))?;
-                }
+            }
+            Message::LoginUrl(url) if self.here => {
+                println!(
+                    "\nSign in to Roblox {}\nTo sign in from another device: {} --no-browser",
+                    crate::page::here().unwrap_or_default(),
+                    Account::sign_in(self.account.as_ref())
+                );
+                let (events, address) = (self.sender.clone(), url.0.to_owned());
+                self.page = Some(Page::show(url.0.into(), move |shown| {
+                    let _ = match shown {
+                        Shown::Answer(link) => {
+                            events.send(told(Message::LoginAnswer(Secret(&link))))
+                        }
+                        Shown::Closed => events.send(told(Message::LoginFailed(
+                            "the window was closed before anybody had signed in",
+                        ))),
+                        // Then it is as on a computer without a screen.
+                        _ => {
+                            let body = br#"{"loginDevice":{"nowhere":true}}"#;
+                            let _ = events.send(told(Message::CloudResponse { status: 200, body }));
+                            events.send(told(Message::LoginUrl(Secret(&address))))
+                        }
+                    };
+                }));
             }
             Message::LoginUrl(url) => {
                 println!(
@@ -1468,24 +1537,12 @@ impl Engine {
                     url.0
                 );
                 let events = self.sender.clone();
-                let mut needs_link = self.coded == Some(false);
                 let (ready, page) = sync_channel(1);
-                if needs_link && crate::page::available() {
-                    let events = events.clone();
-                    self.page = Some(Page::open(url.0.into(), move |shown| {
-                        let _ = ready.try_send(());
-                        let _ = events.send(match shown {
-                            Shown::Answer(link) => told(Message::LoginAnswer(Secret(&link))),
-                            Shown::Code(code) => {
-                                let body = json!({ "loginDevice": { "code": code } }).to_string();
-                                told(Message::CloudResponse {
-                                    status: 200,
-                                    body: body.as_bytes(),
-                                })
-                            }
-                        });
-                    }));
+                if self.coded == Some(true) {
+                    let _ = ready.try_send(());
                 }
+                self.address = Some((url.0.into(), ready));
+                let mut needs_link = true;
                 std::thread::spawn(move || {
                     let started = Instant::now();
                     for line in std::io::stdin().lines().map_while(Result::ok) {
@@ -1504,9 +1561,11 @@ impl Engine {
                         )));
                     }
                 });
+                self.open_page();
             }
             // From the page or the terminal.
             Message::LoginAnswer(link) => {
+                self.again = None;
                 self.send(0, Message::LoginAnswer(*link))?;
             }
             Message::LoginFailed(why) if self.sign_in => {
@@ -1851,6 +1910,49 @@ impl Engine {
                 _ => Ok(Vec::new()),
             })
         })
+    }
+
+    fn ask_code(&mut self) -> Result<(), String> {
+        self.code_wait = (self.code_wait * 2).min(Duration::from_secs(60));
+        self.again = Some(Instant::now() + self.code_wait);
+        self.send(0, Message::QuickSignIn(true))?;
+        Ok(())
+    }
+
+    /// Studio has no code, or did not get one in time. Roblox's page has one where it can open.
+    fn no_code(&mut self) {
+        self.again = None;
+        self.coded = Some(false);
+        self.open_page();
+    }
+
+    /// Needs the address, which can come after the word that Studio has no code.
+    fn open_page(&mut self) {
+        let Some((url, ready)) = self.address.take_if(|_| self.coded == Some(false)) else {
+            return;
+        };
+        if !crate::page::available() {
+            return;
+        }
+        let events = self.sender.clone();
+        self.page = Some(Page::open(url, false, move |shown| {
+            if !matches!(shown, Shown::Limit) {
+                let _ = ready.try_send(());
+            }
+            let body = match shown {
+                Shown::Answer(link) => {
+                    let _ = events.send(told(Message::LoginAnswer(Secret(&link))));
+                    return;
+                }
+                Shown::Code(code) => json!({ "loginDevice": { "code": code } }),
+                Shown::Limit => json!({ "loginDevice": { "limit": true } }),
+                Shown::Closed | Shown::Nowhere => return,
+            };
+            let _ = events.send(told(Message::CloudResponse {
+                status: 200,
+                body: body.to_string().as_bytes(),
+            }));
+        }));
     }
 
     /// The user's number, once somebody is signed in. Until then the terminal shows the code to
@@ -2699,34 +2801,44 @@ impl Engine {
             crate::reported_seconds()
         };
         let busy = crate::uses_most_processors(&mut self.crowd.worked, worked);
-        // Somebody can have started this program with a lower priority of their own.
+        // Windows already passes a lower starting priority on to the children.
         // SAFETY: the current process.
-        let own = unsafe { GetPriorityClass(GetCurrentProcess()) };
-        let class = if busy && own == NORMAL_PRIORITY_CLASS {
-            BELOW_NORMAL_PRIORITY_CLASS
+        let lower =
+            busy && unsafe { GetPriorityClass(GetCurrentProcess()) } == NORMAL_PRIORITY_CLASS;
+        let (from, to) = if lower {
+            (NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS)
         } else {
-            own
+            (BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS)
         };
         // A player can leave while the check runs. Pass owned handles, not process IDs.
         let changes: Vec<_> = self
             .peers
             .iter()
-            // SAFETY: the peer owns its query handle. Open a separate one to change priority.
+            .filter(|p| p.lowered.load(Relaxed) != lower)
+            // SAFETY: the peer holds its query handle. The worker owns the new one.
             .filter_map(|p| unsafe {
-                if GetPriorityClass(p.process) == class {
-                    return None;
-                }
-                let one = OpenProcess(PROCESS_SET_INFORMATION, 0, p.pid);
-                (!one.is_null()).then(|| OwnedHandle::from_raw_handle(one))
+                let access = PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION;
+                let one = OpenProcess(access, 0, p.pid);
+                (!one.is_null()).then(|| (OwnedHandle::from_raw_handle(one), p.lowered.clone()))
             })
             .collect();
         // With 100 players on Wine these two jobs can take seconds. Never hold
         // up the replies from the game behind them.
         let logs = self.logs();
         std::thread::spawn(move || {
-            for process in changes {
-                // SAFETY: the handle stays open for this call.
-                unsafe { SetPriorityClass(process.as_raw_handle(), class) };
+            for (process, lowered) in changes {
+                // Check here, as `rbx pf` can change priority while the worker waits.
+                // SAFETY: the handle stays open for both calls.
+                unsafe {
+                    let handle = process.as_raw_handle();
+                    let current = GetPriorityClass(handle);
+                    // `pf off` may already have restored normal priority.
+                    if !lower && current == NORMAL_PRIORITY_CLASS
+                        || current == from && SetPriorityClass(handle, to) != 0
+                    {
+                        lowered.store(lower, Relaxed);
+                    }
+                }
             }
             let (log, free) = room::disk(&logs?);
             (log > free.clamp(GB, 10 * GB)).then(|| {

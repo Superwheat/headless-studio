@@ -711,15 +711,17 @@ unsafe extern "C" fn finished(multi: usize, left: *mut i32) -> *const Message {
         {
             crate::luau::submit(0, crate::luau::Job::Looks(user));
         }
-        // In its first second Studio trusts nobody, on any line, so this can be over soon.
-        if host_of(request.url) == b"apis.roblox.com" {
-            let not = m.result == UNTRUSTED as i32;
-            if TRUSTS_NOT.swap(not, Relaxed) != not && crate::headless::no_shell() {
-                tell(match not {
-                    true => LoginWait::Refused(UNTRUSTED),
-                    false => LoginWait::Over,
-                });
-            }
+        let not = m.result == UNTRUSTED as i32;
+        // Studio's first requests trust nobody on any line, also when they go out again much later.
+        if host_of(request.url) == b"apis.roblox.com"
+            && (!not || again::trusts(m.handle))
+            && TRUSTS_NOT.swap(not, Relaxed) != not
+            && crate::headless::no_shell()
+        {
+            tell(match not {
+                true => LoginWait::Refused(UNTRUSTED),
+                false => LoginWait::Over,
+            });
         }
     } else if crate::headless::no_shell() {
         let (news, tired) = {

@@ -251,6 +251,9 @@ struct Session {
     native_helper: Option<engine::NativeHelper>,
     own_plugins: bool,
     sign_in: bool,
+    /// Whoever signs in does so on this computer, where it has a screen.
+    #[cfg(windows)]
+    here: bool,
     /// Whom `--account` names, and who the engine works as.
     account: Option<String>,
     works_as: Option<Account>,
@@ -1907,6 +1910,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         native_helper: None,
         own_plugins: true,
         sign_in: false,
+        #[cfg(windows)]
+        here: true,
         account: None,
         works_as: None,
         left: temp_dir(),
@@ -1976,6 +1981,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if arg == "--add-account" {
             (session.sign_in, session.works_as) = (true, Some(NEW.clone()));
+            continue;
+        }
+        #[cfg(windows)]
+        if arg == "--no-browser" {
+            session.here = false;
             continue;
         }
         if arg == "--accounts" {
@@ -2085,6 +2095,8 @@ fn sign_in(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
     let id = {
         let mut bundle = session.bundle.clone().map_or_else(installed::bundle, Ok)?;
         let mut tried = Vec::new();
+        // The page and its browser have to be cleared away.
+        catch_interrupts();
         let id = loop {
             let mut engine = Engine::start(
                 &bundle,
@@ -2097,12 +2109,17 @@ fn sign_in(session: &mut Session) -> Result<(), Box<dyn std::error::Error>> {
                 temp_dir(),
                 &Value::Null,
                 None,
-                None,
+                Some(0),
             )?;
+            engine.here = session.here && page::here().is_some();
             match engine.sign_in() {
                 Ok(id) => break id,
                 Err(why) if engine.unusable() == Some(installed::REFUSED) => {
                     bundle = session.another(engine, why, bundle, &mut tried)?.0;
+                }
+                // Studio's own words blame the connection.
+                Err(_) if engine.distrusts.is_some() && engine.gone.is_some() => {
+                    return Err(engine.unreached().into());
                 }
                 Err(why) => return Err(why.into()),
             }

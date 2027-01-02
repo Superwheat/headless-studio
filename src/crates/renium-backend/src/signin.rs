@@ -851,10 +851,14 @@ fn retry_worker() {
 
 /// Only a check of the signed-in user counts. A place or one of its versions can be private.
 pub fn user_answer(url: &[u8], status: u32) {
+    let path = url.split(|&b| b == b'?').next().unwrap_or_default();
+    if status == 429 && path == b"https://apis.roblox.com/auth-token-service/v1/login/create" {
+        let body = br#"{"loginDevice":{"limit":true}}"#;
+        send(0, Message::CloudResponse { status: 429, body });
+    }
     if !SAVED.load(Acquire) {
         return;
     }
-    let path = url.split(|&b| b == b'?').next().unwrap_or_default();
     if path == b"https://users.roblox.com/v1/users/authenticated"
         || path == b"https://apis.roblox.com/oauth/v1/userinfo"
     {

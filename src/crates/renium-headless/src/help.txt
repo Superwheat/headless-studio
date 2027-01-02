@@ -3,8 +3,9 @@ rodium [OPTION]...
 Opens places in Roblox Studio's own engine, without a window. It takes one JSON-RPC request per line
 on stdin and answers on stdout. The same stream is an MCP server.
 
-  --sign-in          sign in to Roblox first, with your browser; once is enough
+  --sign-in          sign in to Roblox first, on its own page, which opens by itself; once is enough
   --add-account      sign in another account beside those that are signed in
+  --no-browser       with either, on Windows and Linux: a code and an address for another device
   --accounts         list the accounts that are signed in
   --account NAME     work as this one, by name or number, else as the default
   --try              edit, save and reopen a temporary place and end, to see whether everything works

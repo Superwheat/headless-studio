@@ -131,6 +131,8 @@ type Take = unsafe extern "C" fn(*mut u8, usize, usize, usize) -> usize;
 struct Answer {
     /// Studio's functions for a line of the header and for the rest, and what each of them gets.
     to: [(usize, usize); 2],
+    /// Studio has named the certificates it trusts.
+    trusts: bool,
     /// It is asked for something that may be asked for again.
     ours: bool,
     /// What came of an answer that Studio may never see, in the order of the calls.
@@ -150,6 +152,10 @@ pub fn set(handle: usize, option: u32, arg: usize) -> usize {
         HEADER_DATA => (0, true),
         WRITE_FUNCTION => (1, false),
         WRITE_DATA => (1, true),
+        super::CURLOPT_CAINFO => {
+            answers().entry(handle).or_default().trusts = arg != 0;
+            return arg;
+        }
         _ => return arg,
     };
     if !hold::on() {
@@ -164,6 +170,11 @@ pub fn set(handle: usize, option: u32, arg: usize) -> usize {
         to.0 = arg;
         [header as Take, body][part] as usize
     }
+}
+
+/// Whether it can trust anybody. What Studio asks first names no certificates yet.
+pub fn trusts(handle: usize) -> bool {
+    answers().get(&handle).is_some_and(|answer| answer.trusts)
 }
 
 /// The handle got a new address.

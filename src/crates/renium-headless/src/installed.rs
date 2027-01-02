@@ -19,7 +19,8 @@ pub fn command() -> String {
     let script = program.ancestors().nth(2).map(|dir| dir.join("rodium"));
     let rodium = program.with_file_name("rodium.exe");
     let program = if rodium.is_file() { rodium } else { program };
-    match script.filter(|script| script.exists()) {
+    // On Windows the folder Rodium answers to that name.
+    match script.filter(|script| script.is_file()) {
         // On Linux a script over the program starts it, and the whole tree is Wine's drive Z.
         Some(script) => format!("'{}'", script.display().to_string()[2..].replace('\\', "/")),
         // As both shells of Windows take it, whatever the path holds.

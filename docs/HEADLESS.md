@@ -11,7 +11,7 @@ Installation, automatic updates and audio recording differ on Windows and Linux.
 
 ## Use
 
-    rodium [--sign-in] [--bundle DIR] [--size WxH] [--linger SECONDS] [--trace FILE] [--plugin FILE]... [--no-plugins] [--listen FILE [--idle SECONDS]]
+    rodium [--sign-in [--no-browser]] [--bundle DIR] [--size WxH] [--linger SECONDS] [--trace FILE] [--plugin FILE]... [--no-plugins] [--listen FILE [--idle SECONDS]]
 
 It takes one JSON-RPC 2.0 request per line on stdin and answers on stdout (`"jsonrpc":"2.0"` may be left
 out). The same stream is an MCP server, so a script and an agent use one interface. Closing stdin ends
@@ -551,24 +551,40 @@ within its `timeout` ([without a connection](#without-a-connection-on-a-bad-one-
 An open that times out can leave a starting engine running briefly. It waits up to 46 seconds for an in-flight sign-in to finish before exiting.
 Forcing it to quit meanwhile loses nothing, see [below](#beside-other-studios-and-when-it-is-killed).
 
-`rodium --sign-in` opens a local empty place in a second Studio process
-to check that the saved session works before it reports success.
-On the [Mac](mac.md), follow the Roblox prompt in your browser.
-On Windows and Linux it offers two ways to sign in and ends with your name. No password is typed in the terminal.
+`rodium --sign-in` opens Roblox's own page on your screen, also when an agent has started it. Sign in there as
+usual. Rodium notices it, opens a local empty place in a second Studio process to check that the saved session works,
+and ends with your name. Nothing is copied and no password is typed in the terminal.
+
+- **On Windows** the page has a window of its own, made with Microsoft's WebView2 (part of Windows 11). It is a
+  private one: it does not know who is signed in in your browser and leaves nothing behind. Closing it ends the command.
+- **On Linux** the page opens in your browser. At the end the browser asks whether to open Rodium: agree. While Rodium
+  waits, it is the first program for links that begin with `roblox-studio-auth:` (`rodium-sign-in.desktop` in
+  `~/.config/mimeapps.list`). It passes those for another Studio on, and afterwards the list is as it was.
+- **On the [Mac](mac.md)** macOS asks whether Rodium may use `roblox.com` to sign in, and the
+  page opens in your browser.
+
+A normal Studio on the same computer keeps its links. On Windows both [share one sign-in](#beside-other-studios-and-when-it-is-killed),
+on the Mac and on Linux each has its own.
+
+Where there is no screen, as over SSH, and with `--no-browser`, Windows and Linux offer two ways to sign in from
+another device:
 
 - **Near this computer: a code.** Enter it on a device where you are signed in to Roblox, under More > Quick sign in, or
   in a browser at <https://www.roblox.com/crossdevicelogin/ConfirmCode>. A new one is printed when the old one is
   used up. Roblox takes it only from a device nearby. Studio itself has a code on some computers only; on the
-  others it comes from Roblox's own page, which needs Microsoft's WebView2 (part of Windows 11, not of our Wine) and
+  others it comes from Roblox's own page, which needs WebView2 (our Wine has none) and
   opens without a window. Rodium presses the page's button for the code and reads the code, nothing else.
+  The address is there at once, the code usually a few seconds later. On a slow computer or connection it can take
+  longer, and Rodium keeps trying while it waits. Roblox gives one internet address 10 codes a minute. When they are
+  used up, Rodium says so and shows the next one it gets.
 - **From anywhere else: an address.** For a rented computer, for example. Open a new tab in any browser, press F12 and
   choose Network, then open the address there and sign in. If the browser asks to open Roblox Studio, cancel. The last
   request named `authorizations` has a response with a link for Studio, `roblox-studio-auth:/?code=…`. Copy it, or the
   whole response, and enter it in the terminal within the minute Roblox gives it. Only the command that printed the
   address can use it, once. The console is no place to look: newer versions of Chrome no longer print the link there.
-  Roblox can refuse the link, and trying again does not help then. A rented computer in Denmark was told twice that the
-  code cannot be used from this device (28 December), with a browser in Canada from which three other computers had
-  signed in. Why it was refused is not known.
+  Roblox can refuse the link with "Authorization code may not be used from this device", and trying again does not help
+  then. It did so twice each for two rented computers (28 December and 2 January), even with a browser from which
+  other computers had signed in. Why is not known.
 
 ### Several accounts
 
@@ -1028,7 +1044,7 @@ answered. The way is chosen when an engine starts, so after switching a proxy on
 A VPN needs no setting.
 
 Some proxies and filters open the connections and answer with a certificate of their own. Studio trusts only the
-certificates that come with it, not those of the system, so `open` fails there after some seconds and says so.
+certificates that come with it, not those of the system, so `open` and `--sign-in` fail there within seconds and say so.
 `SSL_CERT_FILE` can name a file with all the certificates to trust, as other programs take it. On Linux that is the
 system's own, `/etc/ssl/certs/ca-certificates.crt` or `/etc/pki/tls/certs/ca-bundle.crt`. On the Mac this makes one:
 
@@ -1258,6 +1274,9 @@ it can be, 5 of 100 pictures were 22 ms late or more without the rule and 1 ms w
 seconds a second). Otherwise the engine keeps its normal priority, because with the lower one it would stand still beside a program
 that takes every processor, such as a compiler. Two heavy tests at once take less than half each, so the rule does nothing for them:
 5 of 100 pictures are 35 ms late or more.
+
+On Windows the driver lowers only processes at normal priority and restores only those it lowered.
+If you change a process's priority with `rbx pf`, the driver leaves that change in place.
 
 On the Mac, the driver switches its own Studio processes to background priority while they exceed
 the same limit. macOS can also slow disk access and new network connections during that time.

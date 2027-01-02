@@ -7,6 +7,10 @@
 //!                                 our build newer than the one in the folder HAVE, for a person with this Studio, into
 //!                                 DIR/builds-headless; prints the same, and at the end the build's number if there is one
 //!     renium-setup players PID:START ...   share Linux processors among the players of a headless test
+//!     renium-setup browse FOLDER STARTER PID   Roblox's sign-in page in the person's browser (browser.rs)
+//!     renium-setup link LINK      what that page ends with, from the browser
+#[cfg(target_os = "linux")]
+mod browser;
 #[cfg(target_os = "linux")]
 mod players;
 
@@ -55,6 +59,10 @@ fn main() {
             players::place(clients);
             Ok(0)
         }
+        #[cfg(target_os = "linux")]
+        ["browse", ask, starter, driver] => browser::browse(ask, starter, driver).map(|()| 0),
+        #[cfg(target_os = "linux")]
+        ["link", link] => browser::link(link).map(|()| 0),
         _ => Err(anyhow::anyhow!(
             "usage: renium-setup fetch DIR [--have VERSION | --proven] | update DIR HAVE STUDIO"
         )),

@@ -55,7 +55,7 @@ local load = Instance.new('TextButton', back) load.Size, load.Position, load.Tex
 button('Panel', function() gui.Enabled = not gui.Enabled end) button('Never', function() end).Enabled = false
 workspace:GetAttributeChangedSignal('PanelLater'):Connect(function() task.wait(1) gui.Enabled = true end)
 local menu = plugin:CreatePluginMenu('things') menu:AddNewAction('b', 'Second') button('Menu', function() note('Chosen', (menu:ShowAsync() or { Text = 'nothing' }).Text) end)
-button('Brief', function() local m = plugin:CreatePluginMenu('brief') m:AddNewAction('c', 'Short') task.delay(0.5, function() m:Destroy() end) note('Brief', m:ShowAsync() == nil) end)
+button('Brief', function() local m = plugin:CreatePluginMenu('brief') m:AddNewAction('c', 'Short') workspace:GetAttributeChangedSignal('Brief'):Once(function() m:Destroy() end) note('Brief', m:ShowAsync() == nil) end)
 button('Ring', function() local a, b = plugin:CreatePluginMenu('ring a', 'A'), plugin:CreatePluginMenu('ring b', 'B') a:AddMenu(b) b:AddNewAction('r', 'Round') b:AddMenu(a) note('Ring', (a:ShowAsync() or { Text = 'nothing' }).Text) a:Destroy() b:Destroy() end)
 button('Two', function() local a, b = plugin:CreatePluginMenu('two a'), plugin:CreatePluginMenu('two b') a:AddNewAction('l', 'Lower') b:AddNewAction('u', 'Upper') task.spawn(function() note('Lower', (a:ShowAsync() or { Text = 'nothing' }).Text) a:Destroy() end) note('Upper', (b:ShowAsync() or { Text = 'nothing' }).Text) b:Destroy() end)
 button('Same', function() local m, n = plugin:CreatePluginMenu('same'), 0 m:AddNewAction('s', 'Again') for _ = 1, 2 do task.spawn(function() m:ShowAsync() n += 1 note('Same', n) end) end end)
@@ -1313,7 +1313,7 @@ def file_dialogs(h, root, file):
 
 
 def menus_left(h, noted):
-    m = h("press", id="Brief")["menu"]; h("wait", on="edit", until="workspace:GetAttribute('Brief') ~= nil", timeout=10); h("press", id="Menu"); h("press", id="Second"); check([i["text"] for i in m] == ["Short"] and (noted("Brief"), noted("Chosen")) == (True, "Second"), "a menu that its plugin destroys while it is shown is closed, and the next one works", m, noted("Brief"), noted("Chosen"))
+    m = h("press", id="Brief")["menu"]; h("run", code="workspace:SetAttribute('Brief', 'close')"); h("wait", on="edit", until="workspace:GetAttribute('Brief') ~= 'close'", timeout=10); h("press", id="Menu"); h("press", id="Second"); check([i["text"] for i in m] == ["Short"] and (noted("Brief"), noted("Chosen")) == (True, "Second"), "a menu that its plugin destroys while it is shown is closed, and the next one works", m, noted("Brief"), noted("Chosen"))
     m = h("press", id="Ring")["menu"]; h("press", id="Round"); inner = m[0].get("items") or [{}]; check([i["text"] for i in m + inner] == ["B", "Round", "A"] and inner[1]["items"] == [] and noted("Ring") == "Round", "a menu that is also in its own submenu is told once", m, noted("Ring"))
     names = lambda r: [i["text"] for i in r.get("menu") or []]; seen = [names(h("press", id=i)) for i in ("Two", "Upper", "Lower")]; v = noted("Upper"), noted("Lower"); h("press", id="Two"); h("press", id="Menu"); left = noted("Upper"), noted("Lower"); h("press", id="Second")
     check(seen == [["Upper"], ["Lower"], []] and v == ("Upper", "Lower") and left == ("nothing", "nothing"), "of two menus the one below is there again when the upper one closes, and pressing something else closes both", seen, v, left)

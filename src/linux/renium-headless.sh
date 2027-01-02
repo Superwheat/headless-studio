@@ -5,7 +5,12 @@
 set -o pipefail; SELF=$(readlink -f "$0"); H=${SELF%/*} DATA=${XDG_DATA_HOME:-$HOME/.local/share}; D=$DATA/renium-studio SETUP=$H/lib/renium-setup
 # Wine can start this script but refuses the statically linked renium-setup.
 if [ "$1" = --players ]; then shift; exec "$SETUP" players "$@"; fi
-unset DISPLAY WAYLAND_DISPLAY
+# Roblox's sign-in page in the person's browser, for renium-headless.exe, which was started without a display, and the link it ends with. Ctrl+C is not for what opens there.
+case $1 in
+  --browse) DISPLAY=$RENIUM_DISPLAY WAYLAND_DISPLAY=$RENIUM_WAYLAND_DISPLAY exec setsid "$SETUP" browse "$2" "$SELF" "$RENIUM_DRIVER";;
+  roblox-studio-auth:*) exec "$SETUP" link "$1";;
+esac
+export RENIUM_DISPLAY=${DISPLAY:-$RENIUM_DISPLAY} RENIUM_WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-$RENIUM_WAYLAND_DISPLAY}; unset DISPLAY WAYLAND_DISPLAY
 # Bound setup, including a lock held by another stalled start.
 # An open headless session has its own lifetime.
 LIMIT="timeout -k 10 1h"
@@ -316,4 +321,4 @@ fi
 
 # A server without a sound card: ALSA complains there about every device it tries, between the lines that matter.
 [ -e /dev/snd ] || exec 2> >(exec grep --line-buffered -v '^ALSA lib' >&2)
-RENIUM_STARTER=$(w "$SELF") RENIUM_BUILDS=$(w "$B") RENIUM_WINE_LOG="$LOG" exec wine "$(w "$H/app/renium-headless.exe")" "$@" 9>&-
+RENIUM_STARTER=$(w "$SELF") RENIUM_BUILDS=$(w "$B") RENIUM_WINE_LOG="$LOG" RENIUM_DRIVER=$$ exec wine "$(w "$H/app/renium-headless.exe")" "$@" 9>&-

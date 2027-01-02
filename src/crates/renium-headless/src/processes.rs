@@ -3,7 +3,8 @@ use renium_ipc::linux;
 use serde_json::{Value, json};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use windows_sys::Win32::Foundation::{FILETIME, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::*;
 
@@ -22,6 +23,45 @@ pub fn listed(pid: u32) -> bool {
     let mut one = vec![json!({ "pid": pid })];
     measure(&mut one);
     !one.is_empty()
+}
+
+/// End the programs called `name` that this process has started.
+pub fn end_children(name: &str) {
+    let began = |process| {
+        let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: four outputs of the call's own type.
+        let told =
+            unsafe { GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user) };
+        (told != 0).then(|| ticks(start))
+    };
+    // SAFETY: the handles are owned here, and the entry has the size it says.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let all = OwnedHandle::from_raw_handle(all);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(all.as_raw_handle(), &mut entry);
+        while more != 0 {
+            let file = entry.szExeFile.iter().copied().take_while(|&c| c != 0);
+            if entry.th32ParentProcessID == std::process::id() && file.eq(name.encode_utf16()) {
+                let rights = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+                let child = OpenProcess(rights, 0, entry.th32ProcessID);
+                if !child.is_null() {
+                    let child = OwnedHandle::from_raw_handle(child);
+                    // An older one is of somebody who had this process's number before.
+                    if began(child.as_raw_handle()) >= began(GetCurrentProcess()) {
+                        TerminateProcess(child.as_raw_handle(), 1);
+                    }
+                }
+            }
+            more = Process32NextW(all.as_raw_handle(), &mut entry);
+        }
+    }
 }
 
 /// Whether the process `pid` has not ended.
@@ -65,6 +105,10 @@ fn in_linux(proc: &Path, p: &mut Value) -> Option<()> {
     Some(())
 }
 
+fn ticks(t: FILETIME) -> u64 {
+    u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)
+}
+
 /// Query only this session. A system snapshot includes every thread of every Studio,
 /// and can keep outgrowing its buffer while other editors start.
 fn in_windows(p: &mut Value) -> Option<()> {
@@ -80,7 +124,6 @@ fn in_windows(p: &mut Value) -> Option<()> {
             return None;
         }
     }
-    let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
     p["private_mb"] = json!(m.PagefileUsage >> 20);
     p["working_set_mb"] = json!(m.WorkingSetSize >> 20);
     p["peak_working_set_mb"] = json!(m.PeakWorkingSetSize >> 20);
